@@ -17,6 +17,7 @@ import {
   TimelapseResolution,
 } from '../utils/timelapseEngine';
 import { downloadFile } from '../utils/saveManager';
+import { documentStoreActions } from '../stores';
 
 interface TimelapseExportModalProps {
   isOpen: boolean;
@@ -51,6 +52,12 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const previewUrlRef = useRef<string | null>(null);
+
+  // Reset scrubber state when switching active documents
+  useEffect(() => {
+    setPreviewIdx(0);
+    setIsPlayingPreview(false);
+  }, [documentId]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -134,6 +141,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
   const handleToggleRecording = () => {
     if (!documentId) return;
     const next = globalTimelapseManager.toggleRecording(documentId);
+    documentStoreActions.markDocumentDirty(documentId, true);
     if (next) {
       onCaptureNow?.();
       showToast?.('Time-lapse recording enabled');
@@ -146,6 +154,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
     if (!documentId) return;
     setIsPlayingPreview(false);
     await globalTimelapseManager.clearSession(documentId);
+    documentStoreActions.markDocumentDirty(documentId, true);
     setPreviewIdx(0);
     showToast?.('Time-lapse frames cleared');
   };

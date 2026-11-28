@@ -8,12 +8,27 @@ import {
   FlipHorizontal,
   FlipVertical,
   Compass,
+  Contrast,
+  Columns2,
 } from 'lucide-react';
 import { CanvasDimensions, LayerItem } from '../types/editor';
 import { ThemePreset } from '../types/settings';
+import { NavigatorPreviewMode } from '../types/workspace';
 import { SparseTileGrid } from '../utils/tileEngine';
 import { ViewportCompositor } from '../utils/compositor';
 import { formatRotationDegrees } from '../utils/canvasUtils';
+import {
+  applyPerceptualGrayscaleToImageData,
+  clampNavigatorSplitRatio,
+  DEFAULT_NAVIGATOR_SPLIT_RATIO,
+} from '../utils/valueCheck';
+import {
+  documentStoreActions,
+  useDocumentStore,
+  useToolStore,
+  useWorkspaceStore,
+  workspaceStoreActions,
+} from '../stores';
 import {
   CameraTransformState,
   CanvasNavigationHandle,
@@ -22,10 +37,15 @@ import {
   formatZoomPercent,
 } from '../hooks/useCanvasNavigation';
 
-export const NAVIGATOR_PREVIEW_THROTTLE_MS = 200;
+export const NAVIGATOR_PREVIEW_THROTTLE_MS = 120;
 const PREVIEW_PADDING = 8;
 const MAX_PREVIEW_LONG_EDGE = 256;
 const SLIDER_MAX = 1000;
+
+interface NavigatorDraftCanvasLike extends HTMLCanvasElement {
+  __draftHasContent?: boolean;
+  __draftVersion?: number;
+}
 
 export interface DocPoint {
   x: number;
@@ -169,6 +189,20 @@ export function computePreviewBoxMetrics(
   };
 }
 
+/**
+ * Maps a pointer's clientX inside the Navigator preview stage to a clamped [0.05..0.95]
+ * Color | B/W split ratio relative to the document thumbnail rectangle.
+ */
+export function computeNavigatorSplitRatioFromClientX(
+  clientX: number,
+  stageLeft: number,
+  metrics: PreviewBoxMetrics
+): number {
+  const localX = clientX - stageLeft;
+  const rel = (localX - metrics.offsetX) / Math.max(1, metrics.drawW);
+  return clampNavigatorSplitRatio(rel);
+}
+
 export interface NavigatorPanelProps {
   viewportRef: React.RefObject<HTMLDivElement | null>;
   navigation: CanvasNavigationHandle;
@@ -189,6 +223,14 @@ export interface NavigatorPanelProps {
   onResetRotation: () => void;
   onToggleFlipHorizontal: () => void;
   onToggleFlipVertical: () => void;
+  draftCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
+  activeLayerId?: string;
+  previewMode?: NavigatorPreviewMode;
+  onChangePreviewMode?: (mode: NavigatorPreviewMode) => void;
+  splitRatio?: number;
+  onChangeSplitRatio?: (ratio: number, persist?: boolean) => void;
+  valueCheckEnabled?: boolean;
+  onToggleValueCheck?: () => void;
   themePreset?: ThemePreset;
   throttleMs?: number;
 }
@@ -214,12 +256,62 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
     onResetRotation,
     onToggleFlipHorizontal,
     onToggleFlipVertical,
+    draftCanvasRef,
+    activeLayerId,
+    previewMode: previewModeProp,
+    onChangePreviewMode,
+    splitRatio: splitRatioProp,
+    onChangeSplitRatio,
+    valueCheckEnabled: valueCheckProp,
+    onToggleValueCheck,
     themePreset = 'modern',
     throttleMs = NAVIGATOR_PREVIEW_THROTTLE_MS,
   }) => {
+    const storePreviewMode = useWorkspaceStore((s) => s.navigatorPreviewMode);
+    const storeSplitRatio = useWorkspaceStore((s) => s.navigatorSplitRatio);
+    const storeValueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
+
+    const activePreviewMode: NavigatorPreviewMode = previewModeProp ?? storePreviewMode;
+    const activeSplitRatio = clampNavigatorSplitRatio(splitRatioProp ?? storeSplitRatio);
+    const isValueCheckEnabled = valueCheckProp ?? storeValueCheckEnabled;
+
+    const handleSelectPreviewMode = useCallback(
+      (mode: NavigatorPreviewMode) => {
+        if (onChangePreviewMode) {
+          onChangePreviewMode(mode);
+        } else {
+          workspaceStoreActions.setNavigatorPreviewMode(mode);
+        }
+      },
+      [onChangePreviewMode]
+    );
+
+    const handleUpdateSplitRatio = useCallback(
+      (ratio: number, persist = true) => {
+        const clamped = clampNavigatorSplitRatio(ratio);
+        if (onChangeSplitRatio) {
+          onChangeSplitRatio(clamped, persist);
+        } else {
+          workspaceStoreActions.setNavigatorSplitRatio(clamped, persist);
+        }
+      },
+      [onChangeSplitRatio]
+    );
+
+    const handleToggleValueCheck = useCallback(() => {
+      if (onToggleValueCheck) {
+        onToggleValueCheck();
+      } else {
+        documentStoreActions.toggleValueCheck();
+      }
+    }, [onToggleValueCheck]);
 
     const stageRef = useRef<HTMLDivElement | null>(null);
     const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const colorBufferCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const bwBufferCanvasRef = useRef<HTMLCanvasElement | null>(null);
+    const colorGenRef = useRef<number>(0);
+    const bwGenRef = useRef<number>(-1);
     const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const zoomSliderRef = useRef<HTMLInputElement | null>(null);
     const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
@@ -230,6 +322,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       height: 120,
     });
     const [isDraggingFrame, setIsDraggingFrame] = useState(false);
+    const [isDraggingSplit, setIsDraggingSplit] = useState(false);
 
     const metricsRef = useRef<PreviewBoxMetrics>(
       computePreviewBoxMetrics(200, 120, dimensions)
@@ -241,8 +334,31 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       dimensions,
       tileGrid,
       showCheckerboard,
+      activeLayerId,
+      draftCanvasRef,
+      previewMode: activePreviewMode,
+      splitRatio: activeSplitRatio,
     });
-    latestSceneRef.current = { layers, dimensions, tileGrid, showCheckerboard };
+    latestSceneRef.current = {
+      layers,
+      dimensions,
+      tileGrid,
+      showCheckerboard,
+      activeLayerId,
+      draftCanvasRef,
+      previewMode: activePreviewMode,
+      splitRatio: activeSplitRatio,
+    };
+
+    const splitDragRef = useRef<{
+      active: boolean;
+      pointerId: number | null;
+      latestRatio: number;
+    }>({
+      active: false,
+      pointerId: null,
+      latestRatio: activeSplitRatio,
+    });
 
     const dragStateRef = useRef<{
       active: boolean;
@@ -350,32 +466,145 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       [getMainViewportSize, navigation]
     );
 
-    // Throttled low-LOD preview composite (<= 1 render per ~200ms during rapid brush strokes)
+    // Throttled low-LOD preview composite (<= 1 render per throttleMs during rapid brush strokes)
     const lastPreviewTsRef = useRef<number>(0);
     const lastContentVersionRef = useRef<number>(-1);
+    const lastDraftVersionRef = useRef<number>(-1);
+    const lastDraftHadContentRef = useRef<boolean>(false);
     const previewTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
+    const ensureBwBufferSynced = useCallback(
+      (colorCanvas: HTMLCanvasElement, targetW: number, targetH: number): HTMLCanvasElement | null => {
+        if (typeof document === 'undefined') return null;
+        if (!bwBufferCanvasRef.current) {
+          bwBufferCanvasRef.current = document.createElement('canvas');
+        }
+        const bwCanvas = bwBufferCanvasRef.current;
+        if (bwCanvas.width !== targetW) bwCanvas.width = targetW;
+        if (bwCanvas.height !== targetH) bwCanvas.height = targetH;
+
+        if (bwGenRef.current === colorGenRef.current) {
+          return bwCanvas;
+        }
+
+        const bwCtx = bwCanvas.getContext('2d', { willReadFrequently: true });
+        if (!bwCtx) return null;
+
+        bwCtx.clearRect(0, 0, targetW, targetH);
+        bwCtx.drawImage(colorCanvas, 0, 0);
+        try {
+          const imgData = bwCtx.getImageData(0, 0, targetW, targetH);
+          applyPerceptualGrayscaleToImageData(imgData);
+          bwCtx.putImageData(imgData, 0, 0);
+        } catch {
+          // Ignore in headless/mock contexts without getImageData
+        }
+        bwGenRef.current = colorGenRef.current;
+        return bwCanvas;
+      },
+      []
+    );
+
+    const presentPreviewToDisplay = useCallback(
+      (overrideMode?: NavigatorPreviewMode, overrideSplitRatio?: number) => {
+        const displayCanvas = previewCanvasRef.current;
+        const colorCanvas = colorBufferCanvasRef.current;
+        if (!displayCanvas || !colorCanvas) return;
+        const w = Math.max(1, colorCanvas.width);
+        const h = Math.max(1, colorCanvas.height);
+        if (displayCanvas.width !== w) displayCanvas.width = w;
+        if (displayCanvas.height !== h) displayCanvas.height = h;
+
+        const displayCtx = displayCanvas.getContext('2d');
+        if (!displayCtx) return;
+
+        const mode = overrideMode ?? latestSceneRef.current.previewMode;
+        const ratio = clampNavigatorSplitRatio(
+          overrideSplitRatio ?? latestSceneRef.current.splitRatio
+        );
+
+        displayCtx.save();
+        displayCtx.setTransform(1, 0, 0, 1, 0, 0);
+        displayCtx.clearRect(0, 0, w, h);
+
+        if (mode === 'color') {
+          displayCtx.drawImage(colorCanvas, 0, 0);
+        } else {
+          const bwCanvas = ensureBwBufferSynced(colorCanvas, w, h);
+          if (mode === 'bw') {
+            displayCtx.drawImage(bwCanvas ?? colorCanvas, 0, 0);
+          } else {
+            // Split View: Left = Color, Right = Live perceptual B/W tones
+            const splitPx = Math.max(0, Math.min(w, Math.round(w * ratio)));
+            if (splitPx > 0) {
+              displayCtx.drawImage(colorCanvas, 0, 0, splitPx, h, 0, 0, splitPx, h);
+            }
+            if (splitPx < w) {
+              displayCtx.drawImage(
+                bwCanvas ?? colorCanvas,
+                splitPx,
+                0,
+                w - splitPx,
+                h,
+                splitPx,
+                0,
+                w - splitPx,
+                h
+              );
+            }
+          }
+        }
+
+        displayCtx.restore();
+      },
+      [ensureBwBufferSynced]
+    );
+
     const renderPreviewNow = useCallback(() => {
-      const canvas = previewCanvasRef.current;
-      if (!canvas) return;
-      const { layers: curLayers, dimensions: curDims, tileGrid: curGrid, showCheckerboard: curCheck } =
-        latestSceneRef.current;
+      const displayCanvas = previewCanvasRef.current;
+      if (!displayCanvas || typeof document === 'undefined') return;
+      const {
+        layers: curLayers,
+        dimensions: curDims,
+        tileGrid: curGrid,
+        showCheckerboard: curCheck,
+        activeLayerId: curActiveLayerId,
+        draftCanvasRef: curDraftRef,
+      } = latestSceneRef.current;
       const docW = Math.max(1, curDims.width);
       const docH = Math.max(1, curDims.height);
       const scale = Math.min(1, MAX_PREVIEW_LONG_EDGE / Math.max(docW, docH));
       const targetW = Math.max(1, Math.round(docW * scale));
       const targetH = Math.max(1, Math.round(docH * scale));
-      if (canvas.width !== targetW) canvas.width = targetW;
-      if (canvas.height !== targetH) canvas.height = targetH;
 
-      ViewportCompositor.renderLowResPreview(canvas, curLayers, curDims, curGrid, {
+      if (!colorBufferCanvasRef.current) {
+        colorBufferCanvasRef.current = document.createElement('canvas');
+      }
+      const colorCanvas = colorBufferCanvasRef.current;
+      if (colorCanvas.width !== targetW) colorCanvas.width = targetW;
+      if (colorCanvas.height !== targetH) colorCanvas.height = targetH;
+
+      const draftEl = (curDraftRef?.current as NavigatorDraftCanvasLike | null) ?? null;
+      const draftHasContent = Boolean(draftEl && draftEl.__draftHasContent);
+      const draftOpacity = useToolStore.getState().brushSettings.opacity ?? 1.0;
+
+      ViewportCompositor.renderLowResPreview(colorCanvas, curLayers, curDims, curGrid, {
         showCheckerboard: curCheck,
+        activeDraftCanvas: draftHasContent ? draftEl : null,
+        activeDraftLayerId: draftHasContent ? (curActiveLayerId ?? null) : null,
+        activeDraftOpacity: draftOpacity,
       });
+
+      colorGenRef.current += 1;
       if (typeof curGrid.getContentVersion === 'function') {
         lastContentVersionRef.current = curGrid.getContentVersion();
       }
+      lastDraftVersionRef.current = draftEl?.__draftVersion ?? -1;
+      lastDraftHadContentRef.current = draftHasContent;
       lastPreviewTsRef.current = Date.now();
-    }, []);
+
+      presentPreviewToDisplay();
+    }, [presentPreviewToDisplay]);
 
     const scheduleThrottledPreview = useCallback(() => {
       const now = Date.now();
@@ -421,14 +650,30 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       scheduleThrottledPreview();
     }, [layers, dimensions, showCheckerboard, tileGrid, scheduleThrottledPreview]);
 
-    // Subscribe to SparseTileGrid changes with 200ms throttle, ignoring draft-only redraw notifications
+    // Re-present instantly (0 tile recomposite!) when switching Color / Split / B&W or scrubbing split
+    useEffect(() => {
+      presentPreviewToDisplay(activePreviewMode, activeSplitRatio);
+    }, [activePreviewMode, activeSplitRatio, presentPreviewToDisplay]);
+
+    // Subscribe to SparseTileGrid changes with throttling, including live active-stroke draft updates
     useEffect(() => {
       lastContentVersionRef.current = -1;
       const unsub = tileGrid.subscribe(() => {
-        if (
-          typeof tileGrid.getContentVersion === 'function' &&
-          tileGrid.getContentVersion() === lastContentVersionRef.current
-        ) {
+        const contentChanged =
+          typeof tileGrid.getContentVersion !== 'function' ||
+          tileGrid.getContentVersion() !== lastContentVersionRef.current;
+
+        const draftEl =
+          (latestSceneRef.current.draftCanvasRef?.current as NavigatorDraftCanvasLike | null) ??
+          null;
+        const draftHasContent = Boolean(draftEl && draftEl.__draftHasContent);
+        const draftVersion = draftEl?.__draftVersion ?? -1;
+        const draftChanged =
+          Boolean(draftEl) &&
+          ((draftHasContent && draftVersion !== lastDraftVersionRef.current) ||
+            (!draftHasContent && lastDraftHadContentRef.current));
+
+        if (!contentChanged && !draftChanged) {
           return;
         }
         scheduleThrottledPreview();
@@ -579,7 +824,110 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       navigation.commitCameraState?.();
     }, [navigation]);
 
+    const handleSplitPointerDown = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        if (e.button !== 0) return;
+        e.stopPropagation();
+        e.preventDefault();
+        const stage = stageRef.current;
+        if (!stage) return;
+        const rect = stage.getBoundingClientRect();
+        const nextRatio = computeNavigatorSplitRatioFromClientX(
+          e.clientX,
+          rect.left,
+          metricsRef.current
+        );
+        splitDragRef.current = {
+          active: true,
+          pointerId: e.pointerId,
+          latestRatio: nextRatio,
+        };
+        setIsDraggingSplit(true);
+        presentPreviewToDisplay('split', nextRatio);
+        handleUpdateSplitRatio(nextRatio, false);
+        try {
+          e.currentTarget.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore in synthetic pointer events
+        }
+      },
+      [handleUpdateSplitRatio, presentPreviewToDisplay]
+    );
+
+    const handleSplitPointerMove = useCallback(
+      (e: React.PointerEvent<HTMLDivElement>) => {
+        if (!splitDragRef.current.active) return;
+        e.stopPropagation();
+        const stage = stageRef.current;
+        if (!stage) return;
+        const rect = stage.getBoundingClientRect();
+        const nextRatio = computeNavigatorSplitRatioFromClientX(
+          e.clientX,
+          rect.left,
+          metricsRef.current
+        );
+        splitDragRef.current.latestRatio = nextRatio;
+        presentPreviewToDisplay('split', nextRatio);
+        handleUpdateSplitRatio(nextRatio, false);
+      },
+      [handleUpdateSplitRatio, presentPreviewToDisplay]
+    );
+
+    const finishSplitDrag = useCallback(
+      (e?: React.PointerEvent<HTMLDivElement>) => {
+        if (!splitDragRef.current.active) return;
+        e?.stopPropagation();
+        const pid = splitDragRef.current.pointerId;
+        const finalRatio = splitDragRef.current.latestRatio;
+        splitDragRef.current.active = false;
+        splitDragRef.current.pointerId = null;
+        setIsDraggingSplit(false);
+        if (e && pid !== null) {
+          try {
+            e.currentTarget.releasePointerCapture?.(pid);
+          } catch {
+            // Ignore in synthetic pointer events
+          }
+        }
+        handleUpdateSplitRatio(finalRatio, true);
+      },
+      [handleUpdateSplitRatio]
+    );
+
+    const handleSplitDoubleClick = useCallback(
+      (e: React.MouseEvent<HTMLDivElement>) => {
+        e.stopPropagation();
+        handleUpdateSplitRatio(DEFAULT_NAVIGATOR_SPLIT_RATIO, true);
+      },
+      [handleUpdateSplitRatio]
+    );
+
+    const handleSplitKeyDown = useCallback(
+      (e: React.KeyboardEvent<HTMLDivElement>) => {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleUpdateSplitRatio(activeSplitRatio - 0.05, true);
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          handleUpdateSplitRatio(activeSplitRatio + 0.05, true);
+        } else if (e.key === 'Home') {
+          e.preventDefault();
+          handleUpdateSplitRatio(0.05, true);
+        } else if (e.key === 'End') {
+          e.preventDefault();
+          handleUpdateSplitRatio(0.95, true);
+        } else if (e.key === '0' || e.key === 'Enter') {
+          e.preventDefault();
+          handleUpdateSplitRatio(DEFAULT_NAVIGATOR_SPLIT_RATIO, true);
+        }
+      },
+      [activeSplitRatio, handleUpdateSplitRatio]
+    );
+
     const m = metricsRef.current;
+    const splitLineLeft = m.offsetX + m.drawW * activeSplitRatio;
+    const splitLeftWidth = m.drawW * activeSplitRatio;
+    const splitRightWidth = m.drawW * (1 - activeSplitRatio);
 
     const btnBase =
       'h-5 px-1 rounded text-[10px] flex items-center justify-center text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#2c2c2c] transition-colors cursor-pointer';
@@ -591,6 +939,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       <div
         data-testid="navigator-panel"
         data-theme-preset={themePreset}
+        data-preview-mode={activePreviewMode}
         className="flex flex-col h-full min-h-0 select-none bg-[#202020] text-[#e5e5e5]"
       >
         {/* Interactive Canvas Preview Stage */}
@@ -602,7 +951,11 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
           onPointerUp={finishStageDrag}
           onPointerCancel={finishStageDrag}
           className={`relative flex-1 min-h-[76px] overflow-hidden bg-[#141414] ${
-            isDraggingFrame ? 'cursor-grabbing' : 'cursor-grab'
+            isDraggingSplit
+              ? 'cursor-ew-resize'
+              : isDraggingFrame
+              ? 'cursor-grabbing'
+              : 'cursor-grab'
           }`}
           title="Click or drag red viewport frame to pan canvas"
         >
@@ -624,6 +977,94 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
             data-testid="navigator-overlay-canvas"
             className="absolute inset-0 w-full h-full pointer-events-none"
           />
+
+          {/* Live B/W Mode Corner Badge */}
+          {activePreviewMode === 'bw' && (
+            <span
+              data-testid="nav-bw-badge"
+              className="pointer-events-none absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded bg-black/70 border border-white/15 text-[9px] font-mono uppercase tracking-wider text-[#e5e5e5]"
+            >
+              B/W Tone
+            </span>
+          )}
+
+          {/* Split View (Color | B/W) Interactive Divider & Micro-Labels */}
+          {activePreviewMode === 'split' && (
+            <>
+              {splitLeftWidth >= 28 && (
+                <span
+                  data-testid="nav-split-color-label"
+                  style={{
+                    left: `${m.offsetX + 4}px`,
+                    top: `${m.offsetY + 4}px`,
+                  }}
+                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded bg-black/65 border border-white/10 text-[8px] font-mono uppercase tracking-wider text-[#e5e5e5]"
+                >
+                  CLR
+                </span>
+              )}
+              {splitRightWidth >= 28 && (
+                <span
+                  data-testid="nav-split-bw-label"
+                  style={{
+                    right: `${Math.max(4, m.stageW - (m.offsetX + m.drawW) + 4)}px`,
+                    top: `${m.offsetY + 4}px`,
+                  }}
+                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded bg-black/65 border border-white/10 text-[8px] font-mono uppercase tracking-wider text-[#e5e5e5]"
+                >
+                  B/W
+                </span>
+              )}
+              <div
+                role="slider"
+                tabIndex={0}
+                data-testid="nav-split-handle"
+                aria-label="Color and B/W Split Position"
+                aria-valuemin={5}
+                aria-valuemax={95}
+                aria-valuenow={Math.round(activeSplitRatio * 100)}
+                onPointerDown={handleSplitPointerDown}
+                onPointerMove={handleSplitPointerMove}
+                onPointerUp={finishSplitDrag}
+                onPointerCancel={finishSplitDrag}
+                onDoubleClick={handleSplitDoubleClick}
+                onKeyDown={handleSplitKeyDown}
+                title="Drag to compare Color | B/W tones (Double-click to center 50%)"
+                style={{
+                  left: `${splitLineLeft}px`,
+                  top: `${m.offsetY}px`,
+                  height: `${m.drawH}px`,
+                }}
+                className="absolute z-20 w-3 -ml-1.5 flex items-center justify-center cursor-ew-resize group focus:outline-none"
+              >
+                <div className="w-[1.5px] h-full bg-white/85 shadow-[0_0_3px_rgba(0,0,0,0.9)] group-hover:bg-[var(--accent)] transition-colors" />
+                <div
+                  className={`absolute w-3.5 h-3.5 rounded-full flex items-center justify-center border shadow-md transition-transform ${
+                    isDraggingSplit
+                      ? 'bg-[var(--accent)] border-white scale-110'
+                      : 'bg-[#1b1b1b]/95 border-white/80 group-hover:border-[var(--accent)] group-hover:scale-105'
+                  }`}
+                >
+                  <span className="w-[1px] h-1.5 bg-white/80 mr-[1.5px]" />
+                  <span className="w-[1px] h-1.5 bg-white/80" />
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* Main Canvas Value Check Active Pill */}
+          {isValueCheckEnabled && (
+            <button
+              type="button"
+              data-testid="nav-canvas-value-badge"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={handleToggleValueCheck}
+              title="Main Canvas Value Check (Live B/W) is ON — Click to return main canvas to Color"
+              className="absolute top-1.5 right-1.5 z-20 px-1.5 py-0.5 rounded bg-black/75 hover:bg-black/90 border border-[var(--accent)]/60 text-[9px] font-mono uppercase tracking-wider text-[var(--accent)] cursor-pointer transition-colors"
+            >
+              Canvas B/W
+            </button>
+          )}
         </div>
 
         {/* Compact Control Bar */}
@@ -686,7 +1127,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
                 type="button"
                 data-testid="nav-zoom-100"
                 onClick={onZoomActualSize}
-                title="Actual Pixels (100%)"
+                title="Reset Zoom to 100% (Ctrl+1)"
                 className={`${btnBase} px-1 font-mono`}
               >
                 100%
@@ -748,6 +1189,73 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
                 <FlipVertical className="w-3 h-3" />
               </button>
             </div>
+          </div>
+
+          {/* Row 3: Navigator Tone Preview Mode (Color / Split / B/W) + 1-Click Main Canvas Value Check */}
+          <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-white/[0.05]">
+            <div
+              role="group"
+              aria-label="Navigator Preview Mode"
+              className="flex items-center rounded bg-[#141414] p-[1px] border border-white/[0.06] gap-[1px]"
+            >
+              <button
+                type="button"
+                data-testid="nav-mode-color"
+                aria-pressed={activePreviewMode === 'color'}
+                onClick={() => handleSelectPreviewMode('color')}
+                title="Color Navigator Preview"
+                className={`h-[18px] px-1.5 rounded-[3px] text-[9px] font-medium transition-colors cursor-pointer ${
+                  activePreviewMode === 'color'
+                    ? 'bg-[#2c2c2c] text-white'
+                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                }`}
+              >
+                Color
+              </button>
+              <button
+                type="button"
+                data-testid="nav-mode-split"
+                aria-pressed={activePreviewMode === 'split'}
+                onClick={() => handleSelectPreviewMode('split')}
+                title="Split View — Compare Color & Live B/W Tones in Navigator (Alt+Shift+Y)"
+                className={`h-[18px] px-1.5 rounded-[3px] text-[9px] font-medium flex items-center gap-0.5 transition-colors cursor-pointer ${
+                  activePreviewMode === 'split'
+                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent-border)]'
+                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                }`}
+              >
+                <Columns2 className="w-2.5 h-2.5" />
+                <span>Split</span>
+              </button>
+              <button
+                type="button"
+                data-testid="nav-mode-bw"
+                aria-pressed={activePreviewMode === 'bw'}
+                onClick={() => handleSelectPreviewMode('bw')}
+                title="Live B/W Preview in Navigator — Paint in color on main canvas while monitoring B/W values in real time"
+                className={`h-[18px] px-1.5 rounded-[3px] text-[9px] font-mono font-medium transition-colors cursor-pointer ${
+                  activePreviewMode === 'bw'
+                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent-border)]'
+                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                }`}
+              >
+                B/W
+              </button>
+            </div>
+
+            <button
+              type="button"
+              data-testid="nav-value-check"
+              aria-pressed={isValueCheckEnabled}
+              onClick={handleToggleValueCheck}
+              title="1-Click Value Check — Toggle Live B/W Tone Check on Main Canvas (Shift+Y)"
+              className={`${btnBase} gap-1 px-1.5 font-medium shrink-0 ${
+                isValueCheckEnabled ? btnActive : 'bg-[#141414] border border-white/[0.06]'
+              }`}
+            >
+              <Contrast className="w-3 h-3" />
+              <span>Value</span>
+            </button>
           </div>
         </div>
       </div>

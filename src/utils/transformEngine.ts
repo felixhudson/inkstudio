@@ -675,6 +675,37 @@ class WebGlMeshWarpRenderer {
     return vertexCount;
   }
 
+  private fillTriangleVertices(
+    deformedX: Float32Array,
+    deformedY: Float32Array,
+    uvX: Float32Array,
+    uvY: Float32Array,
+    triangles: Uint32Array,
+    triOrder?: Uint32Array
+  ): number {
+    const triCount = (triangles.length / 3) | 0;
+    const vertexCount = triCount * 3;
+    const neededFloats = vertexCount * 4;
+    if (this.vertexData.length < neededFloats) {
+      this.vertexData = new Float32Array(neededFloats);
+    }
+
+    const buf = this.vertexData;
+    let offset = 0;
+    for (let k = 0; k < triCount; k++) {
+      const ti = triOrder ? triOrder[k] : k;
+      const base = ti * 3;
+      const i0 = triangles[base];
+      const i1 = triangles[base + 1];
+      const i2 = triangles[base + 2];
+
+      buf[offset++] = deformedX[i0]; buf[offset++] = deformedY[i0]; buf[offset++] = uvX[i0]; buf[offset++] = uvY[i0];
+      buf[offset++] = deformedX[i1]; buf[offset++] = deformedY[i1]; buf[offset++] = uvX[i1]; buf[offset++] = uvY[i1];
+      buf[offset++] = deformedX[i2]; buf[offset++] = deformedY[i2]; buf[offset++] = uvX[i2]; buf[offset++] = uvY[i2];
+    }
+    return vertexCount;
+  }
+
   private ensureFbo(gl: WebGL2RenderingContext, w: number, h: number): boolean {
     if (!this.fbo || !this.fboTexture) return false;
     if (this.fboW === w && this.fboH === h) {
@@ -923,6 +954,274 @@ class WebGlMeshWarpRenderer {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     }
   }
+
+  /**
+   * Renders an arbitrary indexed triangle mesh (Puppet Warp / Cage Transform) to a 2D preview
+   * context using WebGL2 Anti-Ringing Lanczos-3 (or WebGL1 bicubic).
+   */
+  renderTriangles(
+    ctx: CanvasRenderingContext2D,
+    sourceCanvas: HTMLCanvasElement,
+    deformedX: Float32Array,
+    deformedY: Float32Array,
+    uvX: Float32Array,
+    uvY: Float32Array,
+    triangles: Uint32Array,
+    triOrder?: Uint32Array
+  ): boolean {
+    if (!this.ready || !this.gl || !this.canvas || !this.program || !this.vertexBuffer || !this.texture) {
+      return false;
+    }
+    const gl = this.gl;
+    if (gl.isContextLost()) {
+      this.ready = false;
+      return false;
+    }
+
+    const sw = sourceCanvas.width;
+    const sh = sourceCanvas.height;
+    if (sw <= 0 || sh <= 0 || sw > this.maxDim || sh > this.maxDim || triangles.length < 3) {
+      return false;
+    }
+
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (let i = 0; i < deformedX.length; i++) {
+      const px = deformedX[i];
+      const py = deformedY[i];
+      if (!Number.isFinite(px) || !Number.isFinite(py)) return false;
+      if (px < minX) minX = px;
+      if (py < minY) minY = py;
+      if (px > maxX) maxX = px;
+      if (py > maxY) maxY = py;
+    }
+
+    let originX = Math.floor(minX) - 1;
+    let originY = Math.floor(minY) - 1;
+    let endX = Math.ceil(maxX) + 1;
+    let endY = Math.ceil(maxY) + 1;
+
+    if (
+      ctx.canvas &&
+      ctx.canvas.width > 0 &&
+      ctx.canvas.height > 0 &&
+      typeof ctx.getTransform === 'function'
+    ) {
+      const m = ctx.getTransform();
+      if (m.a === 1 && m.b === 0 && m.c === 0 && m.d === 1) {
+        originX = Math.max(Math.floor(-m.e), originX);
+        originY = Math.max(Math.floor(-m.f), originY);
+        endX = Math.min(Math.ceil(ctx.canvas.width - m.e), endX);
+        endY = Math.min(Math.ceil(ctx.canvas.height - m.f), endY);
+      }
+    }
+
+    const outW = endX - originX;
+    const outH = endY - originY;
+    if (outW <= 0 || outH <= 0) return true;
+    if (outW > this.maxDim || outH > this.maxDim) return false;
+
+    const vertexCount = this.fillTriangleVertices(
+      deformedX,
+      deformedY,
+      uvX,
+      uvY,
+      triangles,
+      triOrder
+    );
+    const neededFloats = vertexCount * 4;
+
+    if (this.canvas.width !== outW) this.canvas.width = outW;
+    if (this.canvas.height !== outH) this.canvas.height = outH;
+
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    gl.viewport(0, 0, outW, outH);
+    gl.useProgram(this.program);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, !this.isWebGl2);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, sourceCanvas);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+
+    gl.uniform1i(this.texLoc, 0);
+    gl.uniform2f(this.originLoc, originX, originY);
+    gl.uniform2f(this.sizeLoc, outW, outH);
+    gl.uniform2f(this.texSizeLoc, sw, sh);
+    if (this.flipYLoc) gl.uniform1f(this.flipYLoc, -1.0);
+    if (this.outputStraightLoc) gl.uniform1i(this.outputStraightLoc, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.vertexData.subarray(0, neededFloats), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(this.posLoc);
+    gl.vertexAttribPointer(this.posLoc, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(this.uvLoc);
+    gl.vertexAttribPointer(this.uvLoc, 2, gl.FLOAT, false, 16, 8);
+
+    gl.disable(gl.CULL_FACE);
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+
+    ctx.drawImage(this.canvas, originX, originY);
+    return true;
+  }
+
+  /**
+   * Renders an arbitrary indexed triangle mesh directly from straight-alpha pixels into
+   * straight-alpha RGBA chunks via WebGL2 FBO + readPixels (Anti-Ringing Lanczos-3).
+   */
+  renderTrianglesToChunks(
+    source: PixelBuffer,
+    deformedX: Float32Array,
+    deformedY: Float32Array,
+    uvX: Float32Array,
+    uvY: Float32Array,
+    triangles: Uint32Array,
+    destRect: DirtyRect,
+    chunkSize: number,
+    onChunk: (chunkData: Uint8ClampedArray, cx: number, cy: number, cw: number, ch: number) => void,
+    triOrder?: Uint32Array
+  ): boolean {
+    if (
+      !this.ready ||
+      !this.isWebGl2 ||
+      !this.gl ||
+      !this.program ||
+      !this.vertexBuffer ||
+      !this.texture ||
+      !this.fbo ||
+      !this.fboTexture
+    ) {
+      return false;
+    }
+    const gl = this.gl as WebGL2RenderingContext;
+    if (gl.isContextLost()) {
+      this.ready = false;
+      return false;
+    }
+
+    const sw = source.width;
+    const sh = source.height;
+    if (
+      sw <= 0 ||
+      sh <= 0 ||
+      sw > this.maxDim ||
+      sh > this.maxDim ||
+      chunkSize > this.maxDim ||
+      triangles.length < 3
+    ) {
+      return false;
+    }
+
+    for (let i = 0; i < deformedX.length; i++) {
+      if (!Number.isFinite(deformedX[i]) || !Number.isFinite(deformedY[i])) return false;
+    }
+
+    const vertexCount = this.fillTriangleVertices(
+      deformedX,
+      deformedY,
+      uvX,
+      uvY,
+      triangles,
+      triOrder
+    );
+    const neededFloats = vertexCount * 4;
+    const srcBytes =
+      source.data instanceof Uint8Array
+        ? source.data
+        : new Uint8Array(source.data.buffer, source.data.byteOffset, source.data.byteLength);
+
+    gl.activeTexture(gl.TEXTURE0);
+    gl.bindTexture(gl.TEXTURE_2D, this.texture);
+    gl.pixelStorei(gl.UNPACK_ALIGNMENT, 4);
+    gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+    gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA8, sw, sh, 0, gl.RGBA, gl.UNSIGNED_BYTE, srcBytes);
+
+    const blendOverlaps = Boolean(triOrder);
+
+    gl.useProgram(this.program);
+    gl.uniform1i(this.texLoc, 0);
+    gl.uniform2f(this.texSizeLoc, sw, sh);
+    if (this.flipYLoc) gl.uniform1f(this.flipYLoc, 1.0);
+    if (this.outputStraightLoc) gl.uniform1i(this.outputStraightLoc, blendOverlaps ? 0 : 1);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, this.vertexBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, this.vertexData.subarray(0, neededFloats), gl.STREAM_DRAW);
+    gl.enableVertexAttribArray(this.posLoc);
+    gl.vertexAttribPointer(this.posLoc, 2, gl.FLOAT, false, 16, 0);
+    gl.enableVertexAttribArray(this.uvLoc);
+    gl.vertexAttribPointer(this.uvLoc, 2, gl.FLOAT, false, 16, 8);
+
+    gl.disable(gl.CULL_FACE);
+    if (blendOverlaps) {
+      gl.enable(gl.BLEND);
+      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    } else {
+      gl.disable(gl.BLEND);
+    }
+
+    const x1 = destRect.x + destRect.width;
+    const y1 = destRect.y + destRect.height;
+
+    try {
+      for (let cy = destRect.y; cy < y1; cy += chunkSize) {
+        const ch = Math.min(chunkSize, y1 - cy);
+        for (let cx = destRect.x; cx < x1; cx += chunkSize) {
+          const cw = Math.min(chunkSize, x1 - cx);
+          if (!this.ensureFbo(gl, cw, ch)) return false;
+
+          gl.viewport(0, 0, cw, ch);
+          gl.uniform2f(this.originLoc, cx, cy);
+          gl.uniform2f(this.sizeLoc, cw, ch);
+          gl.activeTexture(gl.TEXTURE0);
+          gl.bindTexture(gl.TEXTURE_2D, this.texture);
+          gl.clearColor(0, 0, 0, 0);
+          gl.clear(gl.COLOR_BUFFER_BIT);
+          gl.drawArrays(gl.TRIANGLES, 0, vertexCount);
+
+          const rawBytes = new Uint8Array(cw * ch * 4);
+          gl.readPixels(0, 0, cw, ch, gl.RGBA, gl.UNSIGNED_BYTE, rawBytes);
+          const clamped = new Uint8ClampedArray(
+            rawBytes.buffer,
+            rawBytes.byteOffset,
+            rawBytes.byteLength
+          );
+          if (blendOverlaps) {
+            // Un-premultiply straight alpha for tile-grid storage
+            for (let i = 0; i < clamped.length; i += 4) {
+              const a = clamped[i + 3];
+              if (a > 0 && a < 255) {
+                const invA = 255 / a;
+                clamped[i] = Math.min(255, Math.round(clamped[i] * invA));
+                clamped[i + 1] = Math.min(255, Math.round(clamped[i + 1] * invA));
+                clamped[i + 2] = Math.min(255, Math.round(clamped[i + 2] * invA));
+              }
+            }
+          }
+          onChunk(clamped, cx, cy, cw, ch);
+        }
+      }
+      return true;
+    } catch {
+      return false;
+    } finally {
+      gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+    }
+  }
 }
 
 function renderDeformedGrid(
@@ -1026,6 +1325,66 @@ export function renderMeshWarp(
   }
 
   renderDeformedGrid(ctx, sourceCanvas, grid, totalRows, totalCols);
+}
+
+/**
+ * Renders sourceCanvas deformed via an arbitrary indexed triangle mesh (Puppet Warp / Cage Transform).
+ * Uses WebGL2 Anti-Ringing Lanczos-3 when available, with Canvas 2D affine triangle fallback.
+ */
+export function renderDeformedTriangles(
+  ctx: CanvasRenderingContext2D,
+  sourceCanvas: HTMLCanvasElement,
+  deformedX: Float32Array,
+  deformedY: Float32Array,
+  uvX: Float32Array,
+  uvY: Float32Array,
+  triangles: Uint32Array,
+  triOrder?: Uint32Array
+): void {
+  const sw = sourceCanvas.width;
+  const sh = sourceCanvas.height;
+  if (sw <= 0 || sh <= 0 || triangles.length < 3) return;
+
+  if (
+    WebGlMeshWarpRenderer.getInstance().renderTriangles(
+      ctx,
+      sourceCanvas,
+      deformedX,
+      deformedY,
+      uvX,
+      uvY,
+      triangles,
+      triOrder
+    )
+  ) {
+    return;
+  }
+
+  const triCount = (triangles.length / 3) | 0;
+  for (let k = 0; k < triCount; k++) {
+    const ti = triOrder ? triOrder[k] : k;
+    const base = ti * 3;
+    const i0 = triangles[base];
+    const i1 = triangles[base + 1];
+    const i2 = triangles[base + 2];
+
+    drawAffineTriangle(
+      ctx,
+      sourceCanvas,
+      uvX[i0] * sw,
+      uvY[i0] * sh,
+      uvX[i1] * sw,
+      uvY[i1] * sh,
+      uvX[i2] * sw,
+      uvY[i2] * sh,
+      deformedX[i0],
+      deformedY[i0],
+      deformedX[i1],
+      deformedY[i1],
+      deformedX[i2],
+      deformedY[i2]
+    );
+  }
 }
 
 /**
@@ -1371,17 +1730,315 @@ export function processMeshWarpTransformChunks(
 }
 
 /**
- * Creates default 4 perspective corner pins from bounds.
- * Order: [TL, TR, BR, BL]
+ * High-precision CPU straight-alpha triangle rasterizer using float-premultiplied
+ * Anti-Ringing Lanczos-3 with per-triangle analytical Jacobian footprint scaling.
+ * Preserves razor-sharp lineart when WebGL2 is unavailable (e.g. software/headless/tests).
+ */
+export function rasterizeTrianglesCpuLanczos3(
+  source: PixelBuffer,
+  deformedX: Float32Array,
+  deformedY: Float32Array,
+  uvX: Float32Array,
+  uvY: Float32Array,
+  triangles: Uint32Array,
+  chunkX: number,
+  chunkY: number,
+  chunkW: number,
+  chunkH: number,
+  triOrder?: Uint32Array
+): Uint8ClampedArray {
+  const out = new Uint8ClampedArray(chunkW * chunkH * 4);
+  const sw = source.width;
+  const sh = source.height;
+  if (sw <= 0 || sh <= 0 || chunkW <= 0 || chunkH <= 0 || triangles.length < 3) return out;
+
+  const srcData = source.data;
+  const wxBuf = new Float32Array(20);
+  const wyBuf = new Float32Array(20);
+  const blendOverlaps = Boolean(triOrder);
+  const triCount = (triangles.length / 3) | 0;
+
+  for (let k = 0; k < triCount; k++) {
+    const ti = triOrder ? triOrder[k] : k;
+    const base = ti * 3;
+    const i0 = triangles[base];
+    const i1 = triangles[base + 1];
+    const i2 = triangles[base + 2];
+
+    const x0 = deformedX[i0] - chunkX;
+    const y0 = deformedY[i0] - chunkY;
+    const x1 = deformedX[i1] - chunkX;
+    const y1 = deformedY[i1] - chunkY;
+    const x2 = deformedX[i2] - chunkX;
+    const y2 = deformedY[i2] - chunkY;
+
+    const minX = Math.max(0, Math.floor(Math.min(x0, x1, x2)));
+    const maxX = Math.min(chunkW - 1, Math.ceil(Math.max(x0, x1, x2)));
+    const minY = Math.max(0, Math.floor(Math.min(y0, y1, y2)));
+    const maxY = Math.min(chunkH - 1, Math.ceil(Math.max(y0, y1, y2)));
+    if (maxX < minX || maxY < minY) continue;
+
+    const det = (x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0);
+    if (Math.abs(det) < 1e-6) continue;
+    const invDet = 1 / det;
+
+    const u0 = uvX[i0]; const v0 = uvY[i0];
+    const u1 = uvX[i1]; const v1 = uvY[i1];
+    const u2 = uvX[i2]; const v2 = uvY[i2];
+
+    // Constant per-triangle analytical Jacobian d(sx, sy)/d(px, py)
+    const dw0_dx = (y1 - y2) * invDet;
+    const dw0_dy = (x2 - x1) * invDet;
+    const dw1_dx = (y2 - y0) * invDet;
+    const dw1_dy = (x0 - x2) * invDet;
+    const dw2_dx = -(dw0_dx + dw1_dx);
+    const dw2_dy = -(dw0_dy + dw1_dy);
+
+    const dsx_dx = (u0 * dw0_dx + u1 * dw1_dx + u2 * dw2_dx) * sw;
+    const dsx_dy = (u0 * dw0_dy + u1 * dw1_dy + u2 * dw2_dy) * sw;
+    const dsy_dx = (v0 * dw0_dx + v1 * dw1_dx + v2 * dw2_dx) * sh;
+    const dsy_dy = (v0 * dw0_dy + v1 * dw1_dy + v2 * dw2_dy) * sh;
+
+    const footX = Math.hypot(dsx_dx, dsx_dy);
+    const footY = Math.hypot(dsy_dx, dsy_dy);
+    const filterScaleX = Math.min(3.0, Math.max(1.0, footX));
+    const filterScaleY = Math.min(3.0, Math.max(1.0, footY));
+    const invFX = 1.0 / filterScaleX;
+    const invFY = 1.0 / filterScaleY;
+    const supportX = 3.0 * filterScaleX;
+    const supportY = 3.0 * filterScaleY;
+    const applyAntiRing = filterScaleX <= 1.25 && filterScaleY <= 1.25;
+
+    for (let py = minY; py <= maxY; py++) {
+      const cy = py + 0.5;
+      const rowBase = py * chunkW;
+      for (let px = minX; px <= maxX; px++) {
+        const cx = px + 0.5;
+        const w0 = ((x1 - cx) * (y2 - cy) - (y1 - cy) * (x2 - cx)) * invDet;
+        if (w0 < -1e-4) continue;
+        const w1 = ((x2 - cx) * (y0 - cy) - (y2 - cy) * (x0 - cx)) * invDet;
+        if (w1 < -1e-4) continue;
+        const w2 = 1 - w0 - w1;
+        if (w2 < -1e-4) continue;
+
+        const u = w0 * u0 + w1 * u1 + w2 * u2;
+        const v = w0 * v0 + w1 * v1 + w2 * v2;
+        const sx = u * sw - 0.5;
+        const sy = v * sh - 0.5;
+        if (
+          sx < -supportX ||
+          sx > sw - 1 + supportX ||
+          sy < -supportY ||
+          sy > sh - 1 + supportY
+        ) {
+          continue;
+        }
+
+        const xStart = Math.ceil(sx - supportX);
+        const xEnd = Math.floor(sx + supportX);
+        const yStart = Math.ceil(sy - supportY);
+        const yEnd = Math.floor(sy + supportY);
+        const countX = Math.min(20, Math.max(0, xEnd - xStart + 1));
+        const countY = Math.min(20, Math.max(0, yEnd - yStart + 1));
+        if (countX <= 0 || countY <= 0) continue;
+
+        let sumWx = 0;
+        for (let i = 0; i < countX; i++) {
+          const w = lanczos3Weight((xStart + i - sx) * invFX);
+          wxBuf[i] = w;
+          sumWx += w;
+        }
+        if (Math.abs(sumWx) < 1e-6) continue;
+        const invSumWx = 1.0 / sumWx;
+        for (let i = 0; i < countX; i++) wxBuf[i] *= invSumWx;
+
+        let sumWy = 0;
+        for (let j = 0; j < countY; j++) {
+          const w = lanczos3Weight((yStart + j - sy) * invFY);
+          wyBuf[j] = w;
+          sumWy += w;
+        }
+        if (Math.abs(sumWy) < 1e-6) continue;
+        const invSumWy = 1.0 / sumWy;
+        for (let j = 0; j < countY; j++) wyBuf[j] *= invSumWy;
+
+        let accR = 0;
+        let accG = 0;
+        let accB = 0;
+        let accA = 0;
+        for (let j = 0; j < countY; j++) {
+          const iy = yStart + j;
+          if (iy < 0 || iy >= sh) continue;
+          const wy = wyBuf[j];
+          if (wy === 0) continue;
+          const sRow = iy * sw;
+          let rR = 0;
+          let rG = 0;
+          let rB = 0;
+          let rA = 0;
+          for (let i = 0; i < countX; i++) {
+            const ix = xStart + i;
+            if (ix < 0 || ix >= sw) continue;
+            const off = (sRow + ix) << 2;
+            const a = srcData[off + 3];
+            if (a === 0) continue;
+            const wa = wxBuf[i] * (a * (1 / 255));
+            rR += srcData[off] * wa;
+            rG += srcData[off + 1] * wa;
+            rB += srcData[off + 2] * wa;
+            rA += wa;
+          }
+          accR += rR * wy;
+          accG += rG * wy;
+          accB += rB * wy;
+          accA += rA * wy;
+        }
+
+        if (applyAntiRing) {
+          const bx = Math.floor(sx);
+          const by = Math.floor(sy);
+          let loR = Infinity; let hiR = -Infinity;
+          let loG = Infinity; let hiG = -Infinity;
+          let loB = Infinity; let hiB = -Infinity;
+          let loA = Infinity; let hiA = -Infinity;
+          for (let ny = by; ny <= by + 1; ny++) {
+            const yOk = ny >= 0 && ny < sh;
+            const sRow = ny * sw;
+            for (let nx = bx; nx <= bx + 1; nx++) {
+              let nr = 0; let ng = 0; let nb = 0; let na = 0;
+              if (yOk && nx >= 0 && nx < sw) {
+                const o = (sRow + nx) << 2;
+                na = srcData[o + 3] * (1 / 255);
+                nr = srcData[o] * na;
+                ng = srcData[o + 1] * na;
+                nb = srcData[o + 2] * na;
+              }
+              if (nr < loR) loR = nr; if (nr > hiR) hiR = nr;
+              if (ng < loG) loG = ng; if (ng > hiG) hiG = ng;
+              if (nb < loB) loB = nb; if (nb > hiB) hiB = nb;
+              if (na < loA) loA = na; if (na > hiA) hiA = na;
+            }
+          }
+          if (accR < loR) accR = loR; else if (accR > hiR) accR = hiR;
+          if (accG < loG) accG = loG; else if (accG > hiG) accG = hiG;
+          if (accB < loB) accB = loB; else if (accB > hiB) accB = hiB;
+          if (accA < loA) accA = loA; else if (accA > hiA) accA = hiA;
+        }
+
+        if (accA <= 1e-4) continue;
+        if (accA > 1.0) accA = 1.0;
+        const maxRgb = accA * 255.0;
+        if (accR < 0) accR = 0; else if (accR > maxRgb) accR = maxRgb;
+        if (accG < 0) accG = 0; else if (accG > maxRgb) accG = maxRgb;
+        if (accB < 0) accB = 0; else if (accB > maxRgb) accB = maxRgb;
+
+        const dstOff = (rowBase + px) << 2;
+        if (blendOverlaps && out[dstOff + 3] > 0) {
+          const dA = out[dstOff + 3] * (1 / 255);
+          const invSA = 1 - accA;
+          const outA = accA + dA * invSA;
+          if (outA > 1e-4) {
+            const invOutA = 1 / outA;
+            out[dstOff] = Math.min(255, Math.max(0, Math.round((accR + out[dstOff] * dA * invSA) * invOutA)));
+            out[dstOff + 1] = Math.min(255, Math.max(0, Math.round((accG + out[dstOff + 1] * dA * invSA) * invOutA)));
+            out[dstOff + 2] = Math.min(255, Math.max(0, Math.round((accB + out[dstOff + 2] * dA * invSA) * invOutA)));
+            out[dstOff + 3] = Math.min(255, Math.max(0, Math.round(outA * 255.0)));
+          }
+        } else {
+          const invA = 1.0 / accA;
+          out[dstOff] = Math.min(255, Math.max(0, Math.round(accR * invA)));
+          out[dstOff + 1] = Math.min(255, Math.max(0, Math.round(accG * invA)));
+          out[dstOff + 2] = Math.min(255, Math.max(0, Math.round(accB * invA)));
+          out[dstOff + 3] = Math.min(255, Math.max(0, Math.round(accA * 255.0)));
+        }
+      }
+    }
+  }
+
+  return out;
+}
+
+/**
+ * High-precision chunked indexed triangle mesh commit pipeline (Puppet Warp & Cage Transform):
+ * WebGL2 straight-alpha Anti-Ringing Lanczos-3 FBO -> exact CPU Anti-Ringing Lanczos-3 fallback.
+ */
+export function processDeformedTrianglesTransformChunks(
+  source: PixelBuffer,
+  deformedX: Float32Array,
+  deformedY: Float32Array,
+  uvX: Float32Array,
+  uvY: Float32Array,
+  triangles: Uint32Array,
+  destRect: DirtyRect,
+  chunkSize: number,
+  onChunk: (chunkData: Uint8ClampedArray, cx: number, cy: number, cw: number, ch: number) => void,
+  triOrder?: Uint32Array
+): boolean {
+  const sw = source.width;
+  const sh = source.height;
+  if (sw <= 0 || sh <= 0 || triangles.length < 3) return false;
+
+  if (
+    WebGlMeshWarpRenderer.getInstance().renderTrianglesToChunks(
+      source,
+      deformedX,
+      deformedY,
+      uvX,
+      uvY,
+      triangles,
+      destRect,
+      chunkSize,
+      onChunk,
+      triOrder
+    )
+  ) {
+    return true;
+  }
+
+  const x1 = destRect.x + destRect.width;
+  const y1 = destRect.y + destRect.height;
+  for (let cy = destRect.y; cy < y1; cy += chunkSize) {
+    const ch = Math.min(chunkSize, y1 - cy);
+    for (let cx = destRect.x; cx < x1; cx += chunkSize) {
+      const cw = Math.min(chunkSize, x1 - cx);
+      onChunk(
+        rasterizeTrianglesCpuLanczos3(
+          source,
+          deformedX,
+          deformedY,
+          uvX,
+          uvY,
+          triangles,
+          cx,
+          cy,
+          cw,
+          ch,
+          triOrder
+        ),
+        cx,
+        cy,
+        cw,
+        ch
+      );
+    }
+  }
+  return true;
+}
+
+/**
+ * Creates default 4 perspective corner pins from bounds (including rotation and H/V flips).
+ * Order: [TL, TR, BR, BL] corresponding to source UVs [(0,0), (1,0), (1,1), (0,1)].
  */
 export function createDefaultPerspectiveQuad(
   x: number,
   y: number,
   width: number,
   height: number,
-  rotation = 0
+  rotation = 0,
+  flipH = false,
+  flipV = false
 ): [Point2D, Point2D, Point2D, Point2D] {
-  if (rotation === 0) {
+  if (rotation === 0 && !flipH && !flipV) {
     return [
       { x, y },
       { x: x + width, y },
@@ -1392,24 +2049,28 @@ export function createDefaultPerspectiveQuad(
 
   const cx = x + width / 2;
   const cy = y + height / 2;
+  const hw = width / 2;
+  const hh = height / 2;
+  const sx = flipH ? -1 : 1;
+  const sy = flipV ? -1 : 1;
   const rad = (rotation * Math.PI) / 180;
   const cos = Math.cos(rad);
   const sin = Math.sin(rad);
 
-  const rotate = (px: number, py: number): Point2D => {
-    const rx = px - cx;
-    const ry = py - cy;
+  const mapCorner = (lx: number, ly: number): Point2D => {
+    const fx = lx * sx;
+    const fy = ly * sy;
     return {
-      x: cx + rx * cos - ry * sin,
-      y: cy + rx * sin + ry * cos,
+      x: cx + fx * cos - fy * sin,
+      y: cy + fx * sin + fy * cos,
     };
   };
 
   return [
-    rotate(x, y),
-    rotate(x + width, y),
-    rotate(x + width, y + height),
-    rotate(x, y + height),
+    mapCorner(-hw, -hh),
+    mapCorner(hw, -hh),
+    mapCorner(hw, hh),
+    mapCorner(-hw, hh),
   ];
 }
 

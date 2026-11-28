@@ -7,6 +7,7 @@ import { SpeechBalloonOverlay } from '../SpeechBalloonOverlay';
 import { Local3DContainer } from '../Local3DContainer';
 import { GradientOverlay } from '../GradientOverlay';
 import { PenPathOverlay } from '../PenPathOverlay';
+import { QuickShapeOverlay } from '../QuickShapeOverlay';
 import { CanvasAreaProps, formatArtboardTransform } from './types';
 
 export interface CanvasArtboardOverlaysProps {
@@ -77,11 +78,16 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
     onDeleteBalloon,
     frameDragPreview = null,
     shapeDragPreview = null,
+    quickShapePreview = null,
+    lassoFillPreview = null,
     gradientDragPreview = null,
     gradientMesh = null,
+    gradientMeshMarqueeRect = null,
+    isRotatingGradientMesh = false,
     gradientSettings,
     onApplyGradientMesh,
     onCancelGradientMesh,
+    onStartRotateGradientMesh,
     retouchSettings,
     cloneSourceIndicator = null,
     penSession = null,
@@ -225,7 +231,7 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
         />
       )}
 
-      {/* Free Transform Overlay */}
+      {/* Free Transform / Perspective / Mesh / Puppet / Cage Overlay */}
       {transformSession?.active && (
         <TransformOverlay
           session={transformSession}
@@ -233,6 +239,7 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
           rotation={liveRotation}
           flipX={liveFlipX}
           flipY={liveFlipY}
+          isSpaceDown={canvasProps.isSpaceDown}
           onUpdateSession={onUpdateTransformSession || (() => {})}
           onApply={onApplyTransform || (() => {})}
           onCancel={onCancelTransform || (() => {})}
@@ -384,6 +391,205 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
         );
       })()}
 
+      {/* QuickShape Interactive Hold-to-Snap Guide & Handles Overlay */}
+      {quickShapePreview && (
+        <QuickShapeOverlay
+          dimensions={dimensions}
+          zoom={liveZoom}
+          rotation={liveRotation}
+          flipX={liveFlipX}
+          flipY={liveFlipY}
+          preview={quickShapePreview}
+        />
+      )}
+
+      {/* Real-Time Lasso Fill / Enclose & Fill / Paint Unfilled Area Visual Preview */}
+      {lassoFillPreview && lassoFillPreview.points.length > 0 && (() => {
+        const pts = lassoFillPreview.points;
+        const previewMode = lassoFillPreview.mode ?? 'lasso';
+        const invZoom = 1 / Math.max(0.05, liveZoom);
+        const openPathD =
+          `M ${pts[0].x} ${pts[0].y}` +
+          pts
+            .slice(1)
+            .map((p) => ` L ${p.x} ${p.y}`)
+            .join('');
+        const closedPathD = pts.length >= 3 ? `${openPathD} Z` : '';
+        const previewOpacity = Math.max(0, Math.min(1, lassoFillPreview.opacity));
+        const hasSelClip = Boolean(
+          selection &&
+            (selection.svgPath ||
+              selection.type === 'rect' ||
+              (selection.type === 'lasso' && selection.polygon && selection.polygon.length >= 3))
+        );
+        const lastPt = pts[pts.length - 1];
+        const firstPt = pts[0];
+        const patSize = Math.max(4, 8 * invZoom);
+        const halfPat = patSize / 2;
+
+        if (previewMode === 'paint-unfilled') {
+          const strokeWidth = Math.max(2, lassoFillPreview.brushSize ?? 24);
+          return (
+            <svg
+              className="absolute inset-0 w-full h-full pointer-events-none z-30 overflow-visible"
+              viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
+            >
+              <defs>
+                {hasSelClip && selection && (
+                  <clipPath id="lasso-fill-preview-sel-clip">
+                    {selection.svgPath ? (
+                      <path d={selection.svgPath} clipRule="evenodd" />
+                    ) : selection.type === 'rect' ? (
+                      <rect
+                        x={selection.bounds.x}
+                        y={selection.bounds.y}
+                        width={selection.bounds.width}
+                        height={selection.bounds.height}
+                      />
+                    ) : selection.type === 'lasso' && selection.polygon ? (
+                      <polygon points={selection.polygon.map((p) => `${p.x},${p.y}`).join(' ')} />
+                    ) : null}
+                  </clipPath>
+                )}
+              </defs>
+              {/* Uniform translucent green mask stroke (CSP Paint Unfilled Area preview) */}
+              <g
+                opacity={0.38}
+                clipPath={hasSelClip ? 'url(#lasso-fill-preview-sel-clip)' : undefined}
+              >
+                {pts.length === 1 ? (
+                  <circle cx={pts[0].x} cy={pts[0].y} r={strokeWidth / 2} fill="#22c55e" />
+                ) : (
+                  <path
+                    d={openPathD}
+                    fill="none"
+                    stroke="#22c55e"
+                    strokeWidth={strokeWidth}
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                )}
+              </g>
+              {pts.length >= 2 && (
+                <path
+                  d={openPathD}
+                  fill="none"
+                  stroke="#86efac"
+                  strokeOpacity={0.75}
+                  strokeWidth={1.1 * invZoom}
+                  strokeDasharray={`${3 * invZoom} ${3 * invZoom}`}
+                  strokeLinecap="round"
+                  strokeLinejoin="round"
+                />
+              )}
+            </svg>
+          );
+        }
+
+        const isEncloseMode = previewMode === 'enclose-and-fill';
+        const contourStroke = lassoFillPreview.isTransparentInk
+          ? '#f87171'
+          : isEncloseMode
+            ? '#38bdf8'
+            : '#ffffff';
+        const effectiveFillOpacity = isEncloseMode
+          ? lassoFillPreview.isTransparentInk
+            ? 0.42
+            : Math.min(0.28, Math.max(0.12, previewOpacity * 0.28))
+          : previewOpacity;
+
+        return (
+          <svg
+            className="absolute inset-0 w-full h-full pointer-events-none z-30 overflow-visible"
+            viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
+          >
+            <defs>
+              {hasSelClip && selection && (
+                <clipPath id="lasso-fill-preview-sel-clip">
+                  {selection.svgPath ? (
+                    <path d={selection.svgPath} clipRule="evenodd" />
+                  ) : selection.type === 'rect' ? (
+                    <rect
+                      x={selection.bounds.x}
+                      y={selection.bounds.y}
+                      width={selection.bounds.width}
+                      height={selection.bounds.height}
+                    />
+                  ) : selection.type === 'lasso' && selection.polygon ? (
+                    <polygon points={selection.polygon.map((p) => `${p.x},${p.y}`).join(' ')} />
+                  ) : null}
+                </clipPath>
+              )}
+              {lassoFillPreview.isTransparentInk && (
+                <pattern
+                  id="lasso-fill-erase-pattern"
+                  width={patSize}
+                  height={patSize}
+                  patternUnits="userSpaceOnUse"
+                >
+                  <rect width={patSize} height={patSize} fill="rgba(255,255,255,0.45)" />
+                  <rect width={halfPat} height={halfPat} fill="rgba(180,180,180,0.45)" />
+                  <rect
+                    x={halfPat}
+                    y={halfPat}
+                    width={halfPat}
+                    height={halfPat}
+                    fill="rgba(180,180,180,0.45)"
+                  />
+                </pattern>
+              )}
+            </defs>
+
+            {closedPathD && (
+              <path
+                d={closedPathD}
+                fill={
+                  lassoFillPreview.isTransparentInk
+                    ? 'url(#lasso-fill-erase-pattern)'
+                    : lassoFillPreview.color
+                }
+                fillOpacity={effectiveFillOpacity}
+                clipPath={hasSelClip ? 'url(#lasso-fill-preview-sel-clip)' : undefined}
+              />
+            )}
+
+            {/* Drawn freehand contour */}
+            <path
+              d={openPathD}
+              fill="none"
+              stroke="#000000"
+              strokeOpacity={0.75}
+              strokeWidth={2.5 * invZoom}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+            <path
+              d={openPathD}
+              fill="none"
+              stroke={contourStroke}
+              strokeWidth={1.3 * invZoom}
+              strokeDasharray={isEncloseMode ? `${5 * invZoom} ${3 * invZoom}` : undefined}
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+
+            {/* Dashed closing segment from current cursor back to start */}
+            {pts.length >= 2 && (
+              <line
+                x1={lastPt.x}
+                y1={lastPt.y}
+                x2={firstPt.x}
+                y2={firstPt.y}
+                stroke={contourStroke}
+                strokeOpacity={0.85}
+                strokeWidth={1.25 * invZoom}
+                strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+              />
+            )}
+          </svg>
+        );
+      })()}
+
       {/* Live Gradient Guide & Interactive Mesh Gradient Overlay */}
       {(gradientDragPreview || gradientMesh) && (
         <GradientOverlay
@@ -393,9 +599,12 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
           flipY={liveFlipY}
           dragPreview={gradientDragPreview}
           mesh={gradientMesh}
+          marqueeRect={gradientMeshMarqueeRect}
+          isRotatingMesh={isRotatingGradientMesh}
           opacity={gradientSettings?.opacity ?? 1}
           onApplyMesh={onApplyGradientMesh}
           onCancelMesh={onCancelGradientMesh}
+          onStartRotateMesh={onStartRotateGradientMesh}
         />
       )}
 

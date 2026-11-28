@@ -18,16 +18,31 @@ import {
   Point2D,
 } from '../types/editor';
 import { DEFAULT_SHAPE_SETTINGS } from '../utils/shapeEngine';
-import { DEFAULT_GRADIENT_SETTINGS } from '../utils/gradientEngine';
+import {
+  DEFAULT_GRADIENT_SETTINGS,
+  getSelectedMeshNodeIndices,
+  invertGradientMeshSelection,
+  rotateGradientMeshVertices,
+  selectAllGradientMeshNodes,
+  setGradientMeshRotation,
+  setGradientMeshSelection,
+  updateGradientMeshNodes,
+} from '../utils/gradientEngine';
 import { DEFAULT_RETOUCH_SETTINGS } from '../utils/retouchEngine';
 import {
   saveBrushSettingsDebounced,
   getEffectiveBrushSettings,
   getActivePresetId,
   saveActivePresetId,
+  getActiveDecorationPresetId,
+  saveActiveDecorationPresetId,
   ERASER_PRESET_ID,
   DEFAULT_BRUSH_PRESET_ID,
 } from '../utils/brushPresetManager';
+import {
+  DEFAULT_DECORATION_PRESET_ID,
+  prewarmDecorationBrushAssets,
+} from '../utils/presetBrushes';
 import { enforceColorMode } from '../utils/colorUtils';
 import { safeLocalStorageSetItem } from '../utils/safeStorage';
 import { createStore } from './createStore';
@@ -45,8 +60,12 @@ export interface QuickModifiersState {
 export interface ToolStoreState {
   tool: ToolType;
   activePresetId: BrushPresetId;
+  activeBrushPresetId: BrushPresetId;
+  activeDecorationPresetId: BrushPresetId;
+  lastPaintTool: 'brush' | 'decoration';
   brushSettings: BrushSettings;
   lastBrushSettings: BrushSettings | null;
+  lastDecorationSettings: BrushSettings | null;
   primaryColor: string;
   secondaryColor: string;
   isTransparentColor: boolean;
@@ -199,11 +218,16 @@ function loadInitialPenSettings(): PenToolSettings {
 
 const createInitialToolState = (): ToolStoreState => {
   const { presetId, brushSettings } = createInitialBrushSettings();
+  const decorationPresetId = getActiveDecorationPresetId();
   return {
     tool: 'brush',
     activePresetId: presetId,
+    activeBrushPresetId: presetId,
+    activeDecorationPresetId: decorationPresetId,
+    lastPaintTool: 'brush',
     brushSettings,
     lastBrushSettings: brushSettings,
+    lastDecorationSettings: null,
     primaryColor: '#000000',
     secondaryColor: '#ffffff',
     isTransparentColor: false,
@@ -223,6 +247,12 @@ const createInitialToolState = (): ToolStoreState => {
     fillSettings: {
       method: 'refer-all',
       tolerance: 32,
+      opacity: 1,
+      smartReferMode: 'refer-reference',
+      encloseTarget: 'all-enclosed',
+      smartCloseGap: 10,
+      smartAreaScale: 1,
+      brushSize: 24,
     },
     textSettings: {
       text: '',
@@ -285,11 +315,11 @@ function isValidBrushPresetId(presetId?: string | null): presetId is BrushPreset
 }
 
 function resolveBrushPresetId(state: ToolStoreState): BrushPresetId {
-  if (isValidBrushPresetId(state.activePresetId)) {
-    return state.activePresetId;
+  if (isValidBrushPresetId(state.activeBrushPresetId)) {
+    return state.activeBrushPresetId;
   }
-  if (isValidBrushPresetId(state.brushSettings.preset)) {
-    return state.brushSettings.preset;
+  if (state.tool !== 'decoration' && isValidBrushPresetId(state.activePresetId)) {
+    return state.activePresetId;
   }
   if (isValidBrushPresetId(state.lastBrushSettings?.preset)) {
     return state.lastBrushSettings.preset;
@@ -297,14 +327,37 @@ function resolveBrushPresetId(state: ToolStoreState): BrushPresetId {
   return getActivePresetId();
 }
 
+function resolveDecorationPresetId(state: ToolStoreState): BrushPresetId {
+  if (isValidBrushPresetId(state.activeDecorationPresetId)) {
+    return state.activeDecorationPresetId;
+  }
+  if (state.tool === 'decoration' && isValidBrushPresetId(state.activePresetId)) {
+    return state.activePresetId;
+  }
+  if (isValidBrushPresetId(state.lastDecorationSettings?.preset)) {
+    return state.lastDecorationSettings.preset;
+  }
+  return getActiveDecorationPresetId() || DEFAULT_DECORATION_PRESET_ID;
+}
+
+function resolveCurrentPaintPresetId(state: ToolStoreState): BrushPresetId {
+  if (state.tool === 'decoration') {
+    return resolveDecorationPresetId(state);
+  }
+  return resolveBrushPresetId(state);
+}
+
 function buildRestoredBrushSettings(
   state: ToolStoreState,
-  presetId: BrushPresetId
+  presetId: BrushPresetId,
+  snapshotOverride?: BrushSettings | null
 ): BrushSettings {
   const effective = getEffectiveBrushSettings(presetId);
+  const candidateSnapshot =
+    snapshotOverride !== undefined ? snapshotOverride : state.lastBrushSettings;
   const snapshot =
-    state.lastBrushSettings && state.lastBrushSettings.preset === presetId
-      ? state.lastBrushSettings
+    candidateSnapshot && candidateSnapshot.preset === presetId
+      ? candidateSnapshot
       : null;
 
   // If getEffectiveBrushSettings couldn't resolve a custom brush from storage/cache
@@ -348,16 +401,30 @@ export const toolStoreActions = {
     }
     if (prevTool === newTool) return;
 
-    if (newTool === 'eraser') {
-      const preservedPresetId = resolveBrushPresetId(state);
-      const preservedBrushSettings = isValidBrushPresetId(state.brushSettings.preset)
+    const savedBrushSettings =
+      prevTool === 'brush' && isValidBrushPresetId(state.brushSettings.preset)
         ? state.brushSettings
         : state.lastBrushSettings;
+    const savedDecoSettings =
+      prevTool === 'decoration' && isValidBrushPresetId(state.brushSettings.preset)
+        ? state.brushSettings
+        : state.lastDecorationSettings;
+    const nextLastPaintTool: 'brush' | 'decoration' =
+      prevTool === 'decoration'
+        ? 'decoration'
+        : prevTool === 'brush'
+          ? 'brush'
+          : state.lastPaintTool;
+
+    if (newTool === 'eraser') {
+      const preservedPresetId = resolveCurrentPaintPresetId(state);
       const eraserSettings = getEffectiveBrushSettings(ERASER_PRESET_ID);
       useToolStore.setState({
         tool: newTool,
         activePresetId: preservedPresetId,
-        lastBrushSettings: preservedBrushSettings,
+        lastPaintTool: nextLastPaintTool,
+        lastBrushSettings: savedBrushSettings,
+        lastDecorationSettings: savedDecoSettings,
         brushSettings: {
           ...state.brushSettings,
           ...eraserSettings,
@@ -370,25 +437,72 @@ export const toolStoreActions = {
       return;
     }
 
-    const activePreset = resolveBrushPresetId(state);
-    const needsBrushRestore =
-      prevTool === 'eraser' ||
-      state.brushSettings.preset === ERASER_PRESET_ID ||
-      state.brushSettings.preset === 'eraser' ||
-      (newTool === 'brush' && state.brushSettings.preset !== activePreset);
-
-    if (needsBrushRestore) {
-      const restoredBrush = buildRestoredBrushSettings(state, activePreset);
+    if (newTool === 'decoration') {
+      prewarmDecorationBrushAssets();
+      const decoPreset = resolveDecorationPresetId(state);
+      const restoredDeco = buildRestoredBrushSettings(state, decoPreset, savedDecoSettings);
+      const resolvedDecoId = (restoredDeco.preset || decoPreset) as BrushPresetId;
       useToolStore.setState({
-        tool: newTool,
-        activePresetId: (restoredBrush.preset || activePreset) as BrushPresetId,
-        brushSettings: restoredBrush,
-        lastBrushSettings: restoredBrush,
+        tool: 'decoration',
+        activePresetId: resolvedDecoId,
+        activeDecorationPresetId: resolvedDecoId,
+        lastPaintTool: 'decoration',
+        brushSettings: restoredDeco,
+        lastBrushSettings: savedBrushSettings,
+        lastDecorationSettings: restoredDeco,
       });
       return;
     }
 
-    useToolStore.setState({ tool: newTool });
+    if (newTool === 'brush') {
+      const brushPreset = resolveBrushPresetId(state);
+      const restoredBrush = buildRestoredBrushSettings(state, brushPreset, savedBrushSettings);
+      const resolvedBrushId = (restoredBrush.preset || brushPreset) as BrushPresetId;
+      useToolStore.setState({
+        tool: 'brush',
+        activePresetId: resolvedBrushId,
+        activeBrushPresetId: resolvedBrushId,
+        lastPaintTool: 'brush',
+        brushSettings: restoredBrush,
+        lastBrushSettings: restoredBrush,
+        lastDecorationSettings: savedDecoSettings,
+      });
+      return;
+    }
+
+    const needsBrushRestore =
+      prevTool === 'eraser' ||
+      state.brushSettings.preset === ERASER_PRESET_ID ||
+      state.brushSettings.preset === 'eraser';
+
+    if (needsBrushRestore) {
+      const targetIsDeco = nextLastPaintTool === 'decoration';
+      const activePreset = targetIsDeco
+        ? resolveDecorationPresetId(state)
+        : resolveBrushPresetId(state);
+      const restored = buildRestoredBrushSettings(
+        state,
+        activePreset,
+        targetIsDeco ? savedDecoSettings : savedBrushSettings
+      );
+      const resolvedId = (restored.preset || activePreset) as BrushPresetId;
+      useToolStore.setState({
+        tool: newTool,
+        activePresetId: resolvedId,
+        lastPaintTool: nextLastPaintTool,
+        brushSettings: restored,
+        lastBrushSettings: targetIsDeco ? savedBrushSettings : restored,
+        lastDecorationSettings: targetIsDeco ? restored : savedDecoSettings,
+      });
+      return;
+    }
+
+    useToolStore.setState({
+      tool: newTool,
+      lastPaintTool: nextLastPaintTool,
+      lastBrushSettings: savedBrushSettings,
+      lastDecorationSettings: savedDecoSettings,
+    });
   },
 
   setToolRaw(tool: ToolType): void {
@@ -398,25 +512,40 @@ export const toolStoreActions = {
   updateBrushSettings(newSettings: Partial<BrushSettings>): void {
     const state = useToolStore.getState();
     const isEraser = state.tool === 'eraser';
+    const isDeco = state.tool === 'decoration';
     const next: BrushSettings = { ...state.brushSettings, ...newSettings };
     const nextValidPreset = isValidBrushPresetId(next.preset) ? next.preset : null;
     const targetPresetId = isEraser
       ? ERASER_PRESET_ID
-      : nextValidPreset || resolveBrushPresetId(state);
+      : nextValidPreset || resolveCurrentPaintPresetId(state);
 
     saveBrushSettingsDebounced(targetPresetId, next);
-    if (!isEraser && nextValidPreset && state.tool === 'brush') {
-      saveActivePresetId(nextValidPreset);
+    if (!isEraser && nextValidPreset) {
+      if (isDeco) {
+        saveActiveDecorationPresetId(nextValidPreset);
+      } else if (state.tool === 'brush') {
+        saveActivePresetId(nextValidPreset);
+      }
     }
 
     useToolStore.setState({
       brushSettings: next,
       activePresetId:
-        !isEraser && nextValidPreset && state.tool === 'brush'
+        !isEraser && nextValidPreset && (state.tool === 'brush' || isDeco)
           ? nextValidPreset
           : state.activePresetId,
+      activeBrushPresetId:
+        !isEraser && nextValidPreset && state.tool === 'brush'
+          ? nextValidPreset
+          : state.activeBrushPresetId,
+      activeDecorationPresetId:
+        !isEraser && nextValidPreset && isDeco
+          ? nextValidPreset
+          : state.activeDecorationPresetId,
       lastBrushSettings:
-        !isEraser && nextValidPreset ? next : state.lastBrushSettings,
+        !isEraser && !isDeco && nextValidPreset ? next : state.lastBrushSettings,
+      lastDecorationSettings:
+        !isEraser && isDeco && nextValidPreset ? next : state.lastDecorationSettings,
     });
   },
 
@@ -434,6 +563,7 @@ export const toolStoreActions = {
     const effective = enforceColorMode(color, mode);
     const state = useToolStore.getState();
     const isEraser = state.tool === 'eraser';
+    const isDeco = state.tool === 'decoration';
 
     const nextBrush: BrushSettings = {
       ...state.brushSettings,
@@ -444,7 +574,7 @@ export const toolStoreActions = {
       ? ERASER_PRESET_ID
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
-        : resolveBrushPresetId(state);
+        : resolveCurrentPaintPresetId(state);
     saveBrushSettingsDebounced(targetPresetId, nextBrush);
 
     const nextRecent = commit
@@ -454,19 +584,40 @@ export const toolStoreActions = {
         ].slice(0, 14)
       : state.recentColors;
 
+    let nextActiveGradientMesh = state.activeGradientMesh;
+    if (
+      state.tool === 'gradient' &&
+      state.gradientSettings.type === 'mesh' &&
+      state.activeGradientMesh
+    ) {
+      const selectedMeshIndices = getSelectedMeshNodeIndices(state.activeGradientMesh);
+      if (selectedMeshIndices.length > 0) {
+        nextActiveGradientMesh = updateGradientMeshNodes(
+          state.activeGradientMesh,
+          selectedMeshIndices,
+          { color: effective }
+        );
+      }
+    }
+
     useToolStore.setState({
       primaryColor: effective,
       isTransparentColor: false,
       brushSettings: nextBrush,
       lastBrushSettings:
-        !isEraser && isValidBrushPresetId(nextBrush.preset)
+        !isEraser && !isDeco && isValidBrushPresetId(nextBrush.preset)
           ? nextBrush
           : state.lastBrushSettings,
+      lastDecorationSettings:
+        !isEraser && isDeco && isValidBrushPresetId(nextBrush.preset)
+          ? nextBrush
+          : state.lastDecorationSettings,
       recentColors: nextRecent,
+      activeGradientMesh: nextActiveGradientMesh,
     });
 
     if (isEraser) {
-      toolStoreActions.selectTool('brush');
+      toolStoreActions.selectTool(state.lastPaintTool || 'brush');
     }
   },
 
@@ -475,6 +626,7 @@ export const toolStoreActions = {
     const effective = enforceColorMode(color, mode);
     const state = useToolStore.getState();
     const isEraser = state.tool === 'eraser';
+    const isDeco = state.tool === 'decoration';
 
     const nextBrush: BrushSettings = {
       ...state.brushSettings,
@@ -484,7 +636,7 @@ export const toolStoreActions = {
       ? ERASER_PRESET_ID
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
-        : resolveBrushPresetId(state);
+        : resolveCurrentPaintPresetId(state);
     saveBrushSettingsDebounced(targetPresetId, nextBrush);
 
     const nextRecent = commit
@@ -498,9 +650,13 @@ export const toolStoreActions = {
       secondaryColor: effective,
       brushSettings: nextBrush,
       lastBrushSettings:
-        !isEraser && isValidBrushPresetId(nextBrush.preset)
+        !isEraser && !isDeco && isValidBrushPresetId(nextBrush.preset)
           ? nextBrush
           : state.lastBrushSettings,
+      lastDecorationSettings:
+        !isEraser && isDeco && isValidBrushPresetId(nextBrush.preset)
+          ? nextBrush
+          : state.lastDecorationSettings,
       recentColors: nextRecent,
     });
   },
@@ -509,6 +665,7 @@ export const toolStoreActions = {
     const mode = colorModeOverride ?? useDocumentStore.getState().colorMode;
     const state = useToolStore.getState();
     const isEraser = state.tool === 'eraser';
+    const isDeco = state.tool === 'decoration';
     const prevPrimary = state.primaryColor;
     const effectivePrimary = enforceColorMode(state.secondaryColor, mode);
     const nextBrush: BrushSettings = {
@@ -521,7 +678,7 @@ export const toolStoreActions = {
       ? ERASER_PRESET_ID
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
-        : resolveBrushPresetId(state);
+        : resolveCurrentPaintPresetId(state);
     saveBrushSettingsDebounced(targetPresetId, nextBrush);
 
     const nextRecent = [
@@ -537,20 +694,25 @@ export const toolStoreActions = {
       isTransparentColor: false,
       brushSettings: nextBrush,
       lastBrushSettings:
-        !isEraser && isValidBrushPresetId(nextBrush.preset)
+        !isEraser && !isDeco && isValidBrushPresetId(nextBrush.preset)
           ? nextBrush
           : state.lastBrushSettings,
+      lastDecorationSettings:
+        !isEraser && isDeco && isValidBrushPresetId(nextBrush.preset)
+          ? nextBrush
+          : state.lastDecorationSettings,
       recentColors: nextRecent,
     });
 
     if (isEraser) {
-      toolStoreActions.selectTool('brush');
+      toolStoreActions.selectTool(state.lastPaintTool || 'brush');
     }
   },
 
   toggleTransparentColor(): boolean {
     const state = useToolStore.getState();
     const isEraser = state.tool === 'eraser';
+    const isDeco = state.tool === 'decoration';
     const next = !state.isTransparentColor;
     const nextBrush: BrushSettings = {
       ...state.brushSettings,
@@ -560,16 +722,20 @@ export const toolStoreActions = {
       ? ERASER_PRESET_ID
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
-        : resolveBrushPresetId(state);
+        : resolveCurrentPaintPresetId(state);
     saveBrushSettingsDebounced(targetPresetId, nextBrush);
 
     useToolStore.setState({
       isTransparentColor: next,
       brushSettings: nextBrush,
       lastBrushSettings:
-        !isEraser && isValidBrushPresetId(nextBrush.preset)
+        !isEraser && !isDeco && isValidBrushPresetId(nextBrush.preset)
           ? nextBrush
           : state.lastBrushSettings,
+      lastDecorationSettings:
+        !isEraser && isDeco && isValidBrushPresetId(nextBrush.preset)
+          ? nextBrush
+          : state.lastDecorationSettings,
     });
     return next;
   },
@@ -674,15 +840,58 @@ export const toolStoreActions = {
   },
 
   updateActiveGradientMeshNode(index: number, patch: { color?: string; opacity?: number }): void {
+    toolStoreActions.updateActiveGradientMeshNodes([index], patch);
+  },
+
+  updateActiveGradientMeshNodes(
+    indices: readonly number[],
+    patch: { color?: string; opacity?: number }
+  ): void {
     useToolStore.setState((prev) => {
       const mesh = prev.activeGradientMesh;
-      if (!mesh || index < 0 || index >= mesh.nodes.length) return prev;
-      return {
-        activeGradientMesh: {
-          ...mesh,
-          nodes: mesh.nodes.map((n, i) => (i === index ? { ...n, ...patch } : n)),
-        },
-      };
+      if (!mesh || indices.length === 0) return prev;
+      const updated = updateGradientMeshNodes(mesh, indices, patch);
+      return updated === mesh ? prev : { activeGradientMesh: updated };
+    });
+  },
+
+  rotateActiveGradientMesh(deltaDeg: number): void {
+    useToolStore.setState((prev) => {
+      const mesh = prev.activeGradientMesh;
+      if (!mesh) return prev;
+      return { activeGradientMesh: rotateGradientMeshVertices(mesh, deltaDeg) };
+    });
+  },
+
+  setActiveGradientMeshRotation(targetDeg: number): void {
+    useToolStore.setState((prev) => {
+      const mesh = prev.activeGradientMesh;
+      if (!mesh) return prev;
+      return { activeGradientMesh: setGradientMeshRotation(mesh, targetDeg) };
+    });
+  },
+
+  selectAllActiveGradientMeshNodes(): void {
+    useToolStore.setState((prev) => {
+      const mesh = prev.activeGradientMesh;
+      if (!mesh) return prev;
+      return { activeGradientMesh: selectAllGradientMeshNodes(mesh) };
+    });
+  },
+
+  clearActiveGradientMeshSelection(): void {
+    useToolStore.setState((prev) => {
+      const mesh = prev.activeGradientMesh;
+      if (!mesh) return prev;
+      return { activeGradientMesh: setGradientMeshSelection(mesh, []) };
+    });
+  },
+
+  invertActiveGradientMeshSelection(): void {
+    useToolStore.setState((prev) => {
+      const mesh = prev.activeGradientMesh;
+      if (!mesh) return prev;
+      return { activeGradientMesh: invertGradientMeshSelection(mesh) };
     });
   },
 

@@ -963,4 +963,163 @@ describe('End-to-End Folder Merge and Folder Transform with SparseTileGrid & Und
     expect(grid.getPixelRGBA('sel-b', 85, 85)).toEqual([0, 0, 255, 255]);
     expect(pushHistorySpy).toHaveBeenCalledTimes(1);
   });
+
+  it('commits Puppet Warp and Cage Transform on multi-layer folders into SparseTileGrid with atomic Undo/Redo', async () => {
+    const grid = new SparseTileGrid();
+    const dims: CanvasDimensions = { width: 160, height: 160 };
+
+    const layers: LayerItem[] = [
+      makeLayer('char-folder', { name: 'Character', type: 'folder' }),
+      makeLayer('char-line', { name: 'Lineart', parentId: 'char-folder' }),
+      makeLayer('char-fill', { name: 'Color', parentId: 'char-folder' }),
+    ];
+
+    // Vertical arm/bar at x=40..60, y=20..100 on both layers (different colors)
+    paintRect(grid, 'char-line', 45, 20, 10, 80, 20, 20, 20, 255);
+    paintRect(grid, 'char-fill', 40, 20, 20, 80, 220, 90, 60, 255);
+
+    let selApi: ReturnType<typeof useSelectionTools> | null = null;
+    let historyApi: ReturnType<typeof useDrawingHistory> | null = null;
+    const historyLabels: string[] = [];
+
+    function Harness() {
+      const dimsRef = useRef(dims);
+      const activeLayerIdRef = useRef('char-folder');
+      const colorModeRef = useRef<'color' | 'grayscale' | 'monochrome'>('color');
+      const layersRef = useRef<LayerItem[] | undefined>(layers);
+      const updateMaskRef = useRef<((id: string) => void) | undefined>(undefined);
+      const isDrawingRef = useRef(false);
+      const lastStrokeEndRef = useRef(null);
+      const abortRef = useRef(() => {});
+
+      const history = useDrawingHistory({
+        tileGrid: grid,
+        activeLayerId: 'char-folder',
+        activeLayerLocked: false,
+        dimensions: dims,
+        dimensionsRef: dimsRef,
+        activeLayerIdRef,
+        colorModeRef,
+        layersRef,
+        onUpdateLayerThumbnail: () => {},
+        onUpdateMaskThumbnailRef: updateMaskRef,
+        isDrawingRef,
+        lastStrokeEndRef,
+        abortActiveStrokeRef: abortRef,
+      });
+
+      const wrappedPush: typeof history.pushHistoryStep = (...args) => {
+        historyLabels.push(args[1]);
+        history.pushHistoryStep(...args);
+      };
+
+      selApi = useSelectionTools({
+        dimensions: dims,
+        colorMode: 'color',
+        layers,
+        activeLayer: layers[0],
+        activeLayerId: 'char-folder',
+        selectedLayerIds: ['char-folder'],
+        tileGrid: grid,
+        updateLayerThumbnail: () => {},
+        pushHistoryStep: wrappedPush,
+        showToast: () => {},
+      });
+      historyApi = history;
+      return null;
+    }
+
+    root = createRoot(container);
+    act(() => {
+      root!.render(<Harness />);
+    });
+
+    // 1. Start directly in Puppet Warp mode
+    act(() => {
+      selApi!.handleStartTransform('puppet');
+    });
+    expect(selApi!.transformSession?.active).toBe(true);
+    expect(selApi!.transformSession?.mode).toBe('puppet');
+    expect(selApi!.transformSession?.puppet?.mesh).toBeDefined();
+
+    // Place 2 joint pins: anchor bottom (50, 90) and bend top (50, 25) -> (80, 25)
+    act(() => {
+      selApi!.setTransformSession((prev) =>
+        prev?.puppet
+          ? {
+              ...prev,
+              puppet: {
+                ...prev.puppet,
+                pins: [
+                  { id: 'base', restX: 50, restY: 90, x: 50, y: 90, rotation: 0, depth: 0 },
+                  { id: 'tip', restX: 50, restY: 25, x: 80, y: 25, rotation: 0, depth: 0 },
+                ],
+              },
+            }
+          : prev
+      );
+    });
+
+    // Apply Puppet Warp
+    act(() => {
+      selApi!.handleApplyTransform();
+    });
+    expect(selApi!.transformSession).toBeNull();
+    expect(historyLabels[0]).toBe('Puppet Warp (2 layers)');
+
+    // Bent top tip near (80, 25) now has opaque pixels on BOTH char-line and char-fill!
+    expect(grid.getPixelRGBA('char-fill', 80, 25)[3]).toBeGreaterThan(200);
+    expect(grid.getPixelRGBA('char-line', 80, 25)[3]).toBeGreaterThan(200);
+    // Original unbent top (50, 25) was moved away
+    expect(grid.getPixelRGBA('char-fill', 50, 25)[3]).toBe(0);
+    // Anchored bottom (50, 90) stayed put
+    expect(grid.getPixelRGBA('char-fill', 50, 90)[3]).toBe(255);
+
+    // Undo restores exact original straight bar on both layers
+    await act(async () => {
+      await historyApi!.jumpToHistoryIndex(historyApi!.historyIndex - 1);
+    });
+    expect(grid.getPixelRGBA('char-fill', 50, 25)[3]).toBe(255);
+    expect(grid.getPixelRGBA('char-line', 50, 25)[3]).toBe(255);
+    expect(grid.getPixelRGBA('char-fill', 80, 25)[3]).toBe(0);
+
+    // 2. Start directly in Cage Transform mode, drag top cage vertices right by +25px, and Apply
+    act(() => {
+      selApi!.handleStartTransform('cage');
+    });
+    expect(selApi!.transformSession?.mode).toBe('cage');
+    expect(selApi!.transformSession?.cage?.closed).toBe(true);
+
+    act(() => {
+      selApi!.setTransformSession((prev) =>
+        prev?.cage
+          ? {
+              ...prev,
+              cage: {
+                ...prev.cage,
+                points: prev.cage.points.map((pt) =>
+                  pt.restY < 45 ? { ...pt, x: pt.restX + 25 } : pt
+                ),
+              },
+            }
+          : prev
+      );
+    });
+
+    act(() => {
+      selApi!.handleApplyTransform();
+    });
+    expect(selApi!.transformSession).toBeNull();
+    expect(historyLabels[1]).toBe('Cage Transform (2 layers)');
+    expect(grid.getPixelRGBA('char-fill', 70, 25)[3]).toBeGreaterThan(200);
+    expect(grid.getPixelRGBA('char-line', 70, 25)[3]).toBeGreaterThan(200);
+    expect(grid.getPixelRGBA('char-line', 50, 25)[3]).toBe(0);
+
+    // Undo restores exact original straight bar again
+    await act(async () => {
+      await historyApi!.jumpToHistoryIndex(historyApi!.historyIndex - 1);
+    });
+    expect(grid.getPixelRGBA('char-line', 50, 25)[3]).toBe(255);
+    expect(grid.getPixelRGBA('char-line', 70, 25)[3]).toBe(0);
+  });
 });

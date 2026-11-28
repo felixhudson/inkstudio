@@ -23,6 +23,7 @@ import {
   Droplets,
   Feather,
   Box,
+  Sparkles,
 } from 'lucide-react';
 import { ToolType } from '../types/editor';
 import { LiquifyIcon } from './LiquifyIcon';
@@ -77,6 +78,15 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
         icon: <Paintbrush className="w-3.5 h-3.5" />,
         onClick: () => {
           toolStoreActions.selectTool('brush');
+          if (isHidden) uiStoreActions.toggleLeftPanelHidden();
+        },
+      },
+      {
+        id: 'decoration',
+        label: 'Decoration',
+        icon: <Sparkles className="w-3.5 h-3.5" />,
+        onClick: () => {
+          toolStoreActions.selectTool('decoration');
           if (isHidden) uiStoreActions.toggleLeftPanelHidden();
         },
       },
@@ -152,6 +162,7 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
               <React.Fragment key={item.id}>
                 <button
                   type="button"
+                  data-testid={`toolstrip-${item.id}-btn`}
                   onClick={() =>
                     item.onClick ? item.onClick() : toolStoreActions.selectTool(item.id)
                   }

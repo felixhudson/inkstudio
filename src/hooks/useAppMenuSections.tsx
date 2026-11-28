@@ -9,6 +9,7 @@ import {
   LayerItem,
   MenuSection,
   SoftProofSettings,
+  TransformMode,
   isFolderLikeLayer,
 } from '../types/editor';
 import { PerspectiveRuler, StraightRuler } from '../types/perspective';
@@ -29,6 +30,7 @@ import {
   documentStoreActions,
   toolStoreActions,
   uiStoreActions,
+  useDocumentStore,
   useToolStore,
   useWorkspaceStore,
   workspaceStoreActions,
@@ -78,7 +80,7 @@ export interface UseAppMenuSectionsParams {
   handleTriggerPasteFromFile: () => void;
   handleDeleteSelectedLayer: () => void;
   handleClearActiveLayer: () => void;
-  handleStartTransform: () => void;
+  handleStartTransform: (initialMode?: TransformMode) => void;
   handleDeselect: () => void;
   handleFillSelectionColor: () => void;
   handleOpenTonalModal: (type: TonalCorrectionType) => void;
@@ -110,6 +112,7 @@ export interface UseAppMenuSectionsParams {
   zoomIn: () => void;
   zoomOut: () => void;
   resetZoomAndCenter: () => void;
+  resetZoomTo100: () => void;
   resetRotation: () => void;
   toggleFlipHorizontal: () => void;
   toggleFlipVertical: () => void;
@@ -187,6 +190,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
     zoomIn,
     zoomOut,
     resetZoomAndCenter,
+    resetZoomTo100,
     resetRotation,
     toggleFlipHorizontal,
     toggleFlipVertical,
@@ -203,9 +207,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
   const activePreset = useWorkspaceStore((s) => s.activePreset);
   const workspaceLayout = useWorkspaceStore((s) => s.layout);
   const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
+  const quickBrushPanelVisible = useWorkspaceStore((s) => s.quickBrushPanel.visible);
   const showStatusBar = useWorkspaceStore((s) => s.showStatusBar);
   const showDocumentTabs = useWorkspaceStore((s) => s.showDocumentTabs);
   const showCommandBar = useWorkspaceStore((s) => s.showCommandBar);
+  const navigatorPreviewMode = useWorkspaceStore((s) => s.navigatorPreviewMode);
+  const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
   const visiblePanels = useMemo(() => listVisiblePanelIds(workspaceLayout), [workspaceLayout]);
 
   return useMemo(
@@ -414,7 +421,20 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             label: 'Free Transform',
             shortcut: 'Ctrl+T',
             disabled: !hasOpenDocument,
-            onClick: handleStartTransform,
+            onClick: () => handleStartTransform('affine'),
+          },
+          {
+            id: 'edit-puppet-warp',
+            label: 'Puppet Warp',
+            shortcut: 'Ctrl+Shift+T',
+            disabled: !hasOpenDocument,
+            onClick: () => handleStartTransform('puppet'),
+          },
+          {
+            id: 'edit-cage-transform',
+            label: 'Cage Transform',
+            disabled: !hasOpenDocument,
+            onClick: () => handleStartTransform('cage'),
           },
           {
             id: 'edit-deselect',
@@ -1088,6 +1108,13 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             onClick: resetZoomAndCenter,
           },
           {
+            id: 'view-zoom-100',
+            label: 'Reset Zoom to 100%',
+            shortcut: 'Ctrl+1',
+            disabled: !hasOpenDocument,
+            onClick: resetZoomTo100,
+          },
+          {
             id: 'view-reset-rotation',
             label: 'Reset Rotation',
             shortcut: 'Ctrl+Alt+0',
@@ -1116,6 +1143,53 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             label: 'Reset View Flip',
             disabled: !hasOpenDocument || (!flipX && !flipY),
             onClick: resetViewFlip,
+          },
+          { id: 'view-div-value-check', label: '', divider: true },
+          {
+            id: 'view-value-check',
+            label: 'Value Check (Live B/W)',
+            shortcut: 'Shift+Y',
+            checked: valueCheckEnabled,
+            disabled: !hasOpenDocument,
+            onClick: () => {
+              const enabled = documentStoreActions.toggleValueCheck();
+              showToast(enabled ? 'Value Check (Live B/W): ON' : 'Value Check (Live B/W): OFF');
+            },
+          },
+          {
+            id: 'view-navigator-preview-mode',
+            label: 'Navigator Preview Mode',
+            disabled: !hasOpenDocument,
+            submenu: [
+              {
+                id: 'view-nav-mode-color',
+                label: 'Color',
+                checked: navigatorPreviewMode === 'color',
+                onClick: () => {
+                  workspaceStoreActions.setNavigatorPreviewMode('color');
+                  showToast('Navigator Preview: Color');
+                },
+              },
+              {
+                id: 'view-nav-mode-bw',
+                label: 'Live B/W Tone Preview',
+                checked: navigatorPreviewMode === 'bw',
+                onClick: () => {
+                  workspaceStoreActions.setNavigatorPreviewMode('bw');
+                  showToast('Navigator Preview: Live B/W Tone');
+                },
+              },
+              {
+                id: 'view-nav-mode-split',
+                label: 'Split View (Color | B/W)',
+                shortcut: 'Alt+Shift+Y',
+                checked: navigatorPreviewMode === 'split',
+                onClick: () => {
+                  workspaceStoreActions.setNavigatorPreviewMode('split');
+                  showToast('Navigator Preview: Split View (Color | B/W)');
+                },
+              },
+            ],
           },
           { id: 'view-div-ruler', label: '', divider: true },
           {
@@ -1351,6 +1425,13 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             checked: !palettesHidden,
             onClick: () => workspaceStoreActions.togglePalettesHidden(),
           },
+          {
+            id: 'window-toggle-quick-brushes',
+            label: 'Quick-Access Brush Panel',
+            shortcut: 'Shift+B',
+            checked: quickBrushPanelVisible,
+            onClick: () => workspaceStoreActions.toggleQuickBrushPanelVisible(),
+          },
           { id: 'window-div-palettes', label: '', divider: true },
           ...ALL_DOCK_PANEL_IDS.map((pid) => ({
             id: `window-panel-${pid}`,
@@ -1475,7 +1556,9 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       isTimelapseRecording,
       isWebtoonMode,
       layers,
+      navigatorPreviewMode,
       palettesHidden,
+      quickBrushPanelVisible,
       perspectiveRuler,
       straightRuler,
       redo,
@@ -1483,6 +1566,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       resetRotation,
       resetViewFlip,
       resetZoomAndCenter,
+      resetZoomTo100,
       selection,
       showCommandBar,
       showDocumentTabs,
@@ -1497,6 +1581,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       toggleLayerMask,
       toggleMaskLinked,
       toggleTone,
+      valueCheckEnabled,
       visiblePanels,
       zoomIn,
       zoomOut,

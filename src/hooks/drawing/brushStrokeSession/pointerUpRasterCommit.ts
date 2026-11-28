@@ -24,6 +24,7 @@ import {
 import { isRibbonBrush } from '../../../engine/RibbonBrushEngine';
 import { LayerPixelSampler } from '../../../utils/colorMixingEngine';
 import { detectWhitePaperGround } from '../../../utils/pigmentEngine';
+import { buildStrokeSelectionMask } from '../../../utils/selectionUtils';
 import {
   DraftCanvasElement,
   PushHistoryStepFn,
@@ -65,6 +66,7 @@ export interface CommitRasterStrokeParams {
   isMonochrome: boolean;
   hasWetEdge: boolean;
   shouldTaper: boolean;
+  isQuickShape?: boolean;
   exitSpeed?: number;
   strokeColor: string;
   allPoints: Point[];
@@ -99,6 +101,7 @@ export function commitRasterStrokeToTiles(
     isMonochrome,
     hasWetEdge,
     shouldTaper,
+    isQuickShape = false,
     exitSpeed,
     strokeColor,
     allPoints,
@@ -132,9 +135,15 @@ export function commitRasterStrokeToTiles(
           expressWhite: activeLayer?.monoExpressWhite ?? true,
         }
       : undefined;
-  const selMaskOpts = activeSelection?.mask
-    ? { mask: activeSelection.mask, bounds: activeSelection.bounds }
-    : null;
+  const selMaskOpts =
+    activeSelection?.mask && activeSelection.maskWidth && activeSelection.maskHeight
+      ? {
+          mask: activeSelection.mask,
+          bounds: activeSelection.bounds,
+          maskWidth: activeSelection.maskWidth,
+          maskHeight: activeSelection.maskHeight,
+        }
+      : null;
   const pigmentStrength = resolveStrokePigmentStrength(
     bs,
     isEraser,
@@ -150,7 +159,8 @@ export function commitRasterStrokeToTiles(
   const draftOriginX = draftDocRect ? Math.round(draftDocRect.x) : 0;
   const draftOriginY = draftDocRect ? Math.round(draftDocRect.y) : 0;
   const canDirectDraftCommit = Boolean(
-    draftCanvas &&
+    !isQuickShape &&
+      draftCanvas &&
       draftCtx &&
       Math.abs(draftScale - 1.0) < 1e-6 &&
       draftDocRect &&
@@ -198,6 +208,7 @@ export function commitRasterStrokeToTiles(
       string,
       { format: TileFormat; data: Uint8Array | null }
     >();
+    const natSelMaskOpts = buildStrokeSelectionMask(activeSelection, dirtyRect, dims);
     const spans = helpers.buildTouchedTileSpans(sx, sy, dw, dh);
     for (let i = 0; i < spans.length; i++) {
       const sp = spans[i];
@@ -219,7 +230,7 @@ export function commitRasterStrokeToTiles(
         pigmentStrength,
         pigmentWhiteGround,
         monochrome: monoOpts,
-        selectionMask: selMaskOpts,
+        selectionMask: natSelMaskOpts,
         snapshotOut: beforeSnapshot,
         suppressNotify: true,
       });
@@ -296,10 +307,12 @@ export function commitRasterStrokeToTiles(
     isMonochrome,
     isEraser
   );
-  const bakeBs: BrushSettings =
-    effectiveOpacitySensor && !bs.opacitySensor
+  const bakeBs: BrushSettings = {
+    ...(effectiveOpacitySensor && !bs.opacitySensor
       ? { ...bs, opacitySensor: effectiveOpacitySensor }
-      : bs;
+      : bs),
+    ...(isQuickShape ? { postCorrection: 0, taper: undefined } : {}),
+  };
   const allowGpuMonoBake =
     isMonochrome && (bakeBs.antiAlias ?? 2) !== 0 && bakeBs.useGpu !== false;
   const bakeSampler =

@@ -479,6 +479,7 @@ export function initGL(state: CompositorState): boolean {
             state.uProofEnabledLoc = gl.getUniformLocation(pProg, 'u_proofEnabled');
             state.uProofGamutWarningLoc = gl.getUniformLocation(pProg, 'u_gamutWarning');
             state.uProofGamutWarningColorLoc = gl.getUniformLocation(pProg, 'u_gamutWarningColor');
+            state.uProofValueCheckLoc = gl.getUniformLocation(pProg, 'u_valueCheck');
           } else {
             console.error('Soft proof link error:', gl.getProgramInfoLog(pProg));
           }

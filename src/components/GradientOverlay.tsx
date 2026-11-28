@@ -1,10 +1,16 @@
 import React, { useEffect, useRef } from 'react';
+import { RotateCw } from 'lucide-react';
 import type {
   CanvasDimensions,
   GradientDragPreview,
   GradientMeshState,
 } from '../types/editor';
-import { rasterizeMeshGradientToRgba } from '../utils/gradientEngine';
+import {
+  getGradientMeshBounds,
+  getGradientMeshCentroid,
+  getSelectedMeshNodeIndices,
+  rasterizeMeshGradientToRgba,
+} from '../utils/gradientEngine';
 
 export interface GradientOverlayProps {
   dimensions: CanvasDimensions;
@@ -13,9 +19,12 @@ export interface GradientOverlayProps {
   flipY: boolean;
   dragPreview: GradientDragPreview | null;
   mesh: GradientMeshState | null;
+  marqueeRect?: { x: number; y: number; width: number; height: number } | null;
+  isRotatingMesh?: boolean;
   opacity: number;
   onApplyMesh?: () => void;
   onCancelMesh?: () => void;
+  onStartRotateMesh?: (e: React.PointerEvent<HTMLElement>) => void;
 }
 
 const MAX_PREVIEW_DIM = 384;
@@ -28,9 +37,12 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
     flipY,
     dragPreview,
     mesh,
+    marqueeRect = null,
+    isRotatingMesh = false,
     opacity,
     onApplyMesh,
     onCancelMesh,
+    onStartRotateMesh,
   }) => {
     const previewCanvasRef = useRef<HTMLCanvasElement | null>(null);
     const invZoom = 1 / Math.max(0.05, zoom);
@@ -135,110 +147,244 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
           );
         })()}
 
-        {mesh && (
-          <>
-            <canvas
-              ref={previewCanvasRef}
-              className="absolute inset-0 w-full h-full pointer-events-none z-30"
-              style={{ opacity: Math.max(0.05, Math.min(1, opacity)) }}
-            />
-            <svg
-              className="absolute inset-0 w-full h-full pointer-events-none z-35 overflow-visible"
-              viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
-            >
-              {/* Horizontal mesh wires */}
-              {Array.from({ length: mesh.rows }).map((_, r) =>
-                Array.from({ length: mesh.cols - 1 }).map((__, c) => {
-                  const a = mesh.nodes[r * mesh.cols + c];
-                  const b = mesh.nodes[r * mesh.cols + c + 1];
-                  if (!a || !b) return null;
-                  return (
+        {mesh && (() => {
+          const selectedIndices = getSelectedMeshNodeIndices(mesh);
+          const selectedSet = new Set(selectedIndices);
+          const bounds = getGradientMeshBounds(mesh);
+          const centroid = getGradientMeshCentroid(mesh);
+          const rotationDeg = Math.round(mesh.rotationDeg ?? 0);
+          const handleX = centroid.x;
+          const handleY = bounds.minY - 28 * invZoom;
+          const barTop = Math.max(8, bounds.minY - 66 * invZoom);
+
+          return (
+            <>
+              <canvas
+                ref={previewCanvasRef}
+                className="absolute inset-0 w-full h-full pointer-events-none z-30"
+                style={{ opacity: Math.max(0.05, Math.min(1, opacity)) }}
+              />
+              <svg
+                className="absolute inset-0 w-full h-full pointer-events-none z-35 overflow-visible"
+                viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
+              >
+                {/* Horizontal mesh wires */}
+                {Array.from({ length: mesh.rows }).map((_, r) =>
+                  Array.from({ length: mesh.cols - 1 }).map((__, c) => {
+                    const a = mesh.nodes[r * mesh.cols + c];
+                    const b = mesh.nodes[r * mesh.cols + c + 1];
+                    if (!a || !b) return null;
+                    return (
+                      <line
+                        key={`mh-${r}-${c}`}
+                        x1={a.x}
+                        y1={a.y}
+                        x2={b.x}
+                        y2={b.y}
+                        stroke="#ffffff"
+                        strokeOpacity={0.75}
+                        strokeWidth={1.25 * invZoom}
+                        strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                      />
+                    );
+                  })
+                )}
+                {/* Vertical mesh wires */}
+                {Array.from({ length: mesh.rows - 1 }).map((_, r) =>
+                  Array.from({ length: mesh.cols }).map((__, c) => {
+                    const a = mesh.nodes[r * mesh.cols + c];
+                    const b = mesh.nodes[(r + 1) * mesh.cols + c];
+                    if (!a || !b) return null;
+                    return (
+                      <line
+                        key={`mv-${r}-${c}`}
+                        x1={a.x}
+                        y1={a.y}
+                        x2={b.x}
+                        y2={b.y}
+                        stroke="#ffffff"
+                        strokeOpacity={0.75}
+                        strokeWidth={1.25 * invZoom}
+                        strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                      />
+                    );
+                  })
+                )}
+
+                {/* Rotation stem & center pivot crosshair */}
+                {mesh.nodes.length > 0 && (
+                  <g>
                     <line
-                      key={`mh-${r}-${c}`}
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke="#ffffff"
-                      strokeOpacity={0.75}
-                      strokeWidth={1.25 * invZoom}
-                      strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                      x1={centroid.x}
+                      y1={bounds.minY}
+                      x2={handleX}
+                      y2={handleY}
+                      stroke="#000000"
+                      strokeOpacity={0.6}
+                      strokeWidth={2.5 * invZoom}
                     />
-                  );
-                })
-              )}
-              {/* Vertical mesh wires */}
-              {Array.from({ length: mesh.rows - 1 }).map((_, r) =>
-                Array.from({ length: mesh.cols }).map((__, c) => {
-                  const a = mesh.nodes[r * mesh.cols + c];
-                  const b = mesh.nodes[(r + 1) * mesh.cols + c];
-                  if (!a || !b) return null;
-                  return (
                     <line
-                      key={`mv-${r}-${c}`}
-                      x1={a.x}
-                      y1={a.y}
-                      x2={b.x}
-                      y2={b.y}
-                      stroke="#ffffff"
-                      strokeOpacity={0.75}
+                      x1={centroid.x}
+                      y1={bounds.minY}
+                      x2={handleX}
+                      y2={handleY}
+                      stroke="#38bdf8"
                       strokeWidth={1.25 * invZoom}
-                      strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
                     />
-                  );
-                })
-              )}
-              {/* Draggable control nodes */}
-              {mesh.nodes.map((node, idx) => {
-                const isSelected = mesh.selectedNodeIndex === idx;
-                return (
-                  <g key={`mn-${idx}`}>
                     <circle
-                      cx={node.x}
-                      cy={node.y}
-                      r={(isSelected ? 8 : 6) * invZoom}
-                      fill={node.color}
-                      stroke={isSelected ? '#38bdf8' : '#ffffff'}
-                      strokeWidth={(isSelected ? 2.5 : 1.75) * invZoom}
+                      cx={centroid.x}
+                      cy={centroid.y}
+                      r={(isRotatingMesh ? 5 : 3.5) * invZoom}
+                      fill="none"
+                      stroke="#38bdf8"
+                      strokeOpacity={isRotatingMesh ? 0.95 : 0.6}
+                      strokeWidth={1.25 * invZoom}
+                    />
+                    <line
+                      x1={centroid.x - 6 * invZoom}
+                      y1={centroid.y}
+                      x2={centroid.x + 6 * invZoom}
+                      y2={centroid.y}
+                      stroke="#38bdf8"
+                      strokeOpacity={isRotatingMesh ? 0.95 : 0.6}
+                      strokeWidth={1.1 * invZoom}
+                    />
+                    <line
+                      x1={centroid.x}
+                      y1={centroid.y - 6 * invZoom}
+                      x2={centroid.x}
+                      y2={centroid.y + 6 * invZoom}
+                      stroke="#38bdf8"
+                      strokeOpacity={isRotatingMesh ? 0.95 : 0.6}
+                      strokeWidth={1.1 * invZoom}
                     />
                   </g>
-                );
-              })}
-            </svg>
+                )}
 
-            {/* Floating Mesh Commit / Cancel Action Bar */}
-            {mesh.nodes.length > 0 && (
-              <div
-                onPointerDown={(e) => e.stopPropagation()}
-                className="absolute z-40 flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
-                style={{
-                  left: `${mesh.nodes[0].x}px`,
-                  top: `${Math.max(8, mesh.nodes[0].y - 36 * invZoom)}px`,
-                  transform: `scale(${(flipX ? -1 : 1) * invZoom}, ${(flipY ? -1 : 1) * invZoom})`,
-                  transformOrigin: 'top left',
-                }}
-              >
-                <span className="text-[10px] text-[#8a8a8a] px-1">
-                  Mesh ({mesh.cols}×{mesh.rows})
-                </span>
+                {/* Marquee multi-selection rectangle */}
+                {marqueeRect && (marqueeRect.width > 1 || marqueeRect.height > 1) && (
+                  <rect
+                    x={marqueeRect.x}
+                    y={marqueeRect.y}
+                    width={marqueeRect.width}
+                    height={marqueeRect.height}
+                    fill="rgba(56, 189, 248, 0.14)"
+                    stroke="#38bdf8"
+                    strokeWidth={1.25 * invZoom}
+                    strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                  />
+                )}
+
+                {/* Draggable control nodes */}
+                {mesh.nodes.map((node, idx) => {
+                  const isSelected = selectedSet.has(idx);
+                  const isPrimary = mesh.selectedNodeIndex === idx;
+                  return (
+                    <g key={`mn-${idx}`}>
+                      {isSelected && (
+                        <circle
+                          cx={node.x}
+                          cy={node.y}
+                          r={11.5 * invZoom}
+                          fill="none"
+                          stroke={isPrimary ? '#38bdf8' : '#7dd3fc'}
+                          strokeOpacity={0.75}
+                          strokeWidth={1.5 * invZoom}
+                        />
+                      )}
+                      <circle
+                        cx={node.x}
+                        cy={node.y}
+                        r={(isSelected ? (isPrimary ? 8.5 : 7.5) : 6) * invZoom}
+                        fill={node.color}
+                        stroke={isSelected ? (isPrimary ? '#38bdf8' : '#e0f2fe') : '#ffffff'}
+                        strokeWidth={(isSelected ? 2.5 : 1.75) * invZoom}
+                      />
+                    </g>
+                  );
+                })}
+              </svg>
+
+              {/* Interactive On-Canvas Rotation Handle (rotates all vertices simultaneously) */}
+              {mesh.nodes.length > 0 && onStartRotateMesh && (
                 <button
                   type="button"
-                  onClick={onApplyMesh}
-                  className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] text-[10px] font-medium cursor-pointer"
+                  title="Drag to rotate all mesh vertices (Shift: 15° snap)"
+                  onPointerDown={(e) => {
+                    e.stopPropagation();
+                    onStartRotateMesh(e);
+                  }}
+                  className={`absolute z-36 w-6 h-6 rounded-full flex items-center justify-center bg-[#181818]/95 border text-[#38bdf8] shadow-md transition-colors ${
+                    isRotatingMesh
+                      ? 'border-[#38bdf8] bg-[#0c4a6e]/90 cursor-grabbing'
+                      : 'border-white/30 hover:border-[#38bdf8] hover:bg-[#222222] cursor-grab'
+                  }`}
+                  style={{
+                    left: `${handleX}px`,
+                    top: `${handleY}px`,
+                    transform: `translate(-50%, -50%) scale(${(flipX ? -1 : 1) * invZoom}, ${
+                      (flipY ? -1 : 1) * invZoom
+                    })`,
+                    transformOrigin: 'center center',
+                  }}
                 >
-                  Apply
+                  <RotateCw className="w-3.5 h-3.5" />
                 </button>
-                <button
-                  type="button"
-                  onClick={onCancelMesh}
-                  className="px-2 py-0.5 rounded bg-[#2c2c2c] text-[#e5e5e5] text-[10px] hover:bg-[#3a3a3a] cursor-pointer"
+              )}
+
+              {/* Live Rotation Angle Badge while dragging rotation handle */}
+              {isRotatingMesh && (
+                <div
+                  className="absolute pointer-events-none z-40 px-1.5 py-0.5 rounded bg-[#161616]/95 border border-[#38bdf8]/50 text-[#e5e5e5] font-mono text-[10px] whitespace-nowrap shadow"
+                  style={{
+                    left: `${handleX}px`,
+                    top: `${handleY - 20 * invZoom}px`,
+                    transform: `translate(-50%, -50%) scale(${(flipX ? -1 : 1) * invZoom}, ${
+                      (flipY ? -1 : 1) * invZoom
+                    })`,
+                    transformOrigin: 'center center',
+                  }}
                 >
-                  Cancel
-                </button>
-              </div>
-            )}
-          </>
-        )}
+                  {rotationDeg}°
+                </div>
+              )}
+
+              {/* Floating Mesh Commit / Cancel Action Bar */}
+              {mesh.nodes.length > 0 && (
+                <div
+                  onPointerDown={(e) => e.stopPropagation()}
+                  className="absolute z-40 flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
+                  style={{
+                    left: `${bounds.minX}px`,
+                    top: `${barTop}px`,
+                    transform: `scale(${(flipX ? -1 : 1) * invZoom}, ${(flipY ? -1 : 1) * invZoom})`,
+                    transformOrigin: 'top left',
+                  }}
+                >
+                  <span className="text-[10px] text-[#8a8a8a] px-1 whitespace-nowrap">
+                    Mesh ({mesh.cols}×{mesh.rows})
+                    {selectedIndices.length > 0 ? ` · ${selectedIndices.length} sel` : ''}
+                    {rotationDeg !== 0 ? ` · ${rotationDeg}°` : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={onApplyMesh}
+                    className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] text-[10px] font-medium cursor-pointer"
+                  >
+                    Apply
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onCancelMesh}
+                    className="px-2 py-0.5 rounded bg-[#2c2c2c] text-[#e5e5e5] text-[10px] hover:bg-[#3a3a3a] cursor-pointer"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              )}
+            </>
+          );
+        })()}
       </>
     );
   }

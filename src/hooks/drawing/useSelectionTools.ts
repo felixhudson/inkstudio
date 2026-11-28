@@ -8,6 +8,7 @@ import {
   LayerItem,
   LayerTreeDelta,
   TileDelta,
+  TransformMode,
   TransformSession,
 } from '../../types/editor';
 import { documentStore } from '../../utils/documentStore';
@@ -39,6 +40,7 @@ import {
 import {
   renderPerspectiveQuad,
   renderMeshWarp,
+  renderDeformedTriangles,
   createDefaultPerspectiveQuad,
   createDefaultMeshPoints,
   computeMeshSubdivisions,
@@ -49,8 +51,24 @@ import {
   processAffineTransformChunks,
   processPerspectiveTransformChunks,
   processMeshWarpTransformChunks,
+  processDeformedTrianglesTransformChunks,
   type PixelBuffer,
 } from '../../utils/transformEngine';
+import {
+  releaseTransformSessionCanvases,
+  switchTransformSessionMode,
+} from '../../utils/transformModeTransition';
+import {
+  ensurePuppetMesh,
+  getDeformedMeshBounds,
+  isPuppetDeformed,
+  solvePuppetDeformation,
+} from '../../utils/puppetWarpEngine';
+import {
+  createInitialCageState,
+  evaluateCageMesh,
+  isCageDeformed,
+} from '../../utils/cageWarpEngine';
 import { get2DContext, getCanvasCompositeOperation } from '../../utils/canvasUtils';
 import { useToolStore, toolStoreActions } from '../../stores';
 import { PushHistoryStepFn } from './types';
@@ -78,6 +96,49 @@ function computeTransformDestRect(
     const sb = getMeshSurfaceBounds(session.meshPoints, 6);
     includePt(sb.minX, sb.minY);
     includePt(sb.maxX, sb.maxY);
+  } else if (session.mode === 'puppet') {
+    const quad =
+      session.perspectiveQuad ||
+      createDefaultPerspectiveQuad(
+        session.x,
+        session.y,
+        session.width,
+        session.height,
+        session.rotation,
+        session.flipH,
+        session.flipV
+      );
+    const sw = session.sourcePixels?.width ?? session.sourceCanvas.width;
+    const sh = session.sourcePixels?.height ?? session.sourceCanvas.height;
+    const pMesh = ensurePuppetMesh(session.puppet, session.sourcePixels, sw, sh, quad);
+    const solved = solvePuppetDeformation(
+      pMesh,
+      session.puppet?.pins ?? [],
+      session.puppet?.rigidity ?? 'normal'
+    );
+    const pb = getDeformedMeshBounds(solved.x, solved.y);
+    includePt(pb.minX, pb.minY);
+    includePt(pb.maxX, pb.maxY);
+  } else if (session.mode === 'cage') {
+    const quad =
+      session.perspectiveQuad ||
+      createDefaultPerspectiveQuad(
+        session.x,
+        session.y,
+        session.width,
+        session.height,
+        session.rotation,
+        session.flipH,
+        session.flipV
+      );
+    const sw = session.sourcePixels?.width ?? session.sourceCanvas.width;
+    const sh = session.sourcePixels?.height ?? session.sourceCanvas.height;
+    const cageState =
+      session.cage ?? createInitialCageState(session.sourcePixels, sw, sh, quad);
+    const evalRes = evaluateCageMesh(sw, sh, quad, cageState, false);
+    const cb = getDeformedMeshBounds(evalRes.deformedX, evalRes.deformedY);
+    includePt(cb.minX, cb.minY);
+    includePt(cb.maxX, cb.maxY);
   } else {
     const cx = session.x + session.width / 2;
     const cy = session.y + session.height / 2;
@@ -180,6 +241,119 @@ function compositeTransformedIntoTileGrid(
       ) {
         return destRect;
       }
+    } else if (session.mode === 'puppet') {
+      if (!isPuppetDeformed(session.puppet)) {
+        processAffineTransformChunks(
+          resolvedPixels,
+          {
+            x: session.x,
+            y: session.y,
+            width: session.width,
+            height: session.height,
+            rotation: session.rotation,
+            flipH: session.flipH,
+            flipV: session.flipV,
+          },
+          destRect,
+          CHUNK,
+          commitChunk
+        );
+        return destRect;
+      }
+      const quad =
+        session.perspectiveQuad ||
+        createDefaultPerspectiveQuad(
+          session.x,
+          session.y,
+          session.width,
+          session.height,
+          session.rotation,
+          session.flipH,
+          session.flipV
+        );
+      const pMesh = ensurePuppetMesh(
+        session.puppet,
+        session.sourcePixels ?? resolvedPixels,
+        resolvedPixels.width,
+        resolvedPixels.height,
+        quad
+      );
+      const solved = solvePuppetDeformation(
+        pMesh,
+        session.puppet?.pins ?? [],
+        session.puppet?.rigidity ?? 'normal'
+      );
+      if (
+        processDeformedTrianglesTransformChunks(
+          resolvedPixels,
+          solved.x,
+          solved.y,
+          pMesh.uvX,
+          pMesh.uvY,
+          pMesh.triangles,
+          destRect,
+          CHUNK,
+          commitChunk,
+          solved.triOrder
+        )
+      ) {
+        return destRect;
+      }
+    } else if (session.mode === 'cage') {
+      if (!isCageDeformed(session.cage)) {
+        processAffineTransformChunks(
+          resolvedPixels,
+          {
+            x: session.x,
+            y: session.y,
+            width: session.width,
+            height: session.height,
+            rotation: session.rotation,
+            flipH: session.flipH,
+            flipV: session.flipV,
+          },
+          destRect,
+          CHUNK,
+          commitChunk
+        );
+        return destRect;
+      }
+      const quad =
+        session.perspectiveQuad ||
+        createDefaultPerspectiveQuad(
+          session.x,
+          session.y,
+          session.width,
+          session.height,
+          session.rotation,
+          session.flipH,
+          session.flipV
+        );
+      const cageState =
+        session.cage ??
+        createInitialCageState(resolvedPixels, resolvedPixels.width, resolvedPixels.height, quad);
+      const evalRes = evaluateCageMesh(
+        resolvedPixels.width,
+        resolvedPixels.height,
+        quad,
+        cageState,
+        true
+      );
+      if (
+        processDeformedTrianglesTransformChunks(
+          resolvedPixels,
+          evalRes.deformedX,
+          evalRes.deformedY,
+          evalRes.uvX,
+          evalRes.uvY,
+          evalRes.triangles,
+          destRect,
+          CHUNK,
+          commitChunk
+        )
+      ) {
+        return destRect;
+      }
     } else {
       processAffineTransformChunks(
         resolvedPixels,
@@ -240,6 +414,71 @@ function compositeTransformedIntoTileGrid(
             true
           );
           renderMeshWarp(cCtx, sourceCanvas, session.meshPoints, subPerCell);
+        } else if (session.mode === 'puppet') {
+          const quad =
+            session.perspectiveQuad ||
+            createDefaultPerspectiveQuad(
+              session.x,
+              session.y,
+              session.width,
+              session.height,
+              session.rotation,
+              session.flipH,
+              session.flipV
+            );
+          const pMesh = ensurePuppetMesh(
+            session.puppet,
+            session.sourcePixels,
+            sourceCanvas.width,
+            sourceCanvas.height,
+            quad
+          );
+          const solved = solvePuppetDeformation(
+            pMesh,
+            session.puppet?.pins ?? [],
+            session.puppet?.rigidity ?? 'normal'
+          );
+          renderDeformedTriangles(
+            cCtx,
+            sourceCanvas,
+            solved.x,
+            solved.y,
+            pMesh.uvX,
+            pMesh.uvY,
+            pMesh.triangles,
+            solved.triOrder
+          );
+        } else if (session.mode === 'cage') {
+          const quad =
+            session.perspectiveQuad ||
+            createDefaultPerspectiveQuad(
+              session.x,
+              session.y,
+              session.width,
+              session.height,
+              session.rotation,
+              session.flipH,
+              session.flipV
+            );
+          const cageState =
+            session.cage ??
+            createInitialCageState(session.sourcePixels, sourceCanvas.width, sourceCanvas.height, quad);
+          const evalRes = evaluateCageMesh(
+            sourceCanvas.width,
+            sourceCanvas.height,
+            quad,
+            cageState,
+            true
+          );
+          renderDeformedTriangles(
+            cCtx,
+            sourceCanvas,
+            evalRes.deformedX,
+            evalRes.deformedY,
+            evalRes.uvX,
+            evalRes.uvY,
+            evalRes.triangles
+          );
         } else {
           const midX = session.x + session.width / 2;
           const midY = session.y + session.height / 2;
@@ -315,7 +554,7 @@ export interface UseSelectionToolsResult {
   handleFeatherSelection: (radius?: number) => void;
   handleInvertSelection: () => void;
   handleSelectAll: () => void;
-  handleStartTransform: () => void;
+  handleStartTransform: (initialMode?: TransformMode) => void;
   handleApplyTransform: () => void;
   handleCancelTransform: () => void;
   handleSelectionPointerDown: (
@@ -1032,8 +1271,25 @@ export function useSelectionTools({
     showToast('Selected All (Ctrl+A)');
   }, [dimensions, showToast]);
 
-  const handleStartTransform = useCallback(() => {
-    if (transformSession?.active) return;
+  const handleStartTransform = useCallback((initialMode?: TransformMode) => {
+    const requestedMode: TransformMode =
+      initialMode === 'affine' ||
+      initialMode === 'perspective' ||
+      initialMode === 'mesh' ||
+      initialMode === 'puppet' ||
+      initialMode === 'cage'
+        ? initialMode
+        : 'affine';
+
+    if (transformSession?.active) {
+      if (initialMode && requestedMode !== transformSession.mode) {
+        setTransformSession((prev) => (prev ? switchTransformSessionMode(prev, requestedMode) : null));
+      }
+      return;
+    }
+
+    const finalizeSession = (base: TransformSession): TransformSession =>
+      requestedMode === 'affine' ? base : switchTransformSessionMode(base, requestedMode);
 
     flushPendingHistoryTasks?.();
     const grid = getGrid();
@@ -1059,7 +1315,7 @@ export function useSelectionTools({
         floatCanvas.height,
         0
       );
-      setTransformSession({
+      setTransformSession(finalizeSession({
         active: true,
         layerId: targetLayerId,
         sourceCanvas: floatCanvas,
@@ -1078,7 +1334,7 @@ export function useSelectionTools({
         meshCols: 4,
         meshRows: 4,
         meshPoints: createDefaultMeshPoints(quad, 4, 4),
-      });
+      }));
       setSelection(null);
       toolStoreActions.setToolRaw('transform');
       return;
@@ -1175,7 +1431,7 @@ export function useSelectionTools({
           compositeCanvas.height,
           0
         );
-        setTransformSession({
+        setTransformSession(finalizeSession({
           active: true,
           layerId: primaryLayerId,
           layerIds: liftedLayerIds,
@@ -1202,7 +1458,7 @@ export function useSelectionTools({
           meshCols: 4,
           meshRows: 4,
           meshPoints: createDefaultMeshPoints(quad, 4, 4),
-        });
+        }));
         setSelection(null);
         toolStoreActions.setToolRaw('transform');
         return;
@@ -1234,7 +1490,7 @@ export function useSelectionTools({
         floatCanvas.height,
         0
       );
-      setTransformSession({
+      setTransformSession(finalizeSession({
         active: true,
         layerId: targetLayerId,
         sourceCanvas: floatCanvas,
@@ -1253,7 +1509,7 @@ export function useSelectionTools({
         meshCols: 4,
         meshRows: 4,
         meshPoints: createDefaultMeshPoints(quad, 4, 4),
-      });
+      }));
       setSelection(null);
     } else if (targetLayers.length > 1) {
       let minX = Infinity;
@@ -1330,7 +1586,7 @@ export function useSelectionTools({
 
       const primaryLayerId = liftedLayerIds[0];
       const quad = createDefaultPerspectiveQuad(b.x, b.y, b.width, b.height, 0);
-      setTransformSession({
+      setTransformSession(finalizeSession({
         active: true,
         layerId: primaryLayerId,
         layerIds: liftedLayerIds,
@@ -1353,7 +1609,7 @@ export function useSelectionTools({
         meshCols: 4,
         meshRows: 4,
         meshPoints: createDefaultMeshPoints(quad, 4, 4),
-      });
+      }));
     } else {
       const targetLayerId = targetLayers[0].id;
       const isBg = targetLayerId === 'layer-bg' || targetLayerId.startsWith('layer-bg');
@@ -1377,7 +1633,7 @@ export function useSelectionTools({
       updateLayerThumbnail(targetLayerId, true);
 
       const quad = createDefaultPerspectiveQuad(b.x, b.y, b.width, b.height, 0);
-      setTransformSession({
+      setTransformSession(finalizeSession({
         active: true,
         layerId: targetLayerId,
         sourceCanvas,
@@ -1397,7 +1653,7 @@ export function useSelectionTools({
         meshCols: 4,
         meshRows: 4,
         meshPoints: createDefaultMeshPoints(quad, 4, 4),
-      });
+      }));
     }
     toolStoreActions.setToolRaw('transform');
   }, [
@@ -1479,14 +1735,24 @@ export function useSelectionTools({
         for (const d of tileDeltas) {
           allTileDeltas.push(d);
         }
-        releaseTemporaryCanvas(sCanvas);
         updateLayerThumbnail(lId, true);
       }
+
+      const modeLabel =
+        transformSession.mode === 'puppet'
+          ? 'Puppet Warp'
+          : transformSession.mode === 'cage'
+            ? 'Cage Transform'
+            : transformSession.mode === 'mesh'
+              ? 'Mesh Warp'
+              : transformSession.mode === 'perspective'
+                ? 'Perspective Transform'
+                : 'Free Transform';
 
       if (allTileDeltas.length > 0) {
         pushHistoryStep(
           'transform',
-          `Free Transform (${transformSession.layerIds.length} layers)`,
+          `${modeLabel} (${transformSession.layerIds.length} layers)`,
           null,
           null,
           transformSession.layerIds[0],
@@ -1495,7 +1761,7 @@ export function useSelectionTools({
         );
       }
 
-      releaseTemporaryCanvas(transformSession.sourceCanvas);
+      releaseTransformSessionCanvases(transformSession);
       grid.notifyChange(true);
       setTransformSession(null);
       toolStoreActions.selectTool('brush');
@@ -1520,11 +1786,22 @@ export function useSelectionTools({
       resolveMonoOpts(targetLayerId, targetFormat)
     );
 
+    const singleModeLabel =
+      transformSession.mode === 'puppet'
+        ? 'Puppet Warp'
+        : transformSession.mode === 'cage'
+          ? 'Cage Transform'
+          : transformSession.mode === 'mesh'
+            ? 'Mesh Warp'
+            : transformSession.mode === 'perspective'
+              ? 'Perspective Transform'
+              : 'Free Transform';
+
     const tileDeltas = grid.computeDeltasFromSnapshot(beforeSnap, targetLayerId);
     if (tileDeltas.length > 0) {
       pushHistoryStep(
         'transform',
-        'Free Transform',
+        singleModeLabel,
         null,
         null,
         targetLayerId,
@@ -1533,7 +1810,7 @@ export function useSelectionTools({
       );
     }
 
-    releaseTemporaryCanvas(transformSession.sourceCanvas);
+    releaseTransformSessionCanvases(transformSession);
     grid.notifyChange(true);
     updateLayerThumbnail(targetLayerId, true);
     setTransformSession(null);
@@ -1557,12 +1834,7 @@ export function useSelectionTools({
         grid.restoreLayerSnapshot(lId, beforeSnap, true);
         updateLayerThumbnail(lId, true);
       }
-      if (transformSession.layerSourceCanvases) {
-        for (const sCanvas of transformSession.layerSourceCanvases.values()) {
-          releaseTemporaryCanvas(sCanvas);
-        }
-      }
-      releaseTemporaryCanvas(transformSession.sourceCanvas);
+      releaseTransformSessionCanvases(transformSession);
       grid.notifyChange(true);
       setTransformSession(null);
       toolStoreActions.selectTool('brush');
@@ -1573,7 +1845,7 @@ export function useSelectionTools({
       grid.restoreLayerSnapshot(transformSession.layerId, transformSession.beforeTileSnapshot, false);
       updateLayerThumbnail(transformSession.layerId, true);
     }
-    releaseTemporaryCanvas(transformSession.sourceCanvas);
+    releaseTransformSessionCanvases(transformSession);
     setTransformSession(null);
     toolStoreActions.selectTool('brush');
   }, [transformSession, getGrid, updateLayerThumbnail]);

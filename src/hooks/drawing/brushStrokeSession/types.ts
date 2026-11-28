@@ -21,6 +21,7 @@ import { PaintReservoir, LayerPixelSampler } from '../../../utils/colorMixingEng
 import { PerspectiveRuler, StraightRuler, ConstraintAxis } from '../../../types/perspective';
 import { PerspectiveSnapSession } from '../../../utils/perspectiveSnapping';
 import { StraightRulerSnapSession } from '../../../utils/straightRulerMath';
+import { QuickShapePreviewState, QuickShapeSession } from '../../../utils/quickShapeEngine';
 import { LastStrokeEndState, PushHistoryStepFn } from '../types';
 
 export interface UseBrushStrokeSessionParams {
@@ -52,6 +53,9 @@ export interface UseBrushStrokeSessionParams {
   straightRulerRef?: React.MutableRefObject<StraightRuler | null | undefined>;
   onActiveConstraintAxisChangeRef: React.MutableRefObject<
     ((axis: ConstraintAxis | null) => void) | undefined
+  >;
+  onQuickShapePreviewChangeRef?: React.MutableRefObject<
+    ((preview: QuickShapePreviewState | null) => void) | undefined
   >;
   onUpdateLayerThumbnail: (layerId: string) => void;
   onUpdateMaskThumbnailRef: React.MutableRefObject<((layerId: string) => void) | undefined>;
@@ -192,6 +196,14 @@ export interface StrokeSessionState {
   statRaf: number | null;
   pendingStat: { x: number | null; y: number | null; pressure: number } | null;
   cachedViewportRect: DOMRect | null;
+  quickShapeHoldTimer: ReturnType<typeof setTimeout> | null;
+  quickShapeHoldAnchor: { x: number; y: number } | null;
+  quickShapeRawTravelDist: number;
+  quickShapeLastPointerPos: { x: number; y: number; shiftKey: boolean; altKey: boolean } | null;
+  quickShapeSession: QuickShapeSession | null;
+  quickShapeRafId: number | null;
+  quickShapePendingDrag: { x: number; y: number; shiftKey: boolean; altKey: boolean } | null;
+  quickShapeKeyCleanup: (() => void) | null;
 }
 
 export function createInitialStrokeSessionState(): StrokeSessionState {
@@ -251,6 +263,14 @@ export function createInitialStrokeSessionState(): StrokeSessionState {
     statRaf: null,
     pendingStat: null,
     cachedViewportRect: null,
+    quickShapeHoldTimer: null,
+    quickShapeHoldAnchor: null,
+    quickShapeRawTravelDist: 0,
+    quickShapeLastPointerPos: null,
+    quickShapeSession: null,
+    quickShapeRafId: null,
+    quickShapePendingDrag: null,
+    quickShapeKeyCleanup: null,
   };
 }
 

@@ -27,6 +27,11 @@ import {
   PosePresetName,
 } from '../utils/mannequin3D';
 import {
+  createPrimitive3DObject,
+  PRIMITIVE_3D_ITEMS,
+  Primitive3DType,
+} from '../utils/primitives3D';
+import {
   BonePoseSnapshot,
   Camera3DPreset,
   mapScreenDeltaToCanvasDelta,
@@ -47,10 +52,12 @@ import {
   scene3DBridge,
   store3DActions,
   toolStoreActions,
+  uiStoreActions,
   use3DStore,
 } from '../stores';
 import { Csp3DToolbar } from './Csp3DToolbar';
 import { LTExtractionModal, LTPreviewBuffers } from './LTExtractionModal';
+import { Primitive3DIcon } from './Primitive3DIcon';
 import { Upload, Box } from 'lucide-react';
 
 export type ShadingMode = Shading3DMode;
@@ -126,6 +133,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const loadedFileKeyRef = useRef<string | null>(null);
+  const loadRequestIdRef = useRef<number>(0);
   const [webglError, setWebglError] = useState<string | null>(null);
   const [sceneReadyVersion, setSceneReadyVersion] = useState<number>(0);
   const [isLTModalOpen, setIsLTModalOpen] = useState<boolean>(false);
@@ -1475,8 +1483,9 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     (
       innerContent: THREE.Object3D,
       displayName: string,
-      kind: 'imported',
-      detectedBones: HumanoidBones | null
+      kind: 'imported' | 'primitive',
+      detectedBones: HumanoidBones | null,
+      primitiveType: Primitive3DType | null = null
     ) => {
       const scene = sceneRef.current;
       if (!scene) return;
@@ -1509,7 +1518,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         mannequinBonesRef.current = null;
       }
 
-      store3DActions.setLoadedModel(displayName, kind, hasBones);
+      store3DActions.setLoadedModel(displayName, kind, hasBones, primitiveType);
       store3DActions.setModelTransform({
         position: [0, 0, 0],
         rotation: [0, 0, 0],
@@ -1540,13 +1549,30 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     [applyShadingAndStyle, captureSceneSnapshot, syncGizmoAttachment, syncHistoryFlagsToStore]
   );
 
-  // Load 3D model from file (.glb, .gltf, .obj)
+  // Create a built-in 3D primitive (cube, sphere, capsule, cylinder, pyramid)
+  const createPrimitive = useCallback(
+    (type: Primitive3DType) => {
+      if (!sceneRef.current) return;
+      loadRequestIdRef.current += 1;
+      clearCurrentModel();
+      const { group, displayName } = createPrimitive3DObject(type);
+      attachNormalizedObject(group, displayName, 'primitive', null, type);
+    },
+    [attachNormalizedObject, clearCurrentModel]
+  );
+
+  // Load 3D model from file (.glb, .gltf, .obj) via direct buffer/text parsing (CSP-safe in Tauri & Web)
   const loadFromFile = useCallback(
     (file: File) => {
       if (!sceneRef.current) return;
       const fileName = file.name.toLowerCase();
+      const requestId = ++loadRequestIdRef.current;
 
       const fitAndAttach = (model: THREE.Group | THREE.Object3D) => {
+        if (!sceneRef.current || loadRequestIdRef.current !== requestId) {
+          disposeThreeResources(model, null);
+          return;
+        }
         clearCurrentModel();
 
         const toRemove: THREE.Object3D[] = [];
@@ -1600,38 +1626,50 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         normalizedWrapper.add(model);
 
         const detectedBones = findHumanoidBones(model);
-        attachNormalizedObject(normalizedWrapper, file.name, 'imported', detectedBones);
+        attachNormalizedObject(normalizedWrapper, file.name, 'imported', detectedBones, null);
       };
 
-      const blobUrl = URL.createObjectURL(file);
+      const reportLoadError = (kindLabel: string, err: unknown) => {
+        console.error(`[3D] ${kindLabel} load error:`, err);
+        if (loadRequestIdRef.current === requestId) {
+          uiStoreActions.showToast(`Failed to load 3D model "${file.name}".`);
+        }
+      };
+
       if (fileName.endsWith('.glb') || fileName.endsWith('.gltf')) {
         const loader = new GLTFLoader();
-        loader.load(
-          blobUrl,
-          (gltf) => {
-            URL.revokeObjectURL(blobUrl);
-            fitAndAttach(gltf.scene);
-          },
-          undefined,
-          (err) => {
-            URL.revokeObjectURL(blobUrl);
-            console.error('[3D] GLTF load error:', err);
-          }
-        );
+        const readPromise: Promise<ArrayBuffer | string> = fileName.endsWith('.gltf')
+          ? file.text()
+          : file.arrayBuffer();
+        void readPromise
+          .then((data) => {
+            if (!sceneRef.current || loadRequestIdRef.current !== requestId) return;
+            loader.parse(
+              data,
+              '',
+              (gltf) => {
+                fitAndAttach(gltf.scene);
+              },
+              (err) => {
+                reportLoadError('GLTF', err);
+              }
+            );
+          })
+          .catch((err) => {
+            reportLoadError('GLTF', err);
+          });
       } else if (fileName.endsWith('.obj')) {
         const loader = new OBJLoader();
-        loader.load(
-          blobUrl,
-          (obj) => {
-            URL.revokeObjectURL(blobUrl);
+        void file
+          .text()
+          .then((text) => {
+            if (!sceneRef.current || loadRequestIdRef.current !== requestId) return;
+            const obj = loader.parse(text);
             fitAndAttach(obj);
-          },
-          undefined,
-          (err) => {
-            URL.revokeObjectURL(blobUrl);
-            console.error('[3D] OBJ load error:', err);
-          }
-        );
+          })
+          .catch((err) => {
+            reportLoadError('OBJ', err);
+          });
       }
     },
     [attachNormalizedObject, clearCurrentModel]
@@ -1853,6 +1891,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     if (!isOpen) return;
     scene3DBridge.triggerFilePicker = () => fileInputRef.current?.click();
     scene3DBridge.loadFile = loadFromFile;
+    scene3DBridge.createPrimitive = createPrimitive;
     scene3DBridge.applyNumericTransform = applyNumericTransform;
     scene3DBridge.applyTransformDelta = applyTransformDelta;
     scene3DBridge.rotateModelYaw = rotateModelYaw;
@@ -1876,6 +1915,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     return () => {
       scene3DBridge.triggerFilePicker = undefined;
       scene3DBridge.loadFile = undefined;
+      scene3DBridge.createPrimitive = undefined;
       scene3DBridge.applyNumericTransform = undefined;
       scene3DBridge.applyTransformDelta = undefined;
       scene3DBridge.rotateModelYaw = undefined;
@@ -1898,6 +1938,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
   }, [
     isOpen,
     loadFromFile,
+    createPrimitive,
     applyNumericTransform,
     applyTransformDelta,
     rotateModelYaw,
@@ -2232,25 +2273,6 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
             e.stopPropagation();
           }
         }}
-        onDragOver={(e) => {
-          if (!isInteractive) return;
-          e.preventDefault();
-          e.stopPropagation();
-        }}
-        onDrop={(e) => {
-          if (!isInteractive) return;
-          e.preventDefault();
-          e.stopPropagation();
-          const file = e.dataTransfer.files?.[0];
-          if (file) {
-            const name = file.name.toLowerCase();
-            if (name.endsWith('.glb') || name.endsWith('.gltf') || name.endsWith('.obj')) {
-              const fileKey = `${file.name}-${file.size}-${file.lastModified}`;
-              loadedFileKeyRef.current = fileKey;
-              loadFromFile(file);
-            }
-          }
-        }}
       >
         <div
           ref={canvasHostRef}
@@ -2283,7 +2305,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         {!webglError && !loadedModelName && is3DToolActive && isReferenceVisible && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div
-              className="bg-[#202020]/95 border border-white/[0.1] backdrop-blur-md rounded-lg px-5 py-4 flex flex-col items-center space-y-3 pointer-events-auto shadow-2xl text-center w-64"
+              className="bg-[#202020]/95 border border-white/[0.1] backdrop-blur-md rounded-lg px-5 py-4 flex flex-col items-center space-y-3 pointer-events-auto shadow-2xl text-center w-72"
               onPointerDown={(e) => e.stopPropagation()}
             >
               <div className="w-9 h-9 rounded-md bg-[#161616] border border-white/[0.08] flex items-center justify-center text-[var(--accent)]">
@@ -2292,7 +2314,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
               <div>
                 <p className="text-xs font-medium text-[#e5e5e5]">3D Reference Stage</p>
                 <p className="text-[11px] text-[#8a8a8a] mt-1">
-                  Drop a .glb, .gltf, or .obj 3D model here to begin.
+                  Drag &amp; drop a .glb, .gltf, or .obj model onto the canvas, or create a primitive.
                 </p>
               </div>
               <button
@@ -2303,6 +2325,26 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
                 <Upload className="w-3.5 h-3.5" />
                 <span>Import 3D Model</span>
               </button>
+              <div className="w-full pt-2 border-t border-white/[0.08] space-y-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-[#6e6e6e]">
+                  Create Primitive
+                </p>
+                <div className="grid grid-cols-5 gap-1">
+                  {PRIMITIVE_3D_ITEMS.map((item) => (
+                    <button
+                      key={item.type}
+                      type="button"
+                      onClick={() => createPrimitive(item.type)}
+                      title={item.description}
+                      data-testid={`empty-3d-primitive-${item.type}`}
+                      className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded bg-[#161616] hover:bg-[#2c2c2c] border border-white/[0.06] text-[#cccccc] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+                    >
+                      <Primitive3DIcon type={item.type} className="w-4 h-4 text-[var(--accent)]" />
+                      <span className="text-[9px] leading-none">{item.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
             </div>
           </div>
         )}
@@ -2324,6 +2366,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
             onDirectDrag={(mode, dx, dy, snap) => applyTransformDelta(mode, dx, dy, snap)}
             onDirectDragEnd={commitHistoryNow}
             onTriggerImport={() => fileInputRef.current?.click()}
+            onCreatePrimitive={createPrimitive}
             onSnapToGround={handleSnapToGround}
             onUndo={() => {
               handleUndo3D();

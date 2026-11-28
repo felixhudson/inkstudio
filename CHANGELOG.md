@@ -1,5 +1,53 @@
 # Changelog
 
+## v1.1.0
+
+### New
+- Added an Interface Size setting (60%–200%) in Preferences -> Appearance to make menus and panels smaller or larger
+- Added a Reset Zoom to 100% command (`Ctrl+1`) to quickly reset the canvas zoom back to 100%
+- Added basic 3D shapes in 3D mode: Cube, Sphere, Capsule, Cylinder, and Pyramid
+- Added drag-and-drop import for 3D models (`.glb`, `.gltf`, `.obj`) directly onto the canvas
+- Added a floating Quick-Access Brush Panel (`Shift+B`) that stays visible even when you hide all other panels (`Tab`), keeping your favorite brushes always within reach
+- Added one-click star buttons and drag-and-drop in the Brush list to add or remove any built-in or custom brush from the panel
+- Added built-in panel settings to switch between vertical and horizontal layouts, resize tiles, change opacity, reorder brushes, and lock the panel in place
+- Brush outlines now rotate smoothly as you move and draw with rake brushes and other rotating brushes (including Natural Paint, directional, pen tilt, and barrel twist brushes)
+- Added a "This brush rotates" checkbox in Brush Tip settings and Brush Studio so you can easily turn cursor rotation on or off for any brush
+- Added full rotation for Gradient Meshes. Rotate all mesh points at once using the on-canvas rotate handle (hold `Shift` to snap every 15°) or the Rotate slider and quick buttons (`-45°`, `+45°`, `+90°`, `0°`)
+- Added multi-point selection for Gradient Meshes
+- Added transparency support to Lasso Fill with an Opacity slider (`1%–100%`) and a Transparent (Erase) toggle
+- Added a live shape preview while drawing with Lasso Fill so you can see the shape, color, and opacity in real time (press `Esc` to cancel)
+- Added custom Sub Tool groups (like in Clip Studio Paint)
+- Added full drag-and-drop organizing across all Sub Tool groups
+- Added keyboard shortcuts to step through your tools: `,` and `.` for Previous / Next Sub Tool, `Shift+,` and `Shift+.` for Previous / Next Tool, and `Alt+,` and `Alt+.` for Previous / Next Sub Tool Group
+- Added direct keyboard shortcuts for individual brushes, custom sub tools, and custom Sub Tool groups
+- Added `Win` (Windows / OS) key support for custom hotkeys across the entire app
+- Added a dedicated Decoration tool group in the toolbar with 26 built-in Clip Studio Paint–style brushes
+- Added separate preset memory for Brush and Decoration, so switching between them always brings back your last-used brush in each group
+- Added full support for Decoration brushes in Quick Brushes, Quick Access, Brush Studio and `.inkb` export
+- Added QuickShape (off by default in Preferences -> Brush & Stylus)
+- Added Enclose and Fill under the Fill tool
+- Added Paint Unfilled Area under the Fill tool
+- Added Smart Line Fill controls (`Refer Source`, `Target Area`, `Brush Size`, `Close Gap` up to `40px`, `Area Scaling`, `Opacity`, `Tolerance`, and `Anti-Alias`) with live on-canvas previews, brush cursor sizing (`[` / `]` and `Ctrl+Alt+Drag`), Reference Folder support, and Transparent Ink erasing (`C`)
+- Added Puppet Warp (`Ctrl+Shift+T` or `Edit` -> `Puppet Warp`)
+- Added Cage Transform (`Edit` -> `Cage Transform` or via the transform bar)
+- Both Puppet Warp and Cage Transform work on single layers, active selections, and entire multi-layer folders in a single undoable step, and switch seamlessly with Free, Perspective, and Mesh modes
+- Added 1-Click Value Check (`Shift+Y`) to instantly switch the main canvas to live black-and-white tones so you can check light and dark contrast while painting
+- Added quick Value Check toggle buttons in the top bar, Navigator, Command Bar, Quick Access, and View menu, along with a clear `Value B/W` indicator badge when active
+- Added a live B/W preview mode right inside the Navigator panel
+- Added an interactive Color | B/W Split View in the Navigator (`Alt+Shift+Y`)
+
+### Improvements
+- Switching between Free, Perspective, and Mesh transform modes now keeps your current changes (moving, resizing, rotating, flipping, or warping), so you can continue editing seamlessly without starting over
+- Flip Horizontal and Flip Vertical buttons now also work in Perspective and Mesh transform modes
+- Time-lapse recordings are now saved directly inside `.ink` files and automatically resume right where you left off when you reopen your artwork
+- Paused time-lapses also keep all their saved frames inside `.ink` files so you can preview, export, or resume recording anytime
+- Turning time-lapse recording on, off, or clearing frames now marks the file as having unsaved changes so you won't accidentally lose them on exit
+- Time-lapse recordings are now preserved if the app crashes and you restore your session
+- Made the inside of regular Lasso selections completely transparent instead of tinted blue so your colors stay clear while drawing
+
+### Bug Fixes
+- Fixed Natural Paint brushes not drawing properly inside regular Lasso and other active selections
+
 ## v1.0.4
 
 ### New

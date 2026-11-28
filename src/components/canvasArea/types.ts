@@ -7,6 +7,8 @@ import {
   TransformSession,
   TextSettings,
   ToolType,
+  FillMethod,
+  FillSettings,
   LiquifySettings,
   SpeechBalloon,
   SoftProofSettings,
@@ -21,10 +23,15 @@ import {
   AnimationTimeline as AnimationTimelineType,
 } from '../../types/editor';
 import type { CloneSourceIndicator } from '../../hooks/drawing/useRetouchTool';
+import type { GradientMeshMarqueeRect } from '../../hooks/drawing/useGradientTool';
+import type { LassoFillPreview } from '../../hooks/drawing/useShapeAndFillTools';
+import type { QuickShapePreviewState } from '../../utils/quickShapeEngine';
 import { ROTATE_CURSOR_CSS, CanvasNavigationHandle } from '../../hooks/useCanvasNavigation';
 import { PerspectiveRuler, StraightRuler, ConstraintAxis } from '../../types/perspective';
 import { SparseTileGrid } from '../../utils/tileEngine';
 import { ModifierAction } from '../../types/settings';
+import { ExternalFileDropPayloadKind } from '../../utils/fileDropImport';
+import { isNaturalPaintBrush } from '../../engine/NaturalPaintRenderer';
 
 export const PIPETTE_CURSOR_CSS = `url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24'%3E%3Cg stroke='%23000000' stroke-width='3.5' stroke-linecap='round' stroke-linejoin='round' fill='none'%3E%3Cpath d='m14 7 3 3'/%3E%3Cpath d='M16.6 5.6a2.12 2.12 0 0 1 3 3L7 20.6 2 22l1.4-5L16.6 5.6z'/%3E%3C/g%3E%3Cg stroke='%23ffffff' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' fill='none'%3E%3Cpath d='m14 7 3 3'/%3E%3Cpath d='M16.6 5.6a2.12 2.12 0 0 1 3 3L7 20.6 2 22l1.4-5L16.6 5.6z'/%3E%3C/g%3E%3C/svg%3E") 2 22, crosshair`;
 
@@ -110,6 +117,8 @@ export interface CanvasAreaProps {
   onBake3DSuccess?: (layer: LayerItem) => void;
   liquifySettings?: LiquifySettings;
   onUpdateLiquifySettings?: (newSettings: Partial<LiquifySettings>) => void;
+  fillSettings?: FillSettings;
+  onUpdateFillSettings?: (newSettings: Partial<FillSettings>) => void;
   primaryColor?: string;
   onSwapColors?: () => void;
   showCursorCoordinates?: boolean;
@@ -123,11 +132,16 @@ export interface CanvasAreaProps {
   onDeleteBalloon?: () => void;
   frameDragPreview?: { mode: 'create' | 'divide'; start: { x: number; y: number }; end: { x: number; y: number } } | null;
   shapeDragPreview?: ShapeDragPreview | null;
+  quickShapePreview?: QuickShapePreviewState | null;
+  lassoFillPreview?: LassoFillPreview | null;
   gradientDragPreview?: GradientDragPreview | null;
   gradientMesh?: GradientMeshState | null;
+  gradientMeshMarqueeRect?: GradientMeshMarqueeRect | null;
+  isRotatingGradientMesh?: boolean;
   gradientSettings?: GradientSettings;
   onApplyGradientMesh?: () => void;
   onCancelGradientMesh?: () => void;
+  onStartRotateGradientMesh?: (e: React.PointerEvent<HTMLElement>) => void;
   retouchSettings?: RetouchSettings;
   onUpdateRetouchSettings?: (newSettings: Partial<RetouchSettings>) => void;
   cloneSourceIndicator?: CloneSourceIndicator | null;
@@ -143,11 +157,28 @@ export interface CanvasAreaProps {
   onDeleteAnimationCel?: (frameIndex: number) => void;
   onSelectCelLayer?: (layerId: string) => void;
   softProofSettings?: SoftProofSettings;
+  valueCheckEnabled?: boolean;
   onViewportReady?: (viewport: HTMLDivElement) => void;
   activeLayerId?: string;
   colorMode?: CanvasColorMode;
   tileGrid?: SparseTileGrid;
   isExternalFileDropActive?: boolean;
+  externalFileDropKind?: ExternalFileDropPayloadKind;
+}
+
+export type CursorRotationSource = 'none' | 'direction' | 'tilt' | 'twist';
+
+export interface BrushCursorRotationSpec {
+  /** Whether the brush cursor dynamically rotates on canvas. */
+  enabled: boolean;
+  /** Which input drives dynamic cursor rotation. */
+  source: CursorRotationSource;
+  /**
+   * Static orientation offset in degrees so the tip silhouette aligns with the painted stroke
+   * (e.g. +90° for Natural Paint procedural bristle tips whose bristles span horizontally along X,
+   * whereas BristleRibbonEngine spreads bristles perpendicular to the stroke tangent along (-ty, tx)).
+   */
+  orientationOffsetDeg: number;
 }
 
 export interface CursorConfig {
@@ -156,11 +187,158 @@ export interface CursorConfig {
   thicknessRatio: number;
   thicknessVertical: boolean;
   tipAngleDeg: number;
+  orientationOffsetDeg: number;
   followDirection?: boolean;
+  rotationSource: CursorRotationSource;
+  naturalPaintMode?: boolean;
   dynamicDirDeg?: number;
+  twistDeg?: number;
   rotation: number;
   flipX: boolean;
   flipY: boolean;
+}
+
+export function normalizeAngleDeg(deg: number): number {
+  let a = deg % 360;
+  if (a > 180) a -= 360;
+  if (a <= -180) a += 360;
+  return a;
+}
+
+/**
+ * Resolves whether a brush's on-canvas cursor silhouette should rotate dynamically,
+ * which input drives its rotation (stroke direction, pen tilt, or barrel twist),
+ * and any static orientation offset needed to match the rendered stroke geometry.
+ */
+export function resolveBrushCursorRotationSpec(
+  bs: Partial<BrushSettings> | undefined,
+  tool: ToolType
+): BrushCursorRotationSpec {
+  if (!bs || (tool !== 'brush' && tool !== 'decoration' && tool !== 'eraser')) {
+    return { enabled: false, source: 'none', orientationOffsetDeg: 0 };
+  }
+
+  const naturalMode = isNaturalPaintBrush(bs);
+  const angleDyn = bs.customTipAngleDynamics;
+
+  let autoSource: CursorRotationSource = 'none';
+  if (angleDyn === 'tilt') {
+    autoSource = 'tilt';
+  } else if (angleDyn === 'twist') {
+    autoSource = 'twist';
+  } else if (
+    angleDyn === 'direction' ||
+    angleDyn === 'direction-random' ||
+    angleDyn === 'initial-direction'
+  ) {
+    autoSource = 'direction';
+  } else if (naturalMode) {
+    autoSource = 'direction';
+  }
+
+  // Respect explicit per-brush override from the "This brush rotates" checkbox
+  if (bs.rotateCursor === false) {
+    return { enabled: false, source: 'none', orientationOffsetDeg: 0 };
+  }
+
+  const enabled = bs.rotateCursor === true || autoSource !== 'none';
+  if (!enabled) {
+    return { enabled: false, source: 'none', orientationOffsetDeg: 0 };
+  }
+
+  const source: CursorRotationSource = autoSource !== 'none' ? autoSource : 'direction';
+  const isNaturalProceduralTip =
+    naturalMode &&
+    source === 'direction' &&
+    (!bs.bristle?.profile || bs.bristle.profile !== 'custom');
+  const orientationOffsetDeg = isNaturalProceduralTip ? 90 : 0;
+
+  return { enabled: true, source, orientationOffsetDeg };
+}
+
+export function computeEffectiveCursorAngleDeg(
+  cfg: Pick<
+    CursorConfig,
+    'tipAngleDeg' | 'orientationOffsetDeg' | 'followDirection' | 'dynamicDirDeg' | 'twistDeg'
+  >
+): number {
+  return (
+    cfg.tipAngleDeg +
+    cfg.orientationOffsetDeg +
+    (cfg.followDirection ? (cfg.dynamicDirDeg ?? 0) + (cfg.twistDeg ?? 0) : 0)
+  );
+}
+
+export function computeNextDynamicCursorAngleDeg(params: {
+  source: CursorRotationSource;
+  currentDeg: number;
+  hasCurrent: boolean;
+  sdx: number;
+  sdy: number;
+  canvasRotationDeg: number;
+  flipX: boolean;
+  flipY: boolean;
+  tiltX?: number;
+  tiltY?: number;
+  twist?: number;
+}): { angleDeg: number; updated: boolean } {
+  const {
+    source,
+    currentDeg,
+    hasCurrent,
+    sdx,
+    sdy,
+    canvasRotationDeg,
+    flipX,
+    flipY,
+    tiltX = 0,
+    tiltY = 0,
+    twist = 0,
+  } = params;
+
+  if (source === 'none') {
+    return { angleDeg: currentDeg, updated: false };
+  }
+
+  if (source === 'twist') {
+    if (Number.isFinite(twist)) {
+      return { angleDeg: normalizeAngleDeg(twist), updated: true };
+    }
+    return { angleDeg: currentDeg, updated: false };
+  }
+
+  if (source === 'tilt') {
+    const tiltLen = Math.hypot(tiltX, tiltY);
+    if (tiltLen > 3) {
+      const targetDeg = (Math.atan2(tiltX, -tiltY) * 180) / Math.PI;
+      if (!hasCurrent) {
+        return { angleDeg: normalizeAngleDeg(targetDeg), updated: true };
+      }
+      const delta = normalizeAngleDeg(targetDeg - currentDeg);
+      return { angleDeg: normalizeAngleDeg(currentDeg + delta * 0.65), updated: true };
+    }
+    return { angleDeg: currentDeg, updated: false };
+  }
+
+  // source === 'direction'
+  const distSq = sdx * sdx + sdy * sdy;
+  if (distSq < 9) {
+    return { angleDeg: currentDeg, updated: false };
+  }
+  const dist = Math.sqrt(distSq);
+  const rad = (-canvasRotationDeg * Math.PI) / 180;
+  const c = Math.cos(rad);
+  const s = Math.sin(rad);
+  const cdx = (sdx * c - sdy * s) * (flipX ? -1 : 1);
+  const cdy = (sdx * s + sdy * c) * (flipY ? -1 : 1);
+  const targetDeg = (Math.atan2(cdy, cdx) * 180) / Math.PI;
+
+  if (!hasCurrent) {
+    return { angleDeg: normalizeAngleDeg(targetDeg), updated: true };
+  }
+  const delta = normalizeAngleDeg(targetDeg - currentDeg);
+  const blend = Math.min(0.85, 0.35 + dist * 0.03);
+  return { angleDeg: normalizeAngleDeg(currentDeg + delta * blend), updated: true };
 }
 
 export interface CursorStyleParams {
@@ -173,6 +351,7 @@ export interface CursorStyleParams {
   isPanning: boolean;
   isSpaceDown: boolean;
   tool: ToolType;
+  fillMethod?: FillMethod;
 }
 
 export function extractCoalescedEvents(e: React.PointerEvent<HTMLElement>): PointerEvent[] {
@@ -253,6 +432,7 @@ export function getCursorStyle({
   isPanning,
   isSpaceDown,
   tool,
+  fillMethod,
 }: CursorStyleParams): React.CSSProperties {
   if (isResizingBrush || heldModifierAction === 'brush-size') {
     return { cursor: 'ew-resize' };
@@ -275,6 +455,9 @@ export function getCursorStyle({
   if (tool === 'text') {
     return { cursor: 'text' };
   }
+  if (tool === 'fill' && fillMethod === 'paint-unfilled') {
+    return { cursor: isOverCanvas ? 'none' : 'default' };
+  }
   if (
     tool === 'select-rect' ||
     tool === 'select-lasso' ||
@@ -293,7 +476,13 @@ export function getCursorStyle({
   if (tool === 'transform' || tool === '3d') {
     return { cursor: 'default' };
   }
-  if (tool === 'brush' || tool === 'eraser' || tool === 'select-pen' || tool === 'select-eraser') {
+  if (
+    tool === 'brush' ||
+    tool === 'decoration' ||
+    tool === 'eraser' ||
+    tool === 'select-pen' ||
+    tool === 'select-eraser'
+  ) {
     return { cursor: isOverCanvas ? 'none' : 'default' };
   }
   return { cursor: isOverCanvas ? 'crosshair' : 'default' };

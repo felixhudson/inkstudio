@@ -11,6 +11,7 @@ import {
   VectorStroke,
   LayerItem,
   CanvasColorMode,
+  InkTimelapseMetadata,
 } from '../types/editor';
 import {
   globalTileGrid,
@@ -137,6 +138,7 @@ export interface DocumentManifest {
   activeLayerId: string;
   timestamp: number;
   workTimeMs?: number;
+  timelapse?: InkTimelapseMetadata | null;
 }
 
 export interface CrashedSessionInfo {

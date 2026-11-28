@@ -24,6 +24,7 @@ import {
 } from '../../utils/proceduralBrushTips';
 import { getPreloadedBuiltinTipImage } from '../../utils/presetBrushes';
 import { PressureCurveEditor } from '../PressureCurveEditor';
+import { resolveBrushCursorRotationSpec } from '../canvasArea/types';
 import {
   readImageFileAsDataUrl,
   StudioSegmented,
@@ -129,6 +130,7 @@ export const ShapeBristlesTab: React.FC<BrushStudioTabProps> = ({ bs, onPatch })
         onChange={(mode) =>
           onPatch({
             renderMode: mode,
+            rotateCursor: undefined,
             naturalPaint:
               mode !== 'stamp'
                 ? { ...DEFAULT_NATURAL_PAINT_SETTINGS, ...(bs.naturalPaint || {}), enabled: true }
@@ -346,7 +348,13 @@ export const ShapeBristlesTab: React.FC<BrushStudioTabProps> = ({ bs, onPatch })
             { id: 'twist', label: 'Twist' },
             { id: 'random', label: 'Random' },
           ]}
-          onChange={(v) => onPatch({ customTipAngleDynamics: v })}
+          onChange={(v) => onPatch({ customTipAngleDynamics: v, rotateCursor: undefined })}
+        />
+        <StudioToggle
+          label="This brush rotates"
+          description="Rotate the brush cursor preview to track brush direction"
+          checked={resolveBrushCursorRotationSpec(bs, 'brush').enabled}
+          onChange={(v) => onPatch({ rotateCursor: v })}
         />
         <div className="grid grid-cols-2 gap-2">
           <StudioSegmented<CspTipFlipMode>

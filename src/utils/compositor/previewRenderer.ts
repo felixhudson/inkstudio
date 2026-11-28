@@ -9,6 +9,22 @@ import { LayerTreeNode } from './types';
 let previewTileCanvas: HTMLCanvasElement | null = null;
 let previewTileImgData: ImageData | null = null;
 let previewScratchCanvas: HTMLCanvasElement | null = null;
+let previewDraftScratchCanvas: HTMLCanvasElement | null = null;
+
+export interface LowResPreviewOptions {
+  showCheckerboard?: boolean;
+  /** Optional in-progress brush stroke canvas so Navigator reflects live painting strokes in real time */
+  activeDraftCanvas?: HTMLCanvasElement | null;
+  activeDraftLayerId?: string | null;
+  activeDraftOpacity?: number;
+}
+
+interface PreviewDraftCanvasLike extends HTMLCanvasElement {
+  __draftHasContent?: boolean;
+  __draftCompositeOp?: GlobalCompositeOperation;
+  __draftSpace?: 'document' | 'viewport';
+  __draftDocRect?: { x: number; y: number; width: number; height: number };
+}
 
 /**
  * Lightweight low-LOD composite preview renderer for Navigator & thumbnails.
@@ -19,7 +35,7 @@ export function renderLowResPreview(
   layers: LayerItem[],
   dimensions: CanvasDimensions,
   grid: SparseTileGrid = globalTileGrid,
-  options: { showCheckerboard?: boolean } = {}
+  options: LowResPreviewOptions = {}
 ): void {
   if (typeof document === 'undefined') return;
   const ctx = targetCanvas.getContext('2d');
@@ -84,28 +100,103 @@ export function renderLowResPreview(
     if (alpha <= 0.001) return;
 
     const tiles = grid.getOrBuildLodTiles(layer.id, targetLod);
-    if (tiles.length === 0) return;
+    const draftEl = options.activeDraftCanvas as PreviewDraftCanvasLike | null | undefined;
+    const hasDraft = Boolean(
+      options.activeDraftLayerId === layer.id &&
+        draftEl &&
+        draftEl.width > 0 &&
+        draftEl.height > 0 &&
+        draftEl.__draftHasContent !== false &&
+        draftEl.__draftSpace === 'document' &&
+        draftEl.__draftDocRect
+    );
+    if (tiles.length === 0 && !hasDraft) return;
+
+    const drawLayerTiles = (ctxTarget: CanvasRenderingContext2D) => {
+      if (tiles.length === 0) return;
+      if (!previewTileImgData) {
+        previewTileImgData = tileCtx.createImageData(TILE_SIZE, TILE_SIZE);
+      }
+      const reusedImgData = previewTileImgData;
+
+      for (const tile of tiles) {
+        const rgba = grid.getTileAsRGBA(tile);
+        reusedImgData.data.set(rgba);
+        tileCtx.putImageData(reusedImgData, 0, 0);
+
+        const dx = tile.tileX * lodDocSize * scaleX;
+        const dy = tile.tileY * lodDocSize * scaleY;
+        const dw = lodDocSize * scaleX;
+        const dh = lodDocSize * scaleY;
+        ctxTarget.drawImage(tileCanvas, dx, dy, dw, dh);
+      }
+    };
+
+    const draftOp = hasDraft && draftEl ? (draftEl.__draftCompositeOp ?? 'source-over') : 'source-over';
+    const draftAlpha = Math.max(0, Math.min(1, options.activeDraftOpacity ?? 1.0));
+    const needsIsolatedDraft =
+      hasDraft &&
+      (draftOp === 'destination-out' ||
+        draftOp === 'source-atop' ||
+        draftOp === 'destination-over');
+
+    if (needsIsolatedDraft && draftEl && draftEl.__draftDocRect) {
+      if (!previewDraftScratchCanvas) {
+        previewDraftScratchCanvas = document.createElement('canvas');
+      }
+      const iso = previewDraftScratchCanvas;
+      if (iso.width !== outW) iso.width = outW;
+      if (iso.height !== outH) iso.height = outH;
+      const isoCtx = iso.getContext('2d');
+      if (isoCtx) {
+        isoCtx.save();
+        isoCtx.setTransform(1, 0, 0, 1, 0, 0);
+        isoCtx.clearRect(0, 0, outW, outH);
+        isoCtx.globalAlpha = 1;
+        isoCtx.globalCompositeOperation = 'source-over';
+        isoCtx.imageSmoothingEnabled = true;
+        drawLayerTiles(isoCtx);
+
+        const dr = draftEl.__draftDocRect;
+        isoCtx.globalAlpha = draftAlpha;
+        isoCtx.globalCompositeOperation = draftOp;
+        isoCtx.drawImage(
+          draftEl,
+          dr.x * scaleX,
+          dr.y * scaleY,
+          dr.width * scaleX,
+          dr.height * scaleY
+        );
+        isoCtx.restore();
+
+        dstCtx.save();
+        dstCtx.globalAlpha = alpha;
+        dstCtx.globalCompositeOperation =
+          compositeOverride ?? getCanvasCompositeOperation(layer.blendMode);
+        dstCtx.imageSmoothingEnabled = true;
+        dstCtx.drawImage(iso, 0, 0);
+        dstCtx.restore();
+        return;
+      }
+    }
 
     dstCtx.save();
     dstCtx.globalAlpha = alpha;
     dstCtx.globalCompositeOperation = compositeOverride ?? getCanvasCompositeOperation(layer.blendMode);
     dstCtx.imageSmoothingEnabled = true;
 
-    if (!previewTileImgData) {
-      previewTileImgData = tileCtx.createImageData(TILE_SIZE, TILE_SIZE);
-    }
-    const reusedImgData = previewTileImgData;
+    drawLayerTiles(dstCtx);
 
-    for (const tile of tiles) {
-      const rgba = grid.getTileAsRGBA(tile);
-      reusedImgData.data.set(rgba);
-      tileCtx.putImageData(reusedImgData, 0, 0);
-
-      const dx = tile.tileX * lodDocSize * scaleX;
-      const dy = tile.tileY * lodDocSize * scaleY;
-      const dw = lodDocSize * scaleX;
-      const dh = lodDocSize * scaleY;
-      dstCtx.drawImage(tileCanvas, dx, dy, dw, dh);
+    if (hasDraft && draftEl && draftEl.__draftDocRect) {
+      const dr = draftEl.__draftDocRect;
+      dstCtx.globalAlpha = alpha * draftAlpha;
+      dstCtx.drawImage(
+        draftEl,
+        dr.x * scaleX,
+        dr.y * scaleY,
+        dr.width * scaleX,
+        dr.height * scaleY
+      );
     }
 
     dstCtx.restore();

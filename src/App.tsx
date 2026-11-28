@@ -34,6 +34,7 @@ import {
   documentStoreActions,
   scene3DBridge,
   selectHasOpenDocument,
+  toolStoreActions,
   uiStoreActions,
   use3DStore,
   useDocumentStore,
@@ -1042,6 +1043,7 @@ export function App() {
   const handleToggleTimelapseRecording = useCallback(() => {
     if (!activeDocumentId) return;
     const next = globalTimelapseManager.toggleRecording(activeDocumentId);
+    documentStoreActions.markDocumentDirty(activeDocumentId, true);
     if (next) {
       globalTimelapseManager
         .captureKeyframe(activeDocumentId, layerMgr.layers, dimensions, activeTileGrid, true)
@@ -1099,7 +1101,7 @@ export function App() {
         }
       }
 
-      if (tool === 'brush' || tool === 'eraser') {
+      if (tool === 'brush' || tool === 'decoration' || tool === 'eraser') {
         const curLayer = layerMgr.activeLayer;
         if (curLayer?.type === 'text' || curLayer?.type === 'balloon') {
           showToast('Use Text/Object tool to edit, or Rasterize Layer to paint directly');
@@ -1166,7 +1168,7 @@ export function App() {
       predictedEvents?: PointerEvent[]
     ) => {
       const tool = useToolStore.getState().tool;
-      if (tool === 'brush' || tool === 'eraser') {
+      if (tool === 'brush' || tool === 'decoration' || tool === 'eraser') {
         drawing.handlePointerMove(e, coalescedEvents, predictedEvents);
         return;
       }
@@ -1195,7 +1197,7 @@ export function App() {
   const handlePointerUp = useCallback(
     (e: React.PointerEvent<HTMLElement>) => {
       const tool = useToolStore.getState().tool;
-      if (tool === 'brush' || tool === 'eraser') {
+      if (tool === 'brush' || tool === 'decoration' || tool === 'eraser') {
         drawing.handlePointerUp(e);
         return;
       }
@@ -1286,6 +1288,7 @@ export function App() {
     zoomIn: nav.zoomIn,
     zoomOut: nav.zoomOut,
     resetZoomAndCenter: nav.resetZoomAndCenter,
+    resetZoomTo100: nav.resetZoomTo100,
     resetRotation: nav.resetRotation,
     toggleFlipHorizontal: nav.toggleFlipHorizontal,
     toggleFlipVertical: nav.toggleFlipVertical,
@@ -1375,10 +1378,15 @@ export function App() {
       onDeleteBalloon: shapeFillTools.handleDeleteBalloon,
       frameDragPreview: shapeFillTools.frameDragPreview,
       shapeDragPreview: shapeFillTools.shapeDragPreview,
+      quickShapePreview: drawing.quickShapePreview,
+      lassoFillPreview: shapeFillTools.lassoFillPreview,
       gradientDragPreview: gradientTools.gradientDragPreview,
       gradientMesh: gradientTools.gradientMesh,
+      gradientMeshMarqueeRect: gradientTools.gradientMeshMarqueeRect,
+      isRotatingGradientMesh: gradientTools.isRotatingGradientMesh,
       onApplyGradientMesh: gradientTools.handleApplyGradientMesh,
       onCancelGradientMesh: gradientTools.handleCancelGradientMesh,
+      onStartRotateGradientMesh: gradientTools.handleStartRotateGradientMesh,
       cloneSourceIndicator: retouchTools.cloneSourceIndicator,
       penSession: penTools.penSession,
       onCommitPenPath: penTools.handleCommitPenPath,
@@ -1399,6 +1407,7 @@ export function App() {
       drawing.handlePointerEnter,
       drawing.handlePointerLeave,
       drawing.interactionRef,
+      drawing.quickShapePreview,
       handlePointerDown,
       handlePointerMove,
       handlePointerUp,
@@ -1424,11 +1433,15 @@ export function App() {
       shapeFillTools.handleDeleteBalloon,
       shapeFillTools.frameDragPreview,
       shapeFillTools.shapeDragPreview,
+      shapeFillTools.lassoFillPreview,
       shapeFillTools.handleSampleColor,
       gradientTools.gradientDragPreview,
       gradientTools.gradientMesh,
+      gradientTools.gradientMeshMarqueeRect,
+      gradientTools.isRotatingGradientMesh,
       gradientTools.handleApplyGradientMesh,
       gradientTools.handleCancelGradientMesh,
+      gradientTools.handleStartRotateGradientMesh,
       retouchTools.cloneSourceIndicator,
       penTools.penSession,
       penTools.handleCommitPenPath,
@@ -1447,9 +1460,24 @@ export function App() {
     documentStoreActions.markDocumentDirty(activeDocumentId, true);
   }, [activeDocumentId]);
 
+  const handleImportDropped3DModelFile = useCallback(
+    (file: File) => {
+      toolStoreActions.selectTool('3d');
+      if (useUiStore.getState().is3DLayerOpen && scene3DBridge.loadFile) {
+        scene3DBridge.loadFile(file);
+      } else {
+        uiStoreActions.set3DLayerOpen(true, file);
+      }
+      showToast(`Imported 3D model "${file.name}"`);
+    },
+    [showToast]
+  );
+
   const externalFileDrop = useExternalFileDrop({
     enabled: hasOpenDocument && appView === 'workspace',
+    is3DModeActive: is3DLayerOpen,
     importImageFileAsLayer: layerMgr.importImageFileAsLayer,
+    import3DModelFile: handleImportDropped3DModelFile,
     onMarkDirty: handleMarkActiveDocumentDirty,
     showToast,
   });
@@ -1470,6 +1498,7 @@ export function App() {
       zoomIn={nav.zoomIn}
       zoomOut={nav.zoomOut}
       resetZoomAndCenter={nav.resetZoomAndCenter}
+      resetZoomTo100={nav.resetZoomTo100}
       rotation={nav.rotation}
       resetRotation={nav.resetRotation}
       flipX={nav.flipX}
@@ -1586,6 +1615,7 @@ export function App() {
         handleCopySelectionToNewLayer={selectionTools.handleCopySelectionToNewLayer}
         handleGroupSelectedLayers={collab.handleGroupSelectedLayers}
         handleStartTransform={selectionTools.handleStartTransform}
+        setTransformSession={selectionTools.setTransformSession}
         handleSelectAll={selectionTools.handleSelectAll}
         handleDeselect={selectionTools.handleDeselect}
         handleInvertSelection={selectionTools.handleInvertSelection}
@@ -1596,6 +1626,7 @@ export function App() {
         zoomIn={nav.zoomIn}
         zoomOut={nav.zoomOut}
         resetZoomAndCenter={nav.resetZoomAndCenter}
+        resetZoomTo100={nav.resetZoomTo100}
         resetRotation={nav.resetRotation}
         toggleFlipHorizontal={nav.toggleFlipHorizontal}
         toggleFlipVertical={nav.toggleFlipVertical}

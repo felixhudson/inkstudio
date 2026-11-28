@@ -75,13 +75,18 @@ export type CommandActionId =
   | 'merge-down'
   | 'flip-h'
   | 'flip-v'
+  | 'value-check'
   | 'reset-zoom'
+  | 'zoom-100'
   | 'reset-rotation'
   | 'transform'
   | 'deselect'
   | 'toggle-palettes'
+  | 'toggle-quick-brushes'
   | 'swap-colors'
   | 'transparent-ink';
+
+export type NavigatorPreviewMode = 'color' | 'bw' | 'split';
 
 export type QuickAccessItemKind = 'command' | 'tool' | 'color' | 'brush';
 
@@ -97,6 +102,33 @@ export interface QuickAccessItem {
 
 export type QuickAccessViewMode = 'grid' | 'list';
 
+export type QuickBrushPanelOrientation = 'vertical' | 'horizontal';
+export type QuickBrushTileSize = 'compact' | 'medium' | 'large';
+export type QuickBrushPreviewStyle = 'tip' | 'stroke';
+
+export interface QuickBrushPanelState {
+  visible: boolean;
+  orientation: QuickBrushPanelOrientation;
+  /** Fixed viewport coordinates once dragged, or null for automatic canvas-edge anchoring */
+  position: { x: number; y: number } | null;
+  locked: boolean;
+  /** Keep visible when all other palettes are hidden via Tab */
+  keepVisibleWhenPalettesHidden: boolean;
+  tileSize: QuickBrushTileSize;
+  /** Number of columns (vertical mode) or rows (horizontal mode) */
+  columns: 1 | 2;
+  previewStyle: QuickBrushPreviewStyle;
+  showNames: boolean;
+  showTitle: boolean;
+  title: string;
+  showCategoryColors: boolean;
+  /** Panel surface opacity between 0.4 and 1.0 */
+  opacity: number;
+  /** Show an extra quick Hide/Show All UI (Tab) button directly on the quick brush bar */
+  showHideUiButton: boolean;
+  brushIds: BrushPresetId[];
+}
+
 export interface PersistedWorkspaceState {
   version: 1;
   activePreset: WorkspacePresetId;
@@ -104,10 +136,13 @@ export interface PersistedWorkspaceState {
   savedCustomLayout: WorkspaceLayout | null;
   quickAccessItems: QuickAccessItem[];
   quickAccessViewMode: QuickAccessViewMode;
+  quickBrushPanel?: QuickBrushPanelState;
   commandBarIds: CommandActionId[];
   showStatusBar: boolean;
   showDocumentTabs: boolean;
   showCommandBar: boolean;
+  navigatorPreviewMode?: NavigatorPreviewMode;
+  navigatorSplitRatio?: number;
   migratedPanels?: DockPanelId[];
 }
 
@@ -300,6 +335,7 @@ export const COMMAND_CATALOG: CommandCatalogEntry[] = [
   { id: 'redo', label: 'Redo', shortLabel: 'Redo', shortcut: 'Ctrl+Y' },
   { id: 'flip-h', label: 'Flip Horizontal', shortLabel: 'Flip H', shortcut: 'Shift+H' },
   { id: 'flip-v', label: 'Flip Vertical', shortLabel: 'Flip V', shortcut: 'Shift+V' },
+  { id: 'value-check', label: 'Value Check (Live B/W)', shortLabel: 'Value', shortcut: 'Shift+Y' },
   { id: 'clear-layer', label: 'Clear Layer', shortLabel: 'Clear' },
   { id: 'merge-down', label: 'Merge Down', shortLabel: 'Merge' },
   { id: 'new-layer', label: 'New Layer', shortLabel: 'New Lyr', shortcut: 'Ctrl+Shift+N' },
@@ -307,10 +343,12 @@ export const COMMAND_CATALOG: CommandCatalogEntry[] = [
   { id: 'transform', label: 'Free Transform', shortLabel: 'Transf', shortcut: 'Ctrl+T' },
   { id: 'deselect', label: 'Deselect', shortLabel: 'Desel', shortcut: 'Ctrl+D' },
   { id: 'reset-zoom', label: 'Reset Zoom', shortLabel: 'Fit', shortcut: 'Ctrl+0' },
+  { id: 'zoom-100', label: 'Reset Zoom to 100%', shortLabel: '100%', shortcut: 'Ctrl+1' },
   { id: 'reset-rotation', label: 'Reset Rotation', shortLabel: '0°', shortcut: 'Ctrl+Alt+0' },
   { id: 'swap-colors', label: 'Swap Colors', shortLabel: 'Swap', shortcut: 'X' },
   { id: 'transparent-ink', label: 'Transparent Ink', shortLabel: 'Transp', shortcut: 'C' },
   { id: 'toggle-palettes', label: 'Hide/Show Palettes', shortLabel: 'Palettes', shortcut: 'Tab' },
+  { id: 'toggle-quick-brushes', label: 'Quick Brush Panel', shortLabel: 'Brushes', shortcut: 'Shift+B' },
 ];
 
 export const WORKSPACE_PRESET_LABELS: Record<WorkspacePresetId, string> = {

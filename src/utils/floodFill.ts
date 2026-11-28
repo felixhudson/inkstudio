@@ -63,7 +63,7 @@ export interface FloodFillOptions {
   alphaLocked?: boolean;
 }
 
-function isLayerEffectivelyVisibleInList(layer: LayerItem, layers: LayerItem[]): boolean {
+export function isLayerEffectivelyVisibleInList(layer: LayerItem, layers: LayerItem[]): boolean {
   if (!layer.visible) return false;
   let parentId = layer.parentId;
   let guard = 0;
@@ -75,6 +75,20 @@ function isLayerEffectivelyVisibleInList(layer: LayerItem, layers: LayerItem[]):
     guard++;
   }
   return true;
+}
+
+export function isLayerEffectivelyReferenceInList(layer: LayerItem, layers: LayerItem[]): boolean {
+  if (layer.isReference) return true;
+  let parentId = layer.parentId;
+  let guard = 0;
+  while (parentId && guard < 32) {
+    const parent = layers.find((l) => l.id === parentId);
+    if (!parent) break;
+    if (parent.isReference) return true;
+    parentId = parent.parentId;
+    guard++;
+  }
+  return false;
 }
 
 function pointInPolygonFlood(
@@ -149,7 +163,13 @@ export function compositeReferenceLayers(
   dimensions: CanvasDimensions,
   tileGrid?: SparseTileGrid
 ): HTMLCanvasElement {
-  const refLayers = layers.filter((l) => l.visible && l.isReference && l.type !== 'folder');
+  const refLayers = layers.filter(
+    (l) =>
+      isLayerEffectivelyVisibleInList(l, layers) &&
+      isLayerEffectivelyReferenceInList(l, layers) &&
+      l.type !== 'folder' &&
+      l.type !== 'frame-folder'
+  );
   if (refLayers.length === 0) {
     return compositeVisibleLayers(layers, layerCanvasesMap, dimensions, tileGrid);
   }
@@ -189,7 +209,7 @@ export function compositeReferenceLayers(
 /**
  * Separable 2D binary dilation (radius r) in O(W * H) time.
  */
-function dilateBinaryMask(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
+export function dilateBinaryMask(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
   if (radius <= 0) return new Uint8Array(mask);
   const horiz = new Uint8Array(width * height);
   const out = new Uint8Array(width * height);
@@ -231,7 +251,7 @@ function dilateBinaryMask(mask: Uint8Array, width: number, height: number, radiu
 /**
  * Separable 2D binary erosion (radius r) in O(W * H) time.
  */
-function erodeBinaryMask(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
+export function erodeBinaryMask(mask: Uint8Array, width: number, height: number, radius: number): Uint8Array {
   if (radius <= 0) return new Uint8Array(mask);
   const horiz = new Uint8Array(width * height);
   const out = new Uint8Array(width * height);
@@ -759,7 +779,7 @@ export function executeFloodFillOnTileGrid(params: {
     const refs = layers.filter(
       (l) =>
         isLayerEffectivelyVisibleInList(l, layers) &&
-        l.isReference &&
+        isLayerEffectivelyReferenceInList(l, layers) &&
         l.type !== 'folder' &&
         l.type !== 'frame-folder'
     );
@@ -1195,6 +1215,7 @@ export function executeLassoFillOnTileGrid(params: {
   targetFormat?: TileFormat;
   alphaLocked?: boolean;
   selectionMask?: Uint8Array | null;
+  opacity?: number;
 }): { dirtyRect: DirtyRect | null; modified: boolean; tileDeltas: TileDelta[] } {
   const {
     grid,
@@ -1204,8 +1225,10 @@ export function executeLassoFillOnTileGrid(params: {
     fillColorHex,
     alphaLocked = false,
     selectionMask = null,
+    opacity = 1.0,
   } = params;
-  if (polygon.length < 3) {
+  const effectiveOpacity = Math.max(0, Math.min(1, Number.isFinite(opacity) ? opacity : 1.0));
+  if (polygon.length < 3 || effectiveOpacity <= 0.001) {
     return { dirtyRect: null, modified: false, tileDeltas: [] };
   }
 
@@ -1303,7 +1326,7 @@ export function executeLassoFillOnTileGrid(params: {
             : alphaLocked
               ? 'source-atop'
               : 'source-over',
-          opacity: 1.0,
+          opacity: effectiveOpacity,
           snapshotOut: beforeSnapshot,
           suppressNotify: true,
         });
@@ -1378,7 +1401,7 @@ export async function executeFloodFillOnTileGridAsync(params: {
             const r = layers.filter(
               (l) =>
                 isLayerEffectivelyVisibleInList(l, layers) &&
-                l.isReference &&
+                isLayerEffectivelyReferenceInList(l, layers) &&
                 l.type !== 'folder' &&
                 l.type !== 'frame-folder'
             );
@@ -1459,3 +1482,17 @@ export async function executeFloodFillOnTileGridAsync(params: {
   grid.notifyChange(true);
   return { dirtyRect: res.dirtyRect, modified: tileDeltas.length > 0, tileDeltas };
 }
+
+export {
+  executeEncloseAndFillOnTileGrid,
+  executePaintUnfilledAreaOnTileGrid,
+  rasterizePolygonMask,
+  rasterizeBrushStrokeMask,
+  resolveSmartFillReferenceLayers,
+} from './smartLineFill';
+export type {
+  SmartLineFillOptions,
+  EncloseAndFillTileParams,
+  PaintUnfilledAreaTileParams,
+  SmartLineFillResult,
+} from './smartLineFill';

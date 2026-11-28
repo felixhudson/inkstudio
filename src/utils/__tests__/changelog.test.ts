@@ -8,12 +8,36 @@ import {
 } from '../changelog';
 
 describe('changelog parser', () => {
-  it('parses bundled CHANGELOG.md including v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
+  it('parses bundled CHANGELOG.md including v1.1.0, v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
     const entries = getChangelogEntries();
-    expect(entries.length).toBeGreaterThanOrEqual(4);
+    expect(entries.length).toBeGreaterThanOrEqual(5);
 
     const latest = getChangelogForVersion();
-    expect(latest?.version).toBe('1.0.4');
+    expect(latest?.version).toBe('1.1.0');
+
+    const v110 = getChangelogForVersion('1.1.0');
+    expect(v110).toBeDefined();
+    expect(v110?.version).toBe('1.1.0');
+    expect(v110?.sections.map((s) => s.title)).toEqual([
+      'New',
+      'Improvements',
+      'Bug Fixes',
+    ]);
+    expect(v110?.sections[0].items).toContain(
+      'Added an Interface Size setting (60%–200%) in Preferences -> Appearance to make menus and panels smaller or larger'
+    );
+    expect(v110?.sections[0].items).toContain(
+      'Added a "This brush rotates" checkbox in Brush Tip settings and Brush Studio so you can easily turn cursor rotation on or off for any brush'
+    );
+    expect(v110?.sections[0].items).toContain(
+      'Added an interactive Color | B/W Split View in the Navigator (`Alt+Shift+Y`)'
+    );
+    expect(v110?.sections[1].items).toContain(
+      'Time-lapse recordings are now saved directly inside `.ink` files and automatically resume right where you left off when you reopen your artwork'
+    );
+    expect(v110?.sections[2].items).toContain(
+      'Fixed Natural Paint brushes not drawing properly inside regular Lasso and other active selections'
+    );
 
     const v104 = getChangelogForVersion('1.0.4');
     expect(v104).toBeDefined();

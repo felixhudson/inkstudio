@@ -4,11 +4,33 @@ import type {
   CanvasColorMode,
   AnimationTimeline,
   InkTimelapseMetadata,
+  InkTimelapseFrameData,
 } from '../../types/editor';
 import type { PerspectiveRuler } from '../../types/perspective';
 import type { SparseTileGrid, TileFormat } from '../tileEngine';
 
 export const PRIMARY_PROJECT_EXTENSION = '.ink';
+
+export interface TimelapsePersistenceFrameMeta {
+  index: number;
+  timestamp: number;
+  width: number;
+  height: number;
+  mimeType: 'image/webp' | 'image/jpeg';
+  bytes: number;
+}
+
+export interface TimelapsePersistenceSnapshot {
+  enabled: boolean;
+  nextIndex: number;
+  frames: TimelapsePersistenceFrameMeta[];
+}
+
+export interface TimelapsePersistenceProvider {
+  waitForPendingCapture?: () => Promise<void>;
+  getSessionSnapshot: () => TimelapsePersistenceSnapshot | null;
+  readFrameBytes: (frameIndex: number) => Promise<Uint8Array | null>;
+}
 
 export interface SavedFileInfo {
   handle?: any; // FileSystemFileHandle
@@ -19,7 +41,16 @@ export interface SavedFileInfo {
 }
 
 export interface SaveProgress {
-  phase: 'preparing' | 'preview' | 'tiles' | 'masks' | 'compositing' | 'encoding' | 'finalizing' | 'done';
+  phase:
+    | 'preparing'
+    | 'preview'
+    | 'tiles'
+    | 'masks'
+    | 'timelapse'
+    | 'compositing'
+    | 'encoding'
+    | 'finalizing'
+    | 'done';
   current: number;
   total: number;
   percent: number;
@@ -39,6 +70,8 @@ export interface SaveDocumentData {
   perspectiveRuler?: PerspectiveRuler | null;
   animationTimeline?: AnimationTimeline | null;
   timelapse?: InkTimelapseMetadata | null;
+  timelapseFrames?: InkTimelapseFrameData[] | null;
+  timelapseFrameProvider?: TimelapsePersistenceProvider | null;
   workTimeMs?: number;
   onProgress?: (progress: SaveProgress) => void;
   compressionLevel?: 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -77,6 +110,7 @@ export interface ParsedInkProject {
   perspectiveRuler?: PerspectiveRuler | null;
   animationTimeline?: AnimationTimeline | null;
   timelapse?: InkTimelapseMetadata | null;
+  timelapseFrames?: InkTimelapseFrameData[];
   workTimeMs?: number;
   previewBytes?: Uint8Array | null;
   previewDataUrl?: string;
@@ -138,6 +172,8 @@ export const MASK_BINARY_HEADER_BYTES = 8; // [width:u32 LE][height:u32 LE]
 export const MAX_MANIFEST_BYTES = 64 * 1024 * 1024;
 export const MAX_DOCUMENT_DIM = 65536;
 export const MAX_TILE_ENTRIES = 120000;
+export const MAX_TIMELAPSE_FRAMES = 100000;
+export const MAX_TIMELAPSE_FRAME_BYTES = 8 * 1024 * 1024; // 8 MB ceiling per keyframe
 export const CHUNK_YIELD_INTERVAL = 8;
 export const MAX_STYLE_MARGIN_PX = 256;
 export const PREVIEW_MAX_DIM = 512;

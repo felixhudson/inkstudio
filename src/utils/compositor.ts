@@ -25,7 +25,7 @@ import { invalidatePigmentLutTexture } from './pigmentEngine';
 import { calculateVisibleDocumentBounds } from './compositor/bounds';
 import { disposeFboSurface, disposePingPongTarget } from './compositor/fboManager';
 import { initGL, resetGLStateOnContextLost } from './compositor/glInit';
-import { renderLowResPreview } from './compositor/previewRenderer';
+import { LowResPreviewOptions, renderLowResPreview } from './compositor/previewRenderer';
 import { renderFrame } from './compositor/renderFrame';
 import { LayerStackCacheTracker } from './compositor/stackCache';
 import {
@@ -270,6 +270,7 @@ function createInitialCompositorState(
     uProofEnabledLoc: null,
     uProofGamutWarningLoc: null,
     uProofGamutWarningColorLoc: null,
+    uProofValueCheckLoc: null,
     textureAccessCounter: 0,
     texturePool: [],
     activePoolByKey: new Map(),
@@ -467,7 +468,7 @@ export class ViewportCompositor {
     layers: LayerItem[],
     dimensions: CanvasDimensions,
     grid: SparseTileGrid = globalTileGrid,
-    options: { showCheckerboard?: boolean } = {}
+    options: LowResPreviewOptions = {}
   ): void {
     renderLowResPreview(targetCanvas, layers, dimensions, grid, options);
   }

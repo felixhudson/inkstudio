@@ -1,6 +1,14 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { version as APP_VERSION } from '../../package.json';
 import { safeLocalStorageSetItem } from '../utils/safeStorage';
+import {
+  DEFAULT_INTERFACE_SCALE,
+  INTERFACE_SCALE_PRESETS,
+  INTERFACE_SCALE_STEP,
+  MAX_INTERFACE_SCALE,
+  MIN_INTERFACE_SCALE,
+  clampInterfaceScale,
+} from '../utils/interfaceScale';
 import {
   X,
   Palette,
@@ -19,6 +27,8 @@ import {
   ArrowDownToLine,
   Loader2,
   RefreshCw,
+  Minus,
+  Plus,
 } from 'lucide-react';
 import { isTauriEnvironment } from '../hooks/useMultiplayer';
 import { updaterService } from '../services/updaterService';
@@ -39,7 +49,7 @@ import {
   ShortcutCategory,
   resolveModernAccentColor,
 } from '../types/settings';
-import { CanvasColorMode } from '../types/editor';
+import { CanvasColorMode, CspBrush } from '../types/editor';
 import { DPI_PRESETS } from './NewCanvasModal';
 import { PressureCurveEditor } from './PressureCurveEditor';
 import { PerformanceSettingsTab } from './PerformanceSettingsTab';
@@ -47,11 +57,23 @@ import {
   CommandDefinition,
   DEFAULT_COMMANDS,
   SHORTCUT_CATEGORIES,
+  buildSubToolShortcutCommands,
   findShortcutConflicts,
   formatShortcutFromEvent,
   formatShortcutLabel,
+  getOsModifierDisplayName,
   resolveCommandShortcut,
 } from '../utils/shortcutManager';
+import {
+  CUSTOM_BRUSHES_CHANGED_EVENT,
+  getCachedCustomBrushes,
+  loadCustomBrushes,
+} from '../utils/brushStorage';
+import { useSubToolGroupStore } from '../stores/useSubToolGroupStore';
+import {
+  acquireNativeOsHotkeyRecording,
+  subscribeNativeOsHotkeys,
+} from '../utils/nativeOsHotkeys';
 
 interface SettingsModalProps {
   isOpen: boolean;
@@ -138,14 +160,50 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     ...DEFAULT_APP_SETTINGS,
     ...settings,
   }));
+  const [draftInterfaceScale, setDraftInterfaceScale] = useState<number>(() =>
+    clampInterfaceScale(settings.interfaceScale)
+  );
+  const [interfaceScaleInput, setInterfaceScaleInput] = useState<string>(() =>
+    String(clampInterfaceScale(settings.interfaceScale))
+  );
+  const isDraggingScaleSliderRef = useRef(false);
+  const draftInterfaceScaleRef = useRef(draftInterfaceScale);
+  draftInterfaceScaleRef.current = draftInterfaceScale;
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedCategory, setSelectedCategory] = useState<'All' | ShortcutCategory>('All');
   const [recordingCommandId, setRecordingCommandId] = useState<string | null>(null);
+  const [recordWithOsModifier, setRecordWithOsModifier] = useState<boolean>(false);
+  const [customBrushes, setCustomBrushes] = useState<CspBrush[]>(() => getCachedCustomBrushes());
+  const customSubToolGroups = useSubToolGroupStore((s) => s.groups);
   const [pendingConflict, setPendingConflict] = useState<{
     commandId: string;
     shortcut: string;
     conflicts: CommandDefinition[];
   } | null>(null);
+
+  const osKeyLabel = getOsModifierDisplayName();
+
+  const allCommands = useMemo(
+    () => [...DEFAULT_COMMANDS, ...buildSubToolShortcutCommands(customBrushes, customSubToolGroups)],
+    [customBrushes, customSubToolGroups]
+  );
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let active = true;
+    setCustomBrushes([...getCachedCustomBrushes()]);
+    void loadCustomBrushes().then((loaded) => {
+      if (active) setCustomBrushes(loaded);
+    });
+    const handleChanged = () => {
+      if (active) setCustomBrushes([...getCachedCustomBrushes()]);
+    };
+    window.addEventListener(CUSTOM_BRUSHES_CHANGED_EVENT, handleChanged);
+    return () => {
+      active = false;
+      window.removeEventListener(CUSTOM_BRUSHES_CHANGED_EVENT, handleChanged);
+    };
+  }, [isOpen]);
 
   const isDesktopTauri = isTauriEnvironment();
   const updaterStatus = useUpdaterStore((s) => s.status);
@@ -155,10 +213,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   const updateErrorMessage = useUpdaterStore((s) => s.errorMessage);
 
   useEffect(() => {
-    setLocalSettings({
+    const merged = {
       ...DEFAULT_APP_SETTINGS,
       ...settings,
-    });
+    };
+    setLocalSettings(merged);
+    if (!isDraggingScaleSliderRef.current) {
+      const clampedScale = clampInterfaceScale(merged.interfaceScale);
+      setDraftInterfaceScale(clampedScale);
+      setInterfaceScaleInput(String(clampedScale));
+    }
   }, [settings]);
 
   useEffect(() => {
@@ -170,31 +234,43 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   useEffect(() => {
     if (!isOpen) {
       setRecordingCommandId(null);
+      setRecordWithOsModifier(false);
       setPendingConflict(null);
     }
   }, [isOpen]);
 
-  // Global capture listener while recording a shortcut keybinding
+  // Global capture listener (DOM + native Windows OS-key hook) while recording a shortcut keybinding
   useEffect(() => {
     if (!isOpen || !recordingCommandId) return;
 
-    const handleRecordKeyDown = (e: KeyboardEvent) => {
-      e.preventDefault();
-      e.stopPropagation();
+    const releaseNativeRecording = acquireNativeOsHotkeyRecording();
 
-      if (e.key === 'Escape' && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+    const applyCapturedEvent = (ev: {
+      key: string;
+      code?: string;
+      ctrlKey?: boolean;
+      metaKey?: boolean;
+      shiftKey?: boolean;
+      altKey?: boolean;
+    }) => {
+      if (ev.key === 'Escape' && !ev.ctrlKey && !ev.metaKey && !ev.altKey && !ev.shiftKey) {
         setRecordingCommandId(null);
+        setRecordWithOsModifier(false);
         setPendingConflict(null);
         return;
       }
 
-      const captured = formatShortcutFromEvent(e);
+      const captured = formatShortcutFromEvent({
+        ...ev,
+        metaKey: Boolean(ev.metaKey || recordWithOsModifier),
+      });
       if (!captured) return;
 
       const conflicts = findShortcutConflicts(
         recordingCommandId,
         captured,
-        localSettings.shortcuts
+        localSettings.shortcuts,
+        allCommands
       );
       if (conflicts.length > 0) {
         setPendingConflict({
@@ -203,6 +279,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           conflicts,
         });
         setRecordingCommandId(null);
+        setRecordWithOsModifier(false);
         return;
       }
 
@@ -214,18 +291,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       setLocalSettings(updated);
       onUpdateSettings(updated);
       setRecordingCommandId(null);
+      setRecordWithOsModifier(false);
       setPendingConflict(null);
     };
+
+    const handleRecordKeyDown = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      applyCapturedEvent(e);
+    };
+
+    const unsubNative = subscribeNativeOsHotkeys((ev) => {
+      if (ev.phase !== 'keydown' || ev.repeat) return;
+      applyCapturedEvent(ev);
+    });
 
     window.addEventListener('keydown', handleRecordKeyDown, true);
     return () => {
       window.removeEventListener('keydown', handleRecordKeyDown, true);
+      unsubNative();
+      releaseNativeRecording();
     };
-  }, [isOpen, recordingCommandId, localSettings, onUpdateSettings]);
+  }, [isOpen, recordingCommandId, recordWithOsModifier, localSettings, onUpdateSettings, allCommands]);
 
   const filteredCommands = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return DEFAULT_COMMANDS.filter((cmd) => {
+    return allCommands.filter((cmd) => {
       if (selectedCategory !== 'All' && cmd.category !== selectedCategory) return false;
       if (!q) return true;
       const bound = formatShortcutLabel(resolveCommandShortcut(cmd, localSettings.shortcuts));
@@ -233,10 +324,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         cmd.label.toLowerCase().includes(q) ||
         cmd.description.toLowerCase().includes(q) ||
         cmd.category.toLowerCase().includes(q) ||
+        (cmd.groupBadge && cmd.groupBadge.toLowerCase().includes(q)) ||
         bound.toLowerCase().includes(q)
       );
     });
-  }, [searchQuery, selectedCategory, localSettings.shortcuts]);
+  }, [allCommands, searchQuery, selectedCategory, localSettings.shortcuts]);
 
   if (!isOpen) return null;
 
@@ -246,9 +338,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onUpdateSettings(updated);
   };
 
+  const commitInterfaceScale = (rawScale: number) => {
+    const clamped = clampInterfaceScale(rawScale);
+    setDraftInterfaceScale(clamped);
+    setInterfaceScaleInput(String(clamped));
+    handleChange('interfaceScale', clamped);
+  };
+
   const handleResetDefaults = () => {
     setRecordingCommandId(null);
     setPendingConflict(null);
+    isDraggingScaleSliderRef.current = false;
     const fresh: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
       shortcuts: {},
@@ -259,6 +359,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
       },
     };
     setLocalSettings(fresh);
+    setDraftInterfaceScale(DEFAULT_INTERFACE_SCALE);
+    setInterfaceScaleInput(String(DEFAULT_INTERFACE_SCALE));
     onUpdateSettings(fresh);
     onShowToast('Preferences reset to defaults');
   };
@@ -267,7 +369,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     if (!pendingConflict) return;
     const nextShortcuts = { ...localSettings.shortcuts };
     for (const c of pendingConflict.conflicts) {
-      nextShortcuts[c.id] = '';
+      if (c.defaultShortcut) {
+        nextShortcuts[c.id] = '';
+      } else {
+        delete nextShortcuts[c.id];
+      }
     }
     nextShortcuts[pendingConflict.commandId] = pendingConflict.shortcut;
     const updated: AppSettings = { ...localSettings, shortcuts: nextShortcuts };
@@ -284,7 +390,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
   };
 
   const handleClearSingleShortcut = (commandId: string) => {
-    handleChange('shortcuts', { ...localSettings.shortcuts, [commandId]: '' });
+    const cmd = allCommands.find((c) => c.id === commandId);
+    const nextShortcuts = { ...localSettings.shortcuts };
+    if (cmd && !cmd.defaultShortcut) {
+      delete nextShortcuts[commandId];
+    } else {
+      nextShortcuts[commandId] = '';
+    }
+    handleChange('shortcuts', nextShortcuts);
   };
 
   const handleResetAllShortcuts = () => {
@@ -358,7 +471,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#202020] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.8)] w-full max-w-3xl flex flex-col overflow-hidden text-xs text-[#e5e5e5] h-[600px]"
+        className="bg-[#202020] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.8)] w-full max-w-3xl flex flex-col overflow-hidden text-xs text-[#e5e5e5] h-[600px] max-h-full"
       >
         {/* Header */}
         <div className="h-10 px-4 flex items-center justify-between bg-[#161616] shrink-0">
@@ -374,10 +487,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex flex-1 overflow-hidden gap-px bg-[#161616]">
+        <div className="flex flex-1 min-h-0 overflow-hidden gap-px bg-[#161616]">
           {/* Left Navigation */}
-          <div className="w-44 bg-[#202020] p-2 flex flex-col justify-between shrink-0">
-            <div className="space-y-0.5">
+          <div className="w-44 bg-[#202020] p-2 flex flex-col justify-between gap-2 shrink-0 min-h-0">
+            <div className="space-y-0.5 overflow-y-auto min-h-0">
               {tabs.map((t) => {
                 const active = activeTab === t.id;
                 return (
@@ -521,6 +634,158 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         maxLength={7}
                         className="w-full bg-[#202020] px-2 py-1 rounded font-mono text-xs text-[#e5e5e5]"
                       />
+                    </div>
+                  </div>
+                </section>
+
+                <section className="space-y-2.5" data-testid="settings-interface-size-section">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <h3 className="text-xs font-medium text-[#e5e5e5]">Interface Size</h3>
+                      <p className="text-[11px] text-[#8a8a8a]">
+                        Adjust UI scale for menus, panels, and controls ({MIN_INTERFACE_SCALE}%–{MAX_INTERFACE_SCALE}%)
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        data-testid="settings-interface-scale-dec"
+                        aria-label="Decrease Interface Size"
+                        disabled={draftInterfaceScale <= MIN_INTERFACE_SCALE}
+                        onClick={() =>
+                          commitInterfaceScale(draftInterfaceScale - INTERFACE_SCALE_STEP)
+                        }
+                        className="w-6 h-6 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                        title={`Decrease (-${INTERFACE_SCALE_STEP}%)`}
+                      >
+                        <Minus className="w-3 h-3" />
+                      </button>
+                      <div className="flex items-center bg-[#161616] rounded px-1.5 h-6">
+                        <input
+                          type="number"
+                          data-testid="settings-interface-scale-input"
+                          aria-label="Interface Size Percentage"
+                          min={MIN_INTERFACE_SCALE}
+                          max={MAX_INTERFACE_SCALE}
+                          step={INTERFACE_SCALE_STEP}
+                          value={interfaceScaleInput}
+                          onChange={(e) => setInterfaceScaleInput(e.target.value)}
+                          onBlur={() => {
+                            const parsed = Number(interfaceScaleInput);
+                            if (Number.isFinite(parsed)) {
+                              commitInterfaceScale(parsed);
+                            } else {
+                              setInterfaceScaleInput(String(draftInterfaceScale));
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              const parsed = Number(interfaceScaleInput);
+                              if (Number.isFinite(parsed)) {
+                                commitInterfaceScale(parsed);
+                              } else {
+                                setInterfaceScaleInput(String(draftInterfaceScale));
+                              }
+                              (e.currentTarget as HTMLInputElement).blur();
+                            }
+                          }}
+                          className="w-10 bg-transparent text-right font-mono text-xs text-[#e5e5e5] focus:shadow-none"
+                        />
+                        <span className="font-mono text-[11px] text-[#8a8a8a] ml-0.5">%</span>
+                      </div>
+                      <button
+                        type="button"
+                        data-testid="settings-interface-scale-inc"
+                        aria-label="Increase Interface Size"
+                        disabled={draftInterfaceScale >= MAX_INTERFACE_SCALE}
+                        onClick={() =>
+                          commitInterfaceScale(draftInterfaceScale + INTERFACE_SCALE_STEP)
+                        }
+                        className="w-6 h-6 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                        title={`Increase (+${INTERFACE_SCALE_STEP}%)`}
+                      >
+                        <Plus className="w-3 h-3" />
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="settings-interface-scale-reset"
+                        disabled={draftInterfaceScale === DEFAULT_INTERFACE_SCALE}
+                        onClick={() => commitInterfaceScale(DEFAULT_INTERFACE_SCALE)}
+                        className="h-6 px-2 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                        title="Reset Interface Size to 100%"
+                      >
+                        Reset
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="bg-[#161616] rounded p-3 space-y-2.5">
+                    <div className="space-y-1">
+                      <input
+                        type="range"
+                        data-testid="settings-interface-scale-slider"
+                        aria-label="Interface Size"
+                        min={MIN_INTERFACE_SCALE}
+                        max={MAX_INTERFACE_SCALE}
+                        step={INTERFACE_SCALE_STEP}
+                        value={draftInterfaceScale}
+                        onPointerDown={() => {
+                          isDraggingScaleSliderRef.current = true;
+                          const handleWindowPointerEnd = () => {
+                            window.removeEventListener('pointerup', handleWindowPointerEnd);
+                            window.removeEventListener('pointercancel', handleWindowPointerEnd);
+                            if (!isDraggingScaleSliderRef.current) return;
+                            isDraggingScaleSliderRef.current = false;
+                            commitInterfaceScale(draftInterfaceScaleRef.current);
+                          };
+                          window.addEventListener('pointerup', handleWindowPointerEnd);
+                          window.addEventListener('pointercancel', handleWindowPointerEnd);
+                        }}
+                        onChange={(e) => {
+                          const next = clampInterfaceScale(Number(e.target.value));
+                          setDraftInterfaceScale(next);
+                          setInterfaceScaleInput(String(next));
+                          if (!isDraggingScaleSliderRef.current) {
+                            handleChange('interfaceScale', next);
+                          }
+                        }}
+                        onPointerUp={(e) => {
+                          if (!isDraggingScaleSliderRef.current) return;
+                          isDraggingScaleSliderRef.current = false;
+                          commitInterfaceScale(Number((e.currentTarget as HTMLInputElement).value));
+                        }}
+                        onPointerCancel={() => {
+                          isDraggingScaleSliderRef.current = false;
+                          commitInterfaceScale(draftInterfaceScale);
+                        }}
+                        className="w-full"
+                      />
+                      <div className="flex items-center justify-between text-[10px] font-mono text-[#8a8a8a]">
+                        <span>{MIN_INTERFACE_SCALE}%</span>
+                        <span>{DEFAULT_INTERFACE_SCALE}%</span>
+                        <span>{MAX_INTERFACE_SCALE}%</span>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-6 gap-1.5">
+                      {INTERFACE_SCALE_PRESETS.map((preset) => {
+                        const isSelected = draftInterfaceScale === preset;
+                        return (
+                          <button
+                            key={preset}
+                            type="button"
+                            data-testid={`settings-interface-scale-preset-${preset}`}
+                            onClick={() => commitInterfaceScale(preset)}
+                            className={`py-1 rounded font-mono text-[11px] transition-colors cursor-pointer ${
+                              isSelected
+                                ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
+                                : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60'
+                            }`}
+                          >
+                            {preset}%
+                          </button>
+                        );
+                      })}
                     </div>
                   </div>
                 </section>
@@ -861,6 +1126,25 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       onChange={(e) => handleChange('smoothingEnabled', e.target.checked)}
                     />
                   </label>
+                  <label className="flex items-start justify-between gap-3 py-1.5 pt-2 mt-1 border-t border-[#262626] cursor-pointer">
+                    <div className="min-w-0">
+                      <div className="text-xs text-[#e5e5e5]">
+                        QuickShape (Hold Pen to Snap Shape)
+                      </div>
+                      <p className="text-[10px] text-[#8a8a8a] leading-relaxed mt-0.5">
+                        Hold the stylus still (~350 ms) at the end of a freehand stroke to snap it
+                        into a smooth line, arc, circle, ellipse, triangle, or rectangle, then drag
+                        handles or corners before lifting.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      data-testid="settings-quick-shape-toggle"
+                      className="mt-0.5 shrink-0"
+                      checked={Boolean(localSettings.quickShapeEnabled)}
+                      onChange={(e) => handleChange('quickShapeEnabled', e.target.checked)}
+                    />
+                  </label>
                 </section>
 
                 <section className="space-y-2">
@@ -920,6 +1204,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         key={cat}
                         type="button"
+                        data-testid={`settings-shortcut-cat-${cat}`}
                         onClick={() => setSelectedCategory(cat)}
                         className={`px-2.5 py-1 rounded text-[11px] transition-colors cursor-pointer ${
                           active
@@ -932,6 +1217,40 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     );
                   })}
                 </div>
+
+                {/* OS/Win Key Support & Active Recording Helper Bar */}
+                {recordingCommandId ? (
+                  <div
+                    data-testid="settings-shortcut-recording-bar"
+                    className="px-2.5 py-2 rounded bg-[var(--accent-subtle)] border border-[var(--accent-border)] flex items-center justify-between gap-2 text-[11px]"
+                  >
+                    <div className="text-[#e5e5e5] min-w-0 truncate">
+                      Recording shortcut — press any key combo with Ctrl, {osKeyLabel}, Shift, or Alt
+                      (Esc to cancel)
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="shortcut-record-os-toggle"
+                      aria-pressed={recordWithOsModifier}
+                      onClick={() => setRecordWithOsModifier((v) => !v)}
+                      className={`px-2 py-0.5 rounded font-mono text-[10px] shrink-0 cursor-pointer border transition-colors ${
+                        recordWithOsModifier
+                          ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent font-semibold'
+                          : 'bg-[#161616] text-[#d4d4d4] border-white/[0.14] hover:bg-[#2c2c2c]'
+                      }`}
+                      title={`Combine the next key press with the ${osKeyLabel} (OS) modifier key`}
+                    >
+                      + {osKeyLabel} {recordWithOsModifier ? 'ON' : ''}
+                    </button>
+                  </div>
+                ) : (
+                  <div className="text-[10px] text-[#8a8a8a] px-0.5">
+                    Click any key badge to rebind. Supports <span className="font-mono text-[#b5b5b5]">Ctrl</span>,{' '}
+                    <span className="font-mono text-[#b5b5b5]">{osKeyLabel} (OS)</span>,{' '}
+                    <span className="font-mono text-[#b5b5b5]">Shift</span>, and{' '}
+                    <span className="font-mono text-[#b5b5b5]">Alt</span> — including direct shortcuts for custom sub tools &amp; groups.
+                  </div>
+                )}
 
                 {/* Conflict Resolution Banner */}
                 {pendingConflict && (
@@ -987,6 +1306,11 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#161616] text-[#8a8a8a]">
                               {cmd.category}
                             </span>
+                            {cmd.groupBadge && (
+                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#262626] text-[#b5b5b5] shrink-0">
+                                {cmd.groupBadge}
+                              </span>
+                            )}
                             {cmd.springLoaded && (
                               <span
                                 className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--accent-subtle)] text-[var(--accent)]"
@@ -1004,8 +1328,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         <div className="flex items-center gap-1 shrink-0">
                           <button
                             type="button"
+                            data-testid={`settings-shortcut-record-${cmd.id}`}
                             onClick={() => {
                               setPendingConflict(null);
+                              setRecordWithOsModifier(false);
                               setRecordingCommandId(isRecording ? null : cmd.id);
                             }}
                             className={`px-2 py-1 rounded font-mono text-[10px] min-w-[84px] text-center transition-colors cursor-pointer ${

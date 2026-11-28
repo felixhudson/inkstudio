@@ -1,10 +1,11 @@
-import { useRef, useEffect, useCallback } from 'react';
+import { useRef, useEffect, useCallback, useState } from 'react';
 import {
   LastStrokeEndState,
   UseCanvasDrawingProps,
   useBrushStrokeSession,
   useDrawingHistory,
 } from './drawing';
+import type { QuickShapePreviewState } from '../utils/quickShapeEngine';
 
 export type { UseCanvasDrawingProps, PushHistoryStepFn } from './drawing';
 
@@ -53,6 +54,11 @@ export function useCanvasDrawing({
   const isDrawingRef = useRef(false);
   const lastStrokeEndRef = useRef<LastStrokeEndState | null>(null);
   const abortActiveStrokeRef = useRef<() => void>(() => {});
+  const [quickShapePreview, setQuickShapePreview] = useState<QuickShapePreviewState | null>(null);
+  const onQuickShapePreviewChangeRef = useRef<
+    ((preview: QuickShapePreviewState | null) => void) | undefined
+  >(setQuickShapePreview);
+  onQuickShapePreviewChangeRef.current = setQuickShapePreview;
 
   const fallbackPanRef = useRef(pan);
   const fallbackZoomRef = useRef(zoom);
@@ -73,6 +79,7 @@ export function useCanvasDrawing({
   const activeLayerVisibleRef = useRef(activeLayerVisible);
   const dimensionsRef = useRef(dimensions);
   const selectionRef = useRef(selection);
+  selectionRef.current = selection;
   const isMaskModeRef = useRef(isMaskMode);
   const layersRef = useRef(layers);
   const onApplyLayerTreeDeltaRef = useRef(onApplyLayerTreeDelta);
@@ -196,6 +203,7 @@ export function useCanvasDrawing({
     rulerRef,
     straightRulerRef,
     onActiveConstraintAxisChangeRef,
+    onQuickShapePreviewChangeRef,
     onUpdateLayerThumbnail,
     onUpdateMaskThumbnailRef,
     onCollabStrokeStartRef,
@@ -230,6 +238,7 @@ export function useCanvasDrawing({
     clearCanvas: history.clearCanvas,
     resetHistory: history.resetHistory,
     selectiveUndo: history.selectiveUndo,
+    quickShapePreview,
     cursorPos: null as { x: number; y: number } | null,
     currentPressure: 0,
     isHovering: false,

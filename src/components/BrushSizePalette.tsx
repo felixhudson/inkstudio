@@ -5,6 +5,7 @@ import {
   Paintbrush,
   Square,
   Eraser,
+  Sparkles,
   RotateCcw,
 } from 'lucide-react';
 import { ToolType } from '../types/editor';
@@ -53,6 +54,9 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
   const renderToolIcon = () => {
     if (tool === 'eraser') {
       return <Eraser className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
+    }
+    if (tool === 'decoration') {
+      return <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />;
     }
     if (
       presetId?.startsWith('pencil') ||

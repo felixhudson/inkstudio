@@ -1,13 +1,20 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  ExternalDropZoneKind,
+  ExternalFileDropPayloadKind,
   ExternalFileDropTarget,
   LayerInsertTarget,
   MAX_DROPPED_IMAGE_FILES,
+  filterDropped3DModelFiles,
+  filterDropped3DModelPaths,
   filterDroppedImageFiles,
   filterDroppedImagePaths,
+  inferHtml5DragPayloadKind,
   isExternalFileDrag,
   isSameDropTarget,
+  isSupported3DModelExtension,
   isSupportedImageExtension,
+  readTauriDropped3DModelFile,
   readTauriDroppedImageFile,
   resolveDropZoneAtPoint,
   resolveDropZoneFromElement,
@@ -19,28 +26,57 @@ interface TauriWindow extends Window {
 
 export interface UseExternalFileDropOptions {
   enabled: boolean;
+  is3DModeActive?: boolean;
   importImageFileAsLayer: (
     file: File,
     insertTarget?: LayerInsertTarget
   ) => Promise<{ id: string; name: string }>;
+  import3DModelFile?: (file: File) => void | Promise<void>;
   onMarkDirty: () => void;
   showToast: (message: string) => void;
 }
 
 export interface UseExternalFileDropResult {
   activeDropTarget: ExternalFileDropTarget | null;
-  importDroppedFiles: (files: Iterable<File>, target?: LayerInsertTarget) => Promise<number>;
+  importDroppedFiles: (
+    files: Iterable<File>,
+    target?: LayerInsertTarget,
+    dropZone?: ExternalDropZoneKind
+  ) => Promise<number>;
+}
+
+function applyPayloadKindToTarget(
+  resolved: ExternalFileDropTarget | null,
+  payloadKind: ExternalFileDropPayloadKind | null
+): ExternalFileDropTarget | null {
+  if (!resolved || !payloadKind) return null;
+  if (payloadKind === '3d-model') {
+    if (resolved.zone === 'layers') return null;
+    return { ...resolved, payloadKind: '3d-model' };
+  }
+  if (payloadKind === 'image') {
+    if (resolved.zone === '3d-stage') return null;
+    return { ...resolved, payloadKind: 'image' };
+  }
+  if (resolved.zone === 'layers') {
+    return { ...resolved, payloadKind: 'image' };
+  }
+  return { ...resolved, payloadKind: 'any-3d' };
 }
 
 export function useExternalFileDrop({
   enabled,
+  is3DModeActive = false,
   importImageFileAsLayer,
+  import3DModelFile,
   onMarkDirty,
   showToast,
 }: UseExternalFileDropOptions): UseExternalFileDropResult {
   const [activeDropTarget, setActiveDropTarget] = useState<ExternalFileDropTarget | null>(null);
   const activeDropTargetRef = useRef<ExternalFileDropTarget | null>(null);
-  const tauriDragHasImagesRef = useRef<boolean>(true);
+  const tauriDragPayloadKindRef = useRef<ExternalFileDropPayloadKind | null>(null);
+  const is3DModeActiveRef = useRef<boolean>(is3DModeActive);
+  is3DModeActiveRef.current = is3DModeActive;
 
   const updateDropTarget = useCallback((next: ExternalFileDropTarget | null) => {
     if (isSameDropTarget(activeDropTargetRef.current, next)) return;
@@ -49,15 +85,50 @@ export function useExternalFileDrop({
   }, []);
 
   const importDroppedFiles = useCallback(
-    async (rawFiles: Iterable<File>, target?: LayerInsertTarget): Promise<number> => {
+    async (
+      rawFiles: Iterable<File>,
+      target?: LayerInsertTarget,
+      dropZone?: ExternalDropZoneKind
+    ): Promise<number> => {
+      const fileList = Array.from(rawFiles);
+
+      if (import3DModelFile && dropZone !== 'layers') {
+        const model3D = filterDropped3DModelFiles(fileList);
+        if (model3D.accepted.length > 0) {
+          try {
+            await import3DModelFile(model3D.accepted[0]);
+            return 1;
+          } catch (err) {
+            console.warn('Dropped 3D model import failed:', err);
+            showToast('Failed to import dropped 3D model.');
+            return 0;
+          }
+        }
+        if (model3D.oversizedCount > 0) {
+          showToast('3D model exceeds 250 MB limit.');
+          return 0;
+        }
+      }
+
+      if (dropZone === '3d-stage') {
+        if (fileList.length > 0) {
+          showToast('Unsupported file type. Drop a .glb, .gltf, or .obj 3D model.');
+        }
+        return 0;
+      }
+
       const { accepted, rejectedCount, oversizedCount, truncatedCount } =
-        filterDroppedImageFiles(rawFiles);
+        filterDroppedImageFiles(fileList);
 
       if (accepted.length === 0) {
         if (oversizedCount > 0) {
           showToast('Image exceeds 100 MB limit.');
         } else if (rejectedCount > 0) {
-          showToast('Unsupported file type. Drop PNG, JPG, WebP, GIF, BMP, or SVG images.');
+          showToast(
+            is3DModeActiveRef.current
+              ? 'Unsupported file type. Drop .glb, .gltf, .obj 3D models or PNG, JPG, WebP, GIF, BMP, SVG images.'
+              : 'Unsupported file type. Drop PNG, JPG, WebP, GIF, BMP, or SVG images.'
+          );
         }
         return 0;
       }
@@ -102,15 +173,45 @@ export function useExternalFileDrop({
 
       return importedNames.length;
     },
-    [importImageFileAsLayer, onMarkDirty, showToast]
+    [import3DModelFile, importImageFileAsLayer, onMarkDirty, showToast]
   );
 
   const importDroppedPaths = useCallback(
-    async (paths: readonly string[], target?: LayerInsertTarget): Promise<number> => {
+    async (
+      paths: readonly string[],
+      target?: LayerInsertTarget,
+      dropZone?: ExternalDropZoneKind
+    ): Promise<number> => {
+      if (import3DModelFile && dropZone !== 'layers') {
+        const model3DPaths = filterDropped3DModelPaths(paths);
+        if (model3DPaths.accepted.length > 0) {
+          try {
+            const modelFile = await readTauriDropped3DModelFile(model3DPaths.accepted[0]);
+            await import3DModelFile(modelFile);
+            return 1;
+          } catch (err) {
+            console.warn('Failed to read or load dropped 3D model file:', err);
+            showToast('Failed to read dropped 3D model file.');
+            return 0;
+          }
+        }
+      }
+
+      if (dropZone === '3d-stage') {
+        if (paths.length > 0) {
+          showToast('Unsupported file type. Drop a .glb, .gltf, or .obj 3D model.');
+        }
+        return 0;
+      }
+
       const { accepted, rejectedCount, truncatedCount } = filterDroppedImagePaths(paths);
       if (accepted.length === 0) {
         if (rejectedCount > 0) {
-          showToast('Unsupported file type. Drop PNG, JPG, WebP, GIF, BMP, or SVG images.');
+          showToast(
+            is3DModeActiveRef.current
+              ? 'Unsupported file type. Drop .glb, .gltf, .obj 3D models or PNG, JPG, WebP, GIF, BMP, SVG images.'
+              : 'Unsupported file type. Drop PNG, JPG, WebP, GIF, BMP, or SVG images.'
+          );
         }
         return 0;
       }
@@ -172,7 +273,7 @@ export function useExternalFileDrop({
 
       return importedNames.length;
     },
-    [importImageFileAsLayer, onMarkDirty, showToast]
+    [import3DModelFile, importImageFileAsLayer, onMarkDirty, showToast]
   );
 
   // Clear highlight whenever feature disables (e.g., switching to Home view or closing doc)
@@ -203,7 +304,9 @@ export function useExternalFileDrop({
       }
 
       e.preventDefault();
-      const resolved = resolveFromDragEvent(e);
+      const rawResolved = resolveFromDragEvent(e);
+      const payloadKind = inferHtml5DragPayloadKind(e.dataTransfer, is3DModeActiveRef.current);
+      const resolved = applyPayloadKindToTarget(rawResolved, payloadKind);
       if (e.dataTransfer) {
         e.dataTransfer.dropEffect = resolved ? 'copy' : 'none';
       }
@@ -239,10 +342,14 @@ export function useExternalFileDrop({
       const files = e.dataTransfer?.files;
       if (!files || files.length === 0) return;
 
-      void importDroppedFiles(Array.from(files), {
-        targetLayerId: resolved.targetLayerId,
-        position: resolved.position,
-      });
+      void importDroppedFiles(
+        Array.from(files),
+        {
+          targetLayerId: resolved.targetLayerId,
+          position: resolved.position,
+        },
+        resolved.zone
+      );
     };
 
     window.addEventListener('dragover', handleDragOver);
@@ -276,35 +383,57 @@ export function useExternalFileDrop({
           if (cancelled) return;
           const payload = event.payload;
           if (payload.type === 'enter') {
-            tauriDragHasImagesRef.current =
-              payload.paths.length === 0 || payload.paths.some(isSupportedImageExtension);
-            if (!tauriDragHasImagesRef.current) {
+            if (payload.paths.length === 0) {
+              tauriDragPayloadKindRef.current = is3DModeActiveRef.current ? 'any-3d' : 'image';
+            } else if (import3DModelFile && payload.paths.some(isSupported3DModelExtension)) {
+              tauriDragPayloadKindRef.current = '3d-model';
+            } else if (payload.paths.some(isSupportedImageExtension)) {
+              tauriDragPayloadKindRef.current = 'image';
+            } else {
+              tauriDragPayloadKindRef.current = null;
+            }
+
+            if (!tauriDragPayloadKindRef.current) {
               updateDropTarget(null);
               return;
             }
             const pt = toLogicalPoint(payload.position);
-            updateDropTarget(resolveDropZoneAtPoint(pt.x, pt.y));
+            updateDropTarget(
+              applyPayloadKindToTarget(
+                resolveDropZoneAtPoint(pt.x, pt.y),
+                tauriDragPayloadKindRef.current
+              )
+            );
           } else if (payload.type === 'over') {
-            if (!tauriDragHasImagesRef.current) {
+            if (!tauriDragPayloadKindRef.current) {
               updateDropTarget(null);
               return;
             }
             const pt = toLogicalPoint(payload.position);
-            updateDropTarget(resolveDropZoneAtPoint(pt.x, pt.y));
+            updateDropTarget(
+              applyPayloadKindToTarget(
+                resolveDropZoneAtPoint(pt.x, pt.y),
+                tauriDragPayloadKindRef.current
+              )
+            );
           } else if (payload.type === 'leave') {
-            tauriDragHasImagesRef.current = true;
+            tauriDragPayloadKindRef.current = null;
             updateDropTarget(null);
           } else if (payload.type === 'drop') {
-            tauriDragHasImagesRef.current = true;
+            tauriDragPayloadKindRef.current = null;
             const pt = toLogicalPoint(payload.position);
             const resolved =
               resolveDropZoneAtPoint(pt.x, pt.y) ?? activeDropTargetRef.current;
             updateDropTarget(null);
             if (!resolved || payload.paths.length === 0) return;
-            void importDroppedPaths(payload.paths, {
-              targetLayerId: resolved.targetLayerId,
-              position: resolved.position,
-            });
+            void importDroppedPaths(
+              payload.paths,
+              {
+                targetLayerId: resolved.targetLayerId,
+                position: resolved.position,
+              },
+              resolved.zone
+            );
           }
         });
         if (cancelled) {
@@ -321,7 +450,7 @@ export function useExternalFileDrop({
       cancelled = true;
       unlisten?.();
     };
-  }, [enabled, importDroppedPaths, updateDropTarget]);
+  }, [enabled, import3DModelFile, importDroppedPaths, updateDropTarget]);
 
   return {
     activeDropTarget,

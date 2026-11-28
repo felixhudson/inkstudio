@@ -1,5 +1,12 @@
 import { unzipSync } from 'fflate';
-import { CanvasColorMode, LayerItem, hasTileBackedLayer } from '../../types/editor';
+import {
+  CanvasColorMode,
+  InkTimelapseFrameData,
+  InkTimelapseFrameMetadata,
+  InkTimelapseMetadata,
+  LayerItem,
+  hasTileBackedLayer,
+} from '../../types/editor';
 import { SparseTileGrid, TileBuffer, TileFormat } from '../tileEngine';
 import { extractWorkTimeMsFromManifest } from '../artworkTimeTracker';
 import {
@@ -7,6 +14,8 @@ import {
   MAX_DOCUMENT_DIM,
   MAX_MANIFEST_BYTES,
   MAX_TILE_ENTRIES,
+  MAX_TIMELAPSE_FRAMES,
+  MAX_TIMELAPSE_FRAME_BYTES,
   ParsedInkProject,
   SaveProgress,
   isInkProjectBytes,
@@ -216,6 +225,205 @@ export async function parseInkZipBytes(
   const previewBytes = previewRaw && previewRaw.byteLength > 0 ? new Uint8Array(previewRaw) : null;
   const previewDataUrl = toPngDataUrl(previewBytes);
 
+  // Extract embedded time-lapse keyframes (if present in archive)
+  const rawTimelapse =
+    parsedManifest.timelapse && typeof parsedManifest.timelapse === 'object'
+      ? (parsedManifest.timelapse as Record<string, any>)
+      : null;
+
+  const timelapseFrames: InkTimelapseFrameData[] = [];
+  const sanitizedFrameMetas: InkTimelapseFrameMetadata[] = [];
+  const fallbackScale = Math.min(1, 1080 / Math.max(1, Math.max(width, height)));
+  const fallbackFrameW = Math.max(2, Math.round((width * fallbackScale) / 2) * 2);
+  const fallbackFrameH = Math.max(2, Math.round((height * fallbackScale) / 2) * 2);
+
+  if (rawTimelapse && Array.isArray(rawTimelapse.frames)) {
+    if (rawTimelapse.frames.length > MAX_TIMELAPSE_FRAMES) {
+      throw new Error(
+        `Invalid ${label} project: time-lapse frame count ${rawTimelapse.frames.length} exceeds limit`
+      );
+    }
+    const totalFrames = rawTimelapse.frames.length;
+    for (let i = 0; i < totalFrames; i++) {
+      const rawFrame = rawTimelapse.frames[i];
+      if (!rawFrame || typeof rawFrame !== 'object') continue;
+      const framePath = rawFrame.path;
+      if (
+        typeof framePath !== 'string' ||
+        !isSafeZipPath(framePath) ||
+        !framePath.startsWith('timelapse/')
+      ) {
+        throw new Error(`Unsafe time-lapse frame path in ${label} archive: "${String(framePath)}"`);
+      }
+      const rawPayload = files[framePath];
+      if (!rawPayload || rawPayload.byteLength === 0) continue;
+      if (rawPayload.byteLength > MAX_TIMELAPSE_FRAME_BYTES) {
+        throw new Error(
+          `Invalid ${label} project: time-lapse frame "${framePath}" exceeds 8 MB size limit`
+        );
+      }
+
+      const lowerPath = framePath.toLowerCase();
+      const mimeType: 'image/webp' | 'image/jpeg' =
+        rawFrame.mimeType === 'image/jpeg' ||
+        lowerPath.endsWith('.jpg') ||
+        lowerPath.endsWith('.jpeg')
+          ? 'image/jpeg'
+          : 'image/webp';
+      const idx =
+        typeof rawFrame.index === 'number' &&
+        Number.isSafeInteger(rawFrame.index) &&
+        rawFrame.index >= 0
+          ? rawFrame.index
+          : i;
+      const timestamp =
+        typeof rawFrame.timestamp === 'number' && Number.isFinite(rawFrame.timestamp)
+          ? rawFrame.timestamp
+          : 0;
+      const fw = Math.max(
+        2,
+        Math.min(MAX_DOCUMENT_DIM, Math.round(Number(rawFrame.width)) || fallbackFrameW)
+      );
+      const fh = Math.max(
+        2,
+        Math.min(MAX_DOCUMENT_DIM, Math.round(Number(rawFrame.height)) || fallbackFrameH)
+      );
+      // Copy into a standalone Uint8Array so individual frames do not pin the whole archive buffer
+      const copiedBytes = new Uint8Array(rawPayload);
+
+      timelapseFrames.push({
+        index: idx,
+        timestamp,
+        width: fw,
+        height: fh,
+        mimeType,
+        bytes: copiedBytes,
+      });
+      sanitizedFrameMetas.push({
+        index: idx,
+        path: framePath,
+        timestamp,
+        width: fw,
+        height: fh,
+        mimeType,
+        bytes: copiedBytes.byteLength,
+      });
+
+      const done = i + 1;
+      if (done % (CHUNK_YIELD_INTERVAL * 4) === 0 && done < totalFrames) {
+        onProgress?.({
+          phase: 'timelapse',
+          current: done,
+          total: totalFrames,
+          percent: 85 + Math.round((done / totalFrames) * 14),
+          message: `Loading time-lapse frames (${done}/${totalFrames})...`,
+        });
+        await yieldToMainThread();
+      }
+    }
+  } else {
+    // Fallback recovery: detect timelapse/frame_XXXXXX.{webp|jpg} files even if manifest omitted frames[]
+    const tlFrameRegex = /^timelapse\/frame_(\d+)(?:_\d+)?\.(webp|jpe?g)$/i;
+    const orphanFrames: Array<{ index: number; path: string; ext: string }> = [];
+    for (const path of fileNames) {
+      const m = tlFrameRegex.exec(path);
+      if (!m) continue;
+      const idx = parseInt(m[1], 10);
+      if (!Number.isSafeInteger(idx) || idx < 0) continue;
+      orphanFrames.push({ index: idx, path, ext: m[2].toLowerCase() });
+    }
+    if (orphanFrames.length > MAX_TIMELAPSE_FRAMES) {
+      throw new Error(
+        `Invalid ${label} project: time-lapse frame count ${orphanFrames.length} exceeds limit`
+      );
+    }
+    orphanFrames.sort((a, b) => a.index - b.index || a.path.localeCompare(b.path));
+    for (const item of orphanFrames) {
+      const rawPayload = files[item.path];
+      if (!rawPayload || rawPayload.byteLength === 0) continue;
+      if (rawPayload.byteLength > MAX_TIMELAPSE_FRAME_BYTES) {
+        throw new Error(
+          `Invalid ${label} project: time-lapse frame "${item.path}" exceeds 8 MB size limit`
+        );
+      }
+      const mimeType: 'image/webp' | 'image/jpeg' =
+        item.ext === 'webp' ? 'image/webp' : 'image/jpeg';
+      const copiedBytes = new Uint8Array(rawPayload);
+      timelapseFrames.push({
+        index: item.index,
+        timestamp: 0,
+        width: fallbackFrameW,
+        height: fallbackFrameH,
+        mimeType,
+        bytes: copiedBytes,
+      });
+      sanitizedFrameMetas.push({
+        index: item.index,
+        path: item.path,
+        timestamp: 0,
+        width: fallbackFrameW,
+        height: fallbackFrameH,
+        mimeType,
+        bytes: copiedBytes.byteLength,
+      });
+    }
+  }
+
+  if (timelapseFrames.length > 1) {
+    const paired = timelapseFrames.map((f, i) => ({ frame: f, meta: sanitizedFrameMetas[i] }));
+    paired.sort((a, b) => a.frame.index - b.frame.index);
+    timelapseFrames.length = 0;
+    sanitizedFrameMetas.length = 0;
+    for (const p of paired) {
+      timelapseFrames.push(p.frame);
+      sanitizedFrameMetas.push(p.meta);
+    }
+  }
+
+  let parsedTimelapse: InkTimelapseMetadata | null = null;
+  if (rawTimelapse) {
+    const hasEmbeddedFrames = sanitizedFrameMetas.length > 0;
+    const baseMeta: InkTimelapseMetadata = {
+      enabled: Boolean(rawTimelapse.enabled),
+      frameCount: hasEmbeddedFrames
+        ? sanitizedFrameMetas.length
+        : Math.max(0, Math.floor(Number(rawTimelapse.frameCount) || 0)),
+      ...(typeof rawTimelapse.fps === 'number' && Number.isFinite(rawTimelapse.fps)
+        ? { fps: rawTimelapse.fps }
+        : {}),
+      ...(rawTimelapse.resolution === '720p' || rawTimelapse.resolution === '1080p'
+        ? { resolution: rawTimelapse.resolution }
+        : {}),
+      ...(rawTimelapse.aspectRatio === 'original' ||
+      rawTimelapse.aspectRatio === '16:9' ||
+      rawTimelapse.aspectRatio === '9:16' ||
+      rawTimelapse.aspectRatio === '1:1'
+        ? { aspectRatio: rawTimelapse.aspectRatio }
+        : {}),
+      ...(typeof rawTimelapse.nextIndex === 'number' &&
+      Number.isSafeInteger(rawTimelapse.nextIndex) &&
+      rawTimelapse.nextIndex >= 0
+        ? {
+            nextIndex: Math.max(
+              rawTimelapse.nextIndex,
+              sanitizedFrameMetas.reduce((m, f) => Math.max(m, f.index + 1), 0)
+            ),
+          }
+        : hasEmbeddedFrames
+          ? { nextIndex: sanitizedFrameMetas.reduce((m, f) => Math.max(m, f.index + 1), 0) }
+          : {}),
+      ...(hasEmbeddedFrames ? { frames: sanitizedFrameMetas } : {}),
+    };
+    parsedTimelapse = baseMeta;
+  } else if (sanitizedFrameMetas.length > 0) {
+    parsedTimelapse = {
+      enabled: false,
+      frameCount: sanitizedFrameMetas.length,
+      nextIndex: sanitizedFrameMetas.reduce((m, f) => Math.max(m, f.index + 1), 0),
+      frames: sanitizedFrameMetas,
+    };
+  }
+
   onProgress?.({
     phase: 'done',
     current: 1,
@@ -236,7 +444,8 @@ export async function parseInkZipBytes(
     masksBinary,
     perspectiveRuler: parsedManifest.perspectiveRuler ?? null,
     animationTimeline: parsedManifest.animationTimeline ?? null,
-    timelapse: parsedManifest.timelapse ?? null,
+    timelapse: parsedTimelapse,
+    ...(timelapseFrames.length > 0 ? { timelapseFrames } : {}),
     workTimeMs: extractWorkTimeMsFromManifest(parsedManifest),
     previewBytes,
     previewDataUrl,

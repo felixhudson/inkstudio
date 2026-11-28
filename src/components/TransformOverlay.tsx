@@ -1,20 +1,56 @@
-import React, { useRef, useLayoutEffect, useEffect, useMemo } from 'react';
-import { TransformSession, Point2D, TransformMode } from '../types/editor';
+import React, { useRef, useLayoutEffect, useEffect, useMemo, useState } from 'react';
+import {
+  TransformSession,
+  Point2D,
+  TransformMode,
+  PuppetRigidityMode,
+  PuppetMeshDensity,
+  PuppetPin,
+  CagePoint,
+} from '../types/editor';
 import {
   FlipHorizontal,
   FlipVertical,
   RotateCcw,
+  Trash2,
+  Grid,
+  ArrowUp,
+  ArrowDown,
+  PenTool,
+  Move,
+  Sparkles,
+  Check,
 } from 'lucide-react';
 import {
   renderPerspectiveQuad,
   renderMeshWarp,
+  renderDeformedTriangles,
   createDefaultPerspectiveQuad,
   createDefaultMeshPoints,
   computeMeshSubdivisions,
   getPointsBounds,
   getMeshSurfaceBounds,
   evaluateMeshSurface,
+  extractCanvasPixelBuffer,
 } from '../utils/transformEngine';
+import {
+  switchTransformSessionMode,
+  flipTransformSession,
+  resetTransformSession,
+} from '../utils/transformModeTransition';
+import {
+  buildPuppetMesh,
+  ensurePuppetMesh,
+  getDeformedMeshBounds,
+  mapDeformedPointToPuppetRest,
+  solvePuppetDeformation,
+} from '../utils/puppetWarpEngine';
+import {
+  buildAutoCagePoints,
+  createInitialCageState,
+  evaluateCageMesh,
+} from '../utils/cageWarpEngine';
+import { releaseTemporaryCanvas } from '../utils/tileEngine';
 
 interface TransformOverlayProps {
   session: TransformSession;
@@ -22,10 +58,13 @@ interface TransformOverlayProps {
   rotation: number; // canvas viewport rotation
   flipX?: boolean;
   flipY?: boolean;
+  isSpaceDown?: boolean;
   onUpdateSession: (updater: (prev: TransformSession) => TransformSession) => void;
   onApply: () => void;
   onCancel: () => void;
 }
+
+const EXPANSION_STEPS = [0, 2, 4, 6, 10, 16, 24] as const;
 
 export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   session,
@@ -33,13 +72,18 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   rotation: canvasRotation,
   flipX = false,
   flipY = false,
+  isSpaceDown = false,
   onUpdateSession,
   onApply,
   onCancel,
 }) => {
   const containerRef = useRef<HTMLDivElement>(null);
+  const docOriginRef = useRef<HTMLDivElement>(null);
   const previewCanvasRef = useRef<HTMLCanvasElement>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
+  const pinIdCounterRef = useRef(1);
+  const cageIdCounterRef = useRef(100);
+  const [hoverDocPt, setHoverDocPt] = useState<Point2D | null>(null);
 
   useEffect(() => {
     return () => {
@@ -48,6 +92,15 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       }
     };
   }, []);
+
+  // Release superseded intermediate baked canvases after commit (React StrictMode safe)
+  useEffect(() => {
+    const retired = session.retiredCanvases;
+    if (!retired || retired.length === 0) return;
+    for (const canvas of retired) {
+      releaseTemporaryCanvas(canvas);
+    }
+  }, [session.retiredCanvases]);
 
   const mode: TransformMode = session.mode || 'affine';
 
@@ -59,9 +112,20 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       session.y,
       session.width,
       session.height,
-      session.rotation
+      session.rotation,
+      session.flipH,
+      session.flipV
     );
-  }, [session.perspectiveQuad, session.x, session.y, session.width, session.height, session.rotation]);
+  }, [
+    session.perspectiveQuad,
+    session.x,
+    session.y,
+    session.width,
+    session.height,
+    session.rotation,
+    session.flipH,
+    session.flipV,
+  ]);
 
   // Ensure meshPoints exists
   const meshPoints: Point2D[][] = useMemo(() => {
@@ -71,13 +135,65 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     return createDefaultMeshPoints(quad, cols, rows);
   }, [session.meshPoints, quad, session.meshCols, session.meshRows]);
 
-  // Compute bounding box for perspective or mesh mode
+  // Resolve Puppet mesh & live ARAP deformation
+  const puppetMesh = useMemo(() => {
+    if (mode !== 'puppet' || !session.sourceCanvas) return null;
+    const srcPixels = session.sourcePixels ?? extractCanvasPixelBuffer(session.sourceCanvas) ?? undefined;
+    return ensurePuppetMesh(
+      session.puppet,
+      srcPixels,
+      session.sourceCanvas.width,
+      session.sourceCanvas.height,
+      quad
+    );
+  }, [mode, session.puppet, session.sourcePixels, session.sourceCanvas, quad]);
+
+  const puppetSolved = useMemo(() => {
+    if (mode !== 'puppet' || !puppetMesh) return null;
+    return solvePuppetDeformation(
+      puppetMesh,
+      session.puppet?.pins ?? [],
+      session.puppet?.rigidity ?? 'normal'
+    );
+  }, [mode, puppetMesh, session.puppet?.pins, session.puppet?.rigidity]);
+
+  // Resolve Cage state & live MVC mesh evaluation
+  const cageState = useMemo(() => {
+    if (mode !== 'cage' || !session.sourceCanvas) return null;
+    if (session.cage) return session.cage;
+    const srcPixels = session.sourcePixels ?? extractCanvasPixelBuffer(session.sourceCanvas) ?? undefined;
+    return createInitialCageState(
+      srcPixels,
+      session.sourceCanvas.width,
+      session.sourceCanvas.height,
+      quad
+    );
+  }, [mode, session.cage, session.sourcePixels, session.sourceCanvas, quad]);
+
+  const cageEval = useMemo(() => {
+    if (mode !== 'cage' || !cageState || !session.sourceCanvas) return null;
+    return evaluateCageMesh(
+      session.sourceCanvas.width,
+      session.sourceCanvas.height,
+      quad,
+      cageState,
+      false
+    );
+  }, [mode, cageState, session.sourceCanvas, quad]);
+
+  // Compute bounding box for current transform mode
   const nonAffineBounds = useMemo(() => {
     if (mode === 'perspective') {
       return getPointsBounds(quad);
     }
     if (mode === 'mesh') {
       return getMeshSurfaceBounds(meshPoints, 6);
+    }
+    if (mode === 'puppet' && puppetSolved) {
+      return getDeformedMeshBounds(puppetSolved.x, puppetSolved.y);
+    }
+    if (mode === 'cage' && cageEval) {
+      return getDeformedMeshBounds(cageEval.deformedX, cageEval.deformedY);
     }
     if (session.rotation) {
       const cx = session.x + session.width / 2;
@@ -106,9 +222,20 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       width: session.width,
       height: session.height,
     };
-  }, [mode, quad, meshPoints, session.x, session.y, session.width, session.height, session.rotation]);
+  }, [
+    mode,
+    quad,
+    meshPoints,
+    puppetSolved,
+    cageEval,
+    session.x,
+    session.y,
+    session.width,
+    session.height,
+    session.rotation,
+  ]);
 
-  // Draw affine preview only when entering affine mode or when sourceCanvas changes (zero per-frame reallocation)
+  // Draw affine preview only when entering affine mode or when sourceCanvas changes
   useLayoutEffect(() => {
     if (mode !== 'affine') return;
     const canvas = previewCanvasRef.current;
@@ -125,9 +252,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
     ctx.drawImage(session.sourceCanvas, 0, 0);
   }, [mode, session.sourceCanvas]);
 
-  // Draw perspective / mesh warp preview synchronously when control points change
+  // Draw perspective / mesh / puppet / cage warp preview synchronously
   useLayoutEffect(() => {
-    if (mode !== 'perspective' && mode !== 'mesh') return;
+    if (mode === 'affine') return;
     const canvas = previewCanvasRef.current;
     if (!canvas || !session.sourceCanvas) return;
 
@@ -147,16 +274,14 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         { x: quad[2].x - nonAffineBounds.minX, y: quad[2].y - nonAffineBounds.minY },
         { x: quad[3].x - nonAffineBounds.minX, y: quad[3].y - nonAffineBounds.minY },
       ];
-
       renderPerspectiveQuad(ctx, session.sourceCanvas, localQuad, 24);
-    } else {
+    } else if (mode === 'mesh') {
       const localMesh: Point2D[][] = meshPoints.map((row) =>
         row.map((pt) => ({
           x: pt.x - nonAffineBounds.minX,
           y: pt.y - nonAffineBounds.minY,
         }))
       );
-
       const subPerCell = computeMeshSubdivisions(
         session.sourceCanvas.width,
         session.sourceCanvas.height,
@@ -164,28 +289,52 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         false
       );
       renderMeshWarp(ctx, session.sourceCanvas, localMesh, subPerCell);
+    } else if (mode === 'puppet' && puppetMesh && puppetSolved) {
+      const n = puppetSolved.x.length;
+      const localX = new Float32Array(n);
+      const localY = new Float32Array(n);
+      const ox = nonAffineBounds.minX;
+      const oy = nonAffineBounds.minY;
+      for (let i = 0; i < n; i++) {
+        localX[i] = puppetSolved.x[i] - ox;
+        localY[i] = puppetSolved.y[i] - oy;
+      }
+      renderDeformedTriangles(
+        ctx,
+        session.sourceCanvas,
+        localX,
+        localY,
+        puppetMesh.uvX,
+        puppetMesh.uvY,
+        puppetMesh.triangles,
+        puppetSolved.triOrder
+      );
+    } else if (mode === 'cage' && cageEval) {
+      const n = cageEval.deformedX.length;
+      const localX = new Float32Array(n);
+      const localY = new Float32Array(n);
+      const ox = nonAffineBounds.minX;
+      const oy = nonAffineBounds.minY;
+      for (let i = 0; i < n; i++) {
+        localX[i] = cageEval.deformedX[i] - ox;
+        localY[i] = cageEval.deformedY[i] - oy;
+      }
+      renderDeformedTriangles(
+        ctx,
+        session.sourceCanvas,
+        localX,
+        localY,
+        cageEval.uvX,
+        cageEval.uvY,
+        cageEval.triangles
+      );
     }
-  }, [mode, session.sourceCanvas, nonAffineBounds, quad, meshPoints]);
+  }, [mode, session.sourceCanvas, nonAffineBounds, quad, meshPoints, puppetMesh, puppetSolved, cageEval]);
 
-  // Mode switching handler
+  // Mode switching handler: preserves all prior edits across mode changes
   const handleSwitchMode = (newMode: TransformMode) => {
     if (newMode === mode) return;
-
-    onUpdateSession((prev) => {
-      const q = prev.perspectiveQuad || createDefaultPerspectiveQuad(prev.x, prev.y, prev.width, prev.height, prev.rotation);
-      const cols = prev.meshCols || 4;
-      const rows = prev.meshRows || 4;
-      const m = prev.meshPoints || createDefaultMeshPoints(q, cols, rows);
-
-      return {
-        ...prev,
-        mode: newMode,
-        perspectiveQuad: q,
-        meshCols: cols,
-        meshRows: rows,
-        meshPoints: m,
-      };
-    });
+    onUpdateSession((prev) => switchTransformSessionMode(prev, newMode));
   };
 
   // Mesh resolution change handler
@@ -199,7 +348,6 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         const row: Point2D[] = [];
         for (let c = 0; c < size; c++) {
           const u = size > 1 ? c / (size - 1) : 0;
-          // Resample position from existing surface without integer rounding distortion
           const evaluated = evaluateMeshSurface(existingMesh, u, v);
           row.push({ x: evaluated.x, y: evaluated.y });
         }
@@ -226,6 +374,589 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       dx: ((dxScreen * cCos - dyScreen * cSin) * fx) / zoom,
       dy: ((dxScreen * cSin + dyScreen * cCos) * fy) / zoom,
     };
+  };
+
+  // Convert absolute screen client coords to exact document canvas coordinates
+  const clientToCanvas = (clientX: number, clientY: number): Point2D => {
+    const originRect = docOriginRef.current?.getBoundingClientRect();
+    if (!originRect) return { x: 0, y: 0 };
+    const { dx, dy } = screenDeltaToCanvas(clientX - originRect.left, clientY - originRect.top);
+    return { x: dx, y: dy };
+  };
+
+  // --- Puppet Warp Controls & Handlers ---
+  const handleChangePuppetRigidity = (rigidity: PuppetRigidityMode) => {
+    onUpdateSession((prev) => {
+      const p = prev.puppet;
+      if (!p) return prev;
+      return { ...prev, puppet: { ...p, rigidity } };
+    });
+  };
+
+  const handleChangePuppetMeshParams = (density: PuppetMeshDensity, expansion: number) => {
+    onUpdateSession((prev) => {
+      const p = prev.puppet;
+      if (!p) return prev;
+      const srcPixels = prev.sourcePixels ?? extractCanvasPixelBuffer(prev.sourceCanvas) ?? undefined;
+      const activeQuad =
+        prev.perspectiveQuad ||
+        createDefaultPerspectiveQuad(
+          prev.x,
+          prev.y,
+          prev.width,
+          prev.height,
+          prev.rotation,
+          prev.flipH,
+          prev.flipV
+        );
+      const nextMesh = buildPuppetMesh(
+        srcPixels,
+        prev.sourceCanvas.width,
+        prev.sourceCanvas.height,
+        activeQuad,
+        density,
+        expansion
+      );
+      return {
+        ...prev,
+        puppet: {
+          ...p,
+          density,
+          expansion,
+          mesh: nextMesh,
+        },
+      };
+    });
+  };
+
+  const handleTogglePuppetShowMesh = () => {
+    onUpdateSession((prev) => {
+      const p = prev.puppet;
+      if (!p) return prev;
+      return { ...prev, puppet: { ...p, showMesh: !p.showMesh } };
+    });
+  };
+
+  const handleDeletePuppetPin = (pinId: string) => {
+    onUpdateSession((prev) => {
+      const p = prev.puppet;
+      if (!p) return prev;
+      const nextPins = p.pins.filter((pin) => pin.id !== pinId);
+      const nextSelected =
+        p.selectedPinId === pinId
+          ? nextPins.length > 0
+            ? nextPins[nextPins.length - 1].id
+            : null
+          : p.selectedPinId;
+      return {
+        ...prev,
+        puppet: { ...p, pins: nextPins, selectedPinId: nextSelected },
+      };
+    });
+  };
+
+  const handleClearPuppetPins = () => {
+    onUpdateSession((prev) => {
+      const p = prev.puppet;
+      if (!p) return prev;
+      return { ...prev, puppet: { ...p, pins: [], selectedPinId: null } };
+    });
+  };
+
+  const handleAdjustPinDepth = (pinId: string, delta: number) => {
+    onUpdateSession((prev) => {
+      const p = prev.puppet;
+      if (!p) return prev;
+      return {
+        ...prev,
+        puppet: {
+          ...p,
+          pins: p.pins.map((pin) =>
+            pin.id === pinId ? { ...pin, depth: Math.max(-10, Math.min(10, pin.depth + delta)) } : pin
+          ),
+        },
+      };
+    });
+  };
+
+  const handleResetPinRotation = (pinId: string) => {
+    onUpdateSession((prev) => {
+      const p = prev.puppet;
+      if (!p) return prev;
+      return {
+        ...prev,
+        puppet: {
+          ...p,
+          pins: p.pins.map((pin) => (pin.id === pinId ? { ...pin, rotation: 0 } : pin)),
+        },
+      };
+    });
+  };
+
+  const startDragPuppetPin = (pin: PuppetPin, e: React.PointerEvent) => {
+    if (e.button !== 0 || isSpaceDown) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    if (activeDragCleanupRef.current) activeDragCleanupRef.current();
+
+    // Alt+Drag on a pin rotates it directly
+    if (e.altKey) {
+      startRotatePuppetPin(pin, e);
+      return;
+    }
+
+    onUpdateSession((prev) =>
+      prev.puppet ? { ...prev, puppet: { ...prev.puppet, selectedPinId: pin.id } } : prev
+    );
+
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const initX = pin.x;
+    const initY = pin.y;
+    const pinId = pin.id;
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      const { dx, dy } = screenDeltaToCanvas(ev.clientX - startClientX, ev.clientY - startClientY);
+      let finalDx = dx;
+      let finalDy = dy;
+      if (ev.shiftKey) {
+        if (Math.abs(finalDx) > Math.abs(finalDy)) finalDy = 0;
+        else finalDx = 0;
+      }
+      onUpdateSession((prev) => {
+        const p = prev.puppet;
+        if (!p) return prev;
+        return {
+          ...prev,
+          puppet: {
+            ...p,
+            selectedPinId: pinId,
+            pins: p.pins.map((item) =>
+              item.id === pinId ? { ...item, x: initX + finalDx, y: initY + finalDy } : item
+            ),
+          },
+        };
+      });
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      activeDragCleanupRef.current = null;
+    };
+
+    activeDragCleanupRef.current = handlePointerUp;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const startRotatePuppetPin = (pin: PuppetPin, e: React.PointerEvent) => {
+    if (e.button !== 0 || isSpaceDown) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    if (activeDragCleanupRef.current) activeDragCleanupRef.current();
+
+    const pinId = pin.id;
+    const initRot = pin.rotation;
+    const startDoc = clientToCanvas(e.clientX, e.clientY);
+    const startAngle = Math.atan2(startDoc.y - pin.y, startDoc.x - pin.x);
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      const curDoc = clientToCanvas(ev.clientX, ev.clientY);
+      const dx = curDoc.x - pin.x;
+      const dy = curDoc.y - pin.y;
+      if (dx * dx + dy * dy < 1e-4) return;
+      const curAngle = Math.atan2(dy, dx);
+      let deltaDeg = ((curAngle - startAngle) * 180) / Math.PI;
+      // Wrap delta smoothly into (-180, 180]
+      while (deltaDeg > 180) deltaDeg -= 360;
+      while (deltaDeg <= -180) deltaDeg += 360;
+      let nextRot = initRot + deltaDeg;
+      if (ev.shiftKey) {
+        nextRot = Math.round(nextRot / 15) * 15;
+      }
+      nextRot = Math.max(-180, Math.min(180, Math.round(nextRot * 10) / 10));
+      onUpdateSession((prev) => {
+        const p = prev.puppet;
+        if (!p) return prev;
+        return {
+          ...prev,
+          puppet: {
+            ...p,
+            selectedPinId: pinId,
+            pins: p.pins.map((item) => (item.id === pinId ? { ...item, rotation: nextRot } : item)),
+          },
+        };
+      });
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      activeDragCleanupRef.current = null;
+    };
+
+    activeDragCleanupRef.current = handlePointerUp;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const handlePuppetSurfacePointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || isSpaceDown || !puppetMesh || !puppetSolved) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    const docPt = clientToCanvas(e.clientX, e.clientY);
+    const hit = mapDeformedPointToPuppetRest(
+      puppetMesh,
+      puppetSolved.x,
+      puppetSolved.y,
+      docPt.x,
+      docPt.y
+    );
+
+    const maxSnapDist = 28 / Math.max(0.1, zoom);
+    if (!hit.inside && hit.distSq > maxSnapDist * maxSnapDist) {
+      // Clicked well outside the artwork -> just clear selection
+      onUpdateSession((prev) =>
+        prev.puppet ? { ...prev, puppet: { ...prev.puppet, selectedPinId: null } } : prev
+      );
+      return;
+    }
+
+    const newPinId = `pin-${Date.now()}-${pinIdCounterRef.current++}`;
+    const newPin: PuppetPin = {
+      id: newPinId,
+      restX: hit.restX,
+      restY: hit.restY,
+      x: docPt.x,
+      y: docPt.y,
+      rotation: 0,
+      depth: 0,
+    };
+
+    onUpdateSession((prev) => {
+      const existing = prev.puppet;
+      return {
+        ...prev,
+        puppet: {
+          rigidity: existing?.rigidity ?? 'normal',
+          density: existing?.density ?? 'normal',
+          expansion: existing?.expansion ?? 6,
+          showMesh: existing?.showMesh ?? true,
+          mesh: existing?.mesh ?? puppetMesh,
+          pins: [...(existing?.pins ?? []), newPin],
+          selectedPinId: newPinId,
+        },
+      };
+    });
+
+    // Immediately enable fluid click-and-drag after placing pin (with small 3px deadzone)
+    if (activeDragCleanupRef.current) activeDragCleanupRef.current();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    let dragged = false;
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      const distScreen = Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY);
+      if (!dragged && distScreen < 3) return;
+      dragged = true;
+      const { dx, dy } = screenDeltaToCanvas(ev.clientX - startClientX, ev.clientY - startClientY);
+      onUpdateSession((prev) => {
+        const p = prev.puppet;
+        if (!p) return prev;
+        return {
+          ...prev,
+          puppet: {
+            ...p,
+            pins: p.pins.map((item) =>
+              item.id === newPinId ? { ...item, x: newPin.x + dx, y: newPin.y + dy } : item
+            ),
+          },
+        };
+      });
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      activeDragCleanupRef.current = null;
+    };
+
+    activeDragCleanupRef.current = handlePointerUp;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+  };
+
+  // --- Cage Transform Controls & Handlers ---
+  const handleSetCagePhase = (phase: 'edit' | 'deform') => {
+    onUpdateSession((prev) => {
+      const c = prev.cage ?? cageState;
+      if (!c) return prev;
+      if (phase === 'deform' && c.points.length < 3) return prev;
+      return {
+        ...prev,
+        cage: {
+          ...c,
+          phase,
+          closed: phase === 'deform' ? true : c.closed,
+        },
+      };
+    });
+  };
+
+  const handleStartRedrawCage = () => {
+    onUpdateSession((prev) => ({
+      ...prev,
+      cage: {
+        points: [],
+        closed: false,
+        phase: 'edit',
+        selectedPointId: null,
+        showMesh: prev.cage?.showMesh ?? false,
+      },
+    }));
+  };
+
+  const handleAutoFitCage = () => {
+    onUpdateSession((prev) => {
+      const srcPixels = prev.sourcePixels ?? extractCanvasPixelBuffer(prev.sourceCanvas) ?? undefined;
+      const activeQuad =
+        prev.perspectiveQuad ||
+        createDefaultPerspectiveQuad(
+          prev.x,
+          prev.y,
+          prev.width,
+          prev.height,
+          prev.rotation,
+          prev.flipH,
+          prev.flipV
+        );
+      return {
+        ...prev,
+        cage: {
+          points: buildAutoCagePoints(
+            srcPixels,
+            prev.sourceCanvas.width,
+            prev.sourceCanvas.height,
+            activeQuad
+          ),
+          closed: true,
+          phase: 'deform',
+          selectedPointId: null,
+          showMesh: prev.cage?.showMesh ?? false,
+        },
+      };
+    });
+  };
+
+  const handleToggleCageMesh = () => {
+    onUpdateSession((prev) => {
+      const c = prev.cage ?? cageState;
+      if (!c) return prev;
+      return { ...prev, cage: { ...c, showMesh: !c.showMesh } };
+    });
+  };
+
+  const handleCloseCage = () => {
+    onUpdateSession((prev) => {
+      const c = prev.cage ?? cageState;
+      if (!c || c.points.length < 3) return prev;
+      return { ...prev, cage: { ...c, closed: true, phase: 'deform' } };
+    });
+  };
+
+  const handleDeleteCagePoint = (ptId: string) => {
+    onUpdateSession((prev) => {
+      const c = prev.cage ?? cageState;
+      if (!c) return prev;
+      if (c.closed && c.points.length <= 3) return prev;
+      const nextPts = c.points.filter((pt) => pt.id !== ptId);
+      return {
+        ...prev,
+        cage: {
+          ...c,
+          points: nextPts,
+          selectedPointId: c.selectedPointId === ptId ? null : c.selectedPointId,
+        },
+      };
+    });
+  };
+
+  const handleCageSurfacePointerDown = (e: React.PointerEvent) => {
+    if (e.button !== 0 || isSpaceDown || !cageState) return;
+    if (cageState.closed) return; // When closed, vertex/edge handles drive interaction
+    e.stopPropagation();
+    e.preventDefault();
+
+    const docPt = clientToCanvas(e.clientX, e.clientY);
+
+    // Clicking near first point closes custom cage once >= 3 points exist
+    if (cageState.points.length >= 3) {
+      const first = cageState.points[0];
+      const closeDist = 14 / Math.max(0.1, zoom);
+      if (Math.hypot(docPt.x - first.x, docPt.y - first.y) <= closeDist) {
+        handleCloseCage();
+        return;
+      }
+    }
+
+    const newPt: CagePoint = {
+      id: `cage-${Date.now()}-${cageIdCounterRef.current++}`,
+      restX: docPt.x,
+      restY: docPt.y,
+      x: docPt.x,
+      y: docPt.y,
+    };
+    onUpdateSession((prev) => {
+      const c = prev.cage ?? cageState;
+      return {
+        ...prev,
+        cage: {
+          ...c,
+          points: [...c.points, newPt],
+          selectedPointId: newPt.id,
+        },
+      };
+    });
+  };
+
+  const startDragCageVertex = (pt: CagePoint, index: number, e: React.PointerEvent) => {
+    if (e.button !== 0 || isSpaceDown || !cageState) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    // Closing an open custom cage by clicking vertex 0
+    if (!cageState.closed && index === 0 && cageState.points.length >= 3) {
+      handleCloseCage();
+      return;
+    }
+
+    if (activeDragCleanupRef.current) activeDragCleanupRef.current();
+
+    const isEditPhase = cageState.phase === 'edit';
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const initX = pt.x;
+    const initY = pt.y;
+    const initRestX = pt.restX;
+    const initRestY = pt.restY;
+    const ptId = pt.id;
+
+    onUpdateSession((prev) => {
+      const c = prev.cage ?? cageState;
+      return { ...prev, cage: { ...c, selectedPointId: ptId } };
+    });
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      const { dx, dy } = screenDeltaToCanvas(ev.clientX - startClientX, ev.clientY - startClientY);
+      onUpdateSession((prev) => {
+        const c = prev.cage ?? cageState;
+        return {
+          ...prev,
+          cage: {
+            ...c,
+            selectedPointId: ptId,
+            points: c.points.map((item) => {
+              if (item.id !== ptId) return item;
+              if (isEditPhase) {
+                return {
+                  ...item,
+                  restX: initRestX + dx,
+                  restY: initRestY + dy,
+                  x: initX + dx,
+                  y: initY + dy,
+                };
+              }
+              return { ...item, x: initX + dx, y: initY + dy };
+            }),
+          },
+        };
+      });
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      activeDragCleanupRef.current = null;
+    };
+
+    activeDragCleanupRef.current = handlePointerUp;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
+  };
+
+  const handleCageEdgePointerDown = (edgeIndex: number, e: React.PointerEvent) => {
+    if (e.button !== 0 || isSpaceDown || !cageState || !cageState.closed) return;
+    e.stopPropagation();
+    e.preventDefault();
+
+    const n = cageState.points.length;
+    if (n < 3) return;
+    const i0 = edgeIndex;
+    const i1 = (edgeIndex + 1) % n;
+
+    // In Edit Cage phase: clicking an edge inserts a new control vertex along that edge
+    if (cageState.phase === 'edit') {
+      const docPt = clientToCanvas(e.clientX, e.clientY);
+      const a = cageState.points[i0];
+      const b = cageState.points[i1];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const lenSq = dx * dx + dy * dy;
+      const t = lenSq > 1e-6 ? Math.max(0.05, Math.min(0.95, ((docPt.x - a.x) * dx + (docPt.y - a.y) * dy) / lenSq)) : 0.5;
+      const inserted: CagePoint = {
+        id: `cage-${Date.now()}-${cageIdCounterRef.current++}`,
+        restX: a.restX + t * (b.restX - a.restX),
+        restY: a.restY + t * (b.restY - a.restY),
+        x: a.x + t * dx,
+        y: a.y + t * dy,
+      };
+      onUpdateSession((prev) => {
+        const c = prev.cage ?? cageState;
+        const nextPts = [...c.points];
+        nextPts.splice(i0 + 1, 0, inserted);
+        return { ...prev, cage: { ...c, points: nextPts, selectedPointId: inserted.id } };
+      });
+      return;
+    }
+
+    // In Deform phase: dragging a cage edge translates both endpoints smoothly together
+    if (activeDragCleanupRef.current) activeDragCleanupRef.current();
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const p0 = { ...cageState.points[i0] };
+    const p1 = { ...cageState.points[i1] };
+
+    const handlePointerMove = (ev: PointerEvent) => {
+      const { dx, dy } = screenDeltaToCanvas(ev.clientX - startClientX, ev.clientY - startClientY);
+      onUpdateSession((prev) => {
+        const c = prev.cage ?? cageState;
+        return {
+          ...prev,
+          cage: {
+            ...c,
+            points: c.points.map((item) => {
+              if (item.id === p0.id) return { ...item, x: p0.x + dx, y: p0.y + dy };
+              if (item.id === p1.id) return { ...item, x: p1.x + dx, y: p1.y + dy };
+              return item;
+            }),
+          },
+        };
+      });
+    };
+
+    const handlePointerUp = () => {
+      window.removeEventListener('pointermove', handlePointerMove);
+      window.removeEventListener('pointerup', handlePointerUp);
+      activeDragCleanupRef.current = null;
+    };
+
+    activeDragCleanupRef.current = handlePointerUp;
+    window.addEventListener('pointermove', handlePointerMove);
+    window.addEventListener('pointerup', handlePointerUp);
   };
 
   // Start dragging a perspective corner pin
@@ -425,37 +1156,76 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
   };
 
   const handleFlipH = () => {
-    onUpdateSession((prev) => ({ ...prev, flipH: !prev.flipH }));
+    onUpdateSession((prev) => flipTransformSession(prev, 'horizontal'));
   };
 
   const handleFlipV = () => {
-    onUpdateSession((prev) => ({ ...prev, flipV: !prev.flipV }));
+    onUpdateSession((prev) => flipTransformSession(prev, 'vertical'));
   };
 
   const handleReset = () => {
-    onUpdateSession((prev) => {
-      const defQuad = createDefaultPerspectiveQuad(prev.bounds.x, prev.bounds.y, prev.bounds.width, prev.bounds.height, 0);
-      return {
-        ...prev,
-        x: prev.bounds.x,
-        y: prev.bounds.y,
-        width: prev.bounds.width,
-        height: prev.bounds.height,
-        rotation: 0,
-        flipH: false,
-        flipV: false,
-        perspectiveQuad: defQuad,
-        meshPoints: createDefaultMeshPoints(defQuad, prev.meshCols || 4, prev.meshRows || 4),
-      };
-    });
+    onUpdateSession((prev) => resetTransformSession(prev));
   };
+
+  // Build SVG path string for Puppet triangulated mesh wireframe
+  const puppetWireframePath = useMemo(() => {
+    if (mode !== 'puppet' || !puppetMesh || !puppetSolved || session.puppet?.showMesh === false) {
+      return '';
+    }
+    const edges = puppetMesh.edges;
+    const xs = puppetSolved.x;
+    const ys = puppetSolved.y;
+    const parts: string[] = [];
+    for (let i = 0; i < edges.length; i += 2) {
+      const a = edges[i];
+      const b = edges[i + 1];
+      parts.push(`M${xs[a].toFixed(1)} ${ys[a].toFixed(1)}L${xs[b].toFixed(1)} ${ys[b].toFixed(1)}`);
+    }
+    return parts.join('');
+  }, [mode, puppetMesh, puppetSolved, session.puppet?.showMesh]);
+
+  // Build SVG path string for optional Cage internal mesh wireframe
+  const cageWireframePath = useMemo(() => {
+    if (mode !== 'cage' || !cageEval || !cageState?.showMesh) return '';
+    const edges = cageEval.edges;
+    const xs = cageEval.deformedX;
+    const ys = cageEval.deformedY;
+    const parts: string[] = [];
+    for (let i = 0; i < edges.length; i += 2) {
+      const a = edges[i];
+      const b = edges[i + 1];
+      parts.push(`M${xs[a].toFixed(1)} ${ys[a].toFixed(1)}L${xs[b].toFixed(1)} ${ys[b].toFixed(1)}`);
+    }
+    return parts.join('');
+  }, [mode, cageEval, cageState?.showMesh]);
 
   const invZoom = zoom > 0 ? 1 / zoom : 1;
   const handleSize = 8;
   const pinSize = 10;
 
+  const puppetPins = session.puppet?.pins ?? [];
+  const selectedPin =
+    mode === 'puppet' && session.puppet?.selectedPinId
+      ? puppetPins.find((p) => p.id === session.puppet?.selectedPinId) ?? null
+      : null;
+
+  const currentExpansion = session.puppet?.expansion ?? 6;
+  const stepExpansion = (dir: -1 | 1) => {
+    let idx = EXPANSION_STEPS.findIndex((v) => v >= currentExpansion);
+    if (idx < 0) idx = EXPANSION_STEPS.length - 1;
+    const nextIdx = Math.max(0, Math.min(EXPANSION_STEPS.length - 1, idx + dir));
+    handleChangePuppetMeshParams(session.puppet?.density ?? 'normal', EXPANSION_STEPS[nextIdx]);
+  };
+
   return (
     <>
+      {/* Exact (0, 0) document-space anchor for pan/zoom/rotation/flip-invariant clientToCanvas */}
+      <div
+        ref={docOriginRef}
+        className="absolute left-0 top-0 w-0 h-0 pointer-events-none"
+        aria-hidden="true"
+      />
+
       {/* 1. Affine Mode Container */}
       {mode === 'affine' && (
         <div
@@ -542,8 +1312,8 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         </div>
       )}
 
-      {/* 2. Perspective or Mesh Warp Preview Canvas & Handles Container */}
-      {(mode === 'perspective' || mode === 'mesh') && (
+      {/* 2. Non-Affine Warp Preview Canvas & Handles (Perspective / Mesh / Puppet / Cage) */}
+      {mode !== 'affine' && (
         <>
           {/* Deformed Preview Canvas */}
           <div
@@ -562,27 +1332,47 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             />
           </div>
 
-          {/* SVG Overlay for Quad or Mesh Lattice Lines */}
+          {/* Interactive Click Surface for Puppet Pin Placement or Custom Cage Drawing */}
+          {(mode === 'puppet' || (mode === 'cage' && cageState && !cageState.closed)) &&
+            !isSpaceDown && (
+              <div
+                data-testid={
+                  mode === 'puppet' ? 'puppet-warp-surface' : 'cage-draw-surface'
+                }
+                onPointerDown={
+                  mode === 'puppet'
+                    ? handlePuppetSurfacePointerDown
+                    : handleCageSurfacePointerDown
+                }
+                onPointerMove={
+                  mode === 'cage' && cageState && !cageState.closed
+                    ? (e) => setHoverDocPt(clientToCanvas(e.clientX, e.clientY))
+                    : undefined
+                }
+                onPointerLeave={
+                  mode === 'cage' ? () => setHoverDocPt(null) : undefined
+                }
+                className="absolute inset-0 z-31 cursor-crosshair pointer-events-auto"
+              />
+            )}
+
+          {/* SVG Overlay for Quad, Mesh Lattice, Puppet Wireframe, or Cage Polygon */}
           <svg
-            className="absolute inset-0 pointer-events-none z-31 overflow-visible"
+            className="absolute inset-0 pointer-events-none z-32 overflow-visible"
             style={{ width: '100%', height: '100%' }}
           >
             {mode === 'perspective' && (
-              <>
-                {/* Perspective Quad Polygon Outline */}
-                <polygon
-                  points={`${quad[0].x},${quad[0].y} ${quad[1].x},${quad[1].y} ${quad[2].x},${quad[2].y} ${quad[3].x},${quad[3].y}`}
-                  fill="none"
-                  stroke="#22d3ee"
-                  strokeWidth={1.5 * invZoom}
-                  strokeDasharray={`${4 * invZoom} ${4 * invZoom}`}
-                />
-              </>
+              <polygon
+                points={`${quad[0].x},${quad[0].y} ${quad[1].x},${quad[1].y} ${quad[2].x},${quad[2].y} ${quad[3].x},${quad[3].y}`}
+                fill="none"
+                stroke="#22d3ee"
+                strokeWidth={1.5 * invZoom}
+                strokeDasharray={`${4 * invZoom} ${4 * invZoom}`}
+              />
             )}
 
             {mode === 'mesh' && (
               <>
-                {/* Horizontal Mesh Lattice Lines */}
                 {meshPoints.map((row, r) => (
                   <polyline
                     key={`h-${r}`}
@@ -593,8 +1383,6 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                     strokeDasharray={`${3 * invZoom} ${3 * invZoom}`}
                   />
                 ))}
-
-                {/* Vertical Mesh Lattice Lines */}
                 {meshPoints[0]?.map((_, c) => (
                   <polyline
                     key={`v-${c}`}
@@ -605,6 +1393,93 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                     strokeDasharray={`${3 * invZoom} ${3 * invZoom}`}
                   />
                 ))}
+              </>
+            )}
+
+            {mode === 'puppet' && puppetWireframePath && (
+              <path
+                d={puppetWireframePath}
+                fill="none"
+                stroke="#38bdf8"
+                strokeOpacity={0.34}
+                strokeWidth={0.9 * invZoom}
+                strokeLinejoin="round"
+              />
+            )}
+
+            {mode === 'cage' && cageWireframePath && (
+              <path
+                d={cageWireframePath}
+                fill="none"
+                stroke="#38bdf8"
+                strokeOpacity={0.28}
+                strokeWidth={0.9 * invZoom}
+              />
+            )}
+
+            {mode === 'cage' && cageState && cageState.points.length > 0 && (
+              <>
+                {cageState.closed ? (
+                  <>
+                    <polygon
+                      points={cageState.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                      fill={
+                        cageState.phase === 'edit'
+                          ? 'rgba(251, 191, 36, 0.05)'
+                          : 'rgba(34, 211, 238, 0.03)'
+                      }
+                      stroke={cageState.phase === 'edit' ? '#fbbf24' : '#22d3ee'}
+                      strokeWidth={1.7 * invZoom}
+                      strokeDasharray={
+                        cageState.phase === 'edit'
+                          ? `${5 * invZoom} ${3 * invZoom}`
+                          : undefined
+                      }
+                    />
+                    {/* Interactive Cage Edges (Insert vertex in Edit mode, Drag edge in Deform mode) */}
+                    {!isSpaceDown &&
+                      cageState.points.map((pt, i) => {
+                        const next = cageState.points[(i + 1) % cageState.points.length];
+                        return (
+                          <line
+                            key={`cage-edge-${pt.id}`}
+                            x1={pt.x}
+                            y1={pt.y}
+                            x2={next.x}
+                            y2={next.y}
+                            stroke="transparent"
+                            strokeWidth={12 * invZoom}
+                            style={{
+                              pointerEvents: 'stroke',
+                              cursor: cageState.phase === 'edit' ? 'copy' : 'move',
+                            }}
+                            onPointerDown={(e) => handleCageEdgePointerDown(i, e)}
+                          />
+                        );
+                      })}
+                  </>
+                ) : (
+                  <>
+                    <polyline
+                      points={cageState.points.map((p) => `${p.x},${p.y}`).join(' ')}
+                      fill="none"
+                      stroke="#fbbf24"
+                      strokeWidth={1.7 * invZoom}
+                    />
+                    {hoverDocPt && (
+                      <line
+                        x1={cageState.points[cageState.points.length - 1].x}
+                        y1={cageState.points[cageState.points.length - 1].y}
+                        x2={hoverDocPt.x}
+                        y2={hoverDocPt.y}
+                        stroke="#fbbf24"
+                        strokeOpacity={0.75}
+                        strokeWidth={1.3 * invZoom}
+                        strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
+                      />
+                    )}
+                  </>
+                )}
               </>
             )}
           </svg>
@@ -652,12 +1527,148 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                 />
               ))
             )}
+
+          {/* Puppet Warp Joint Pins & Selected Pin Rotation Ring */}
+          {mode === 'puppet' &&
+            puppetPins.map((pin, idx) => {
+              const isSelected = session.puppet?.selectedPinId === pin.id;
+              const rotRad = (pin.rotation * Math.PI) / 180;
+              const ringRadiusPx = 22;
+              const knobX = Math.cos(rotRad) * ringRadiusPx;
+              const knobY = Math.sin(rotRad) * ringRadiusPx;
+
+              return (
+                <div
+                  key={pin.id}
+                  data-testid={`puppet-pin-${idx}`}
+                  className="absolute z-34 pointer-events-none"
+                  style={{
+                    left: `${pin.x}px`,
+                    top: `${pin.y}px`,
+                    transform: `scale(${invZoom})`,
+                    transformOrigin: '0 0',
+                  }}
+                >
+                  {/* Rotation Ring & Handle around Selected Pin */}
+                  {isSelected && (
+                    <>
+                      <div
+                        className="absolute rounded-full border border-dashed border-amber-300/80 pointer-events-none"
+                        style={{
+                          left: `${-ringRadiusPx}px`,
+                          top: `${-ringRadiusPx}px`,
+                          width: `${ringRadiusPx * 2}px`,
+                          height: `${ringRadiusPx * 2}px`,
+                        }}
+                      />
+                      <div
+                        data-testid={`puppet-pin-rotate-${idx}`}
+                        onPointerDown={(e) => startRotatePuppetPin(pin, e)}
+                        onDoubleClick={(e) => {
+                          e.stopPropagation();
+                          handleResetPinRotation(pin.id);
+                        }}
+                        title={`Drag to rotate joint (${Math.round(pin.rotation)}°, Shift snaps 15°, double-click resets)`}
+                        className="absolute w-2.5 h-2.5 rounded-full bg-amber-400 border border-[#161616] shadow-md cursor-alias hover:scale-125 transition-transform pointer-events-auto"
+                        style={{
+                          left: `${knobX}px`,
+                          top: `${knobY}px`,
+                          transform: 'translate(-50%, -50%)',
+                        }}
+                      />
+                      {Math.abs(pin.rotation) >= 0.5 && (
+                        <div
+                          className="absolute px-1 py-0.5 rounded bg-[#161616]/90 border border-amber-400/40 text-amber-300 font-mono text-[9px] whitespace-nowrap pointer-events-none"
+                          style={{
+                            left: '0px',
+                            top: `${-ringRadiusPx - 14}px`,
+                            transform: `translateX(-50%) scale(${flipX ? -1 : 1}, ${flipY ? -1 : 1})`,
+                          }}
+                        >
+                          {pin.rotation > 0 ? `+${Math.round(pin.rotation)}°` : `${Math.round(pin.rotation)}°`}
+                        </div>
+                      )}
+                    </>
+                  )}
+
+                  {/* Interactive Pin Core Handle */}
+                  <div
+                    onPointerDown={(e) => startDragPuppetPin(pin, e)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      handleDeletePuppetPin(pin.id);
+                    }}
+                    title={`Pin #${idx + 1} · Drag to move · Alt+Drag or ring to rotate · Right-click or Del to remove`}
+                    className={`absolute rounded-full shadow-md cursor-grab active:cursor-grabbing hover:scale-125 transition-transform pointer-events-auto flex items-center justify-center ${
+                      isSelected
+                        ? 'w-3.5 h-3.5 bg-amber-400 border-2 border-white ring-2 ring-amber-400/40'
+                        : 'w-3 h-3 bg-cyan-400 border-2 border-[#141414] ring-1 ring-white/80'
+                    }`}
+                    style={{
+                      left: '0px',
+                      top: '0px',
+                      transform: 'translate(-50%, -50%)',
+                    }}
+                  >
+                    <div className="w-1 h-1 rounded-full bg-[#141414]" />
+                  </div>
+                </div>
+              );
+            })}
+
+          {/* Cage Transform Vertex Handles */}
+          {mode === 'cage' &&
+            cageState &&
+            cageState.points.map((pt, idx) => {
+              const isSelected = cageState.selectedPointId === pt.id;
+              const isCloseTarget = !cageState.closed && idx === 0 && cageState.points.length >= 3;
+              return (
+                <div
+                  key={pt.id}
+                  data-testid={`cage-vertex-${idx}`}
+                  onPointerDown={(e) => startDragCageVertex(pt, idx, e)}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleDeleteCagePoint(pt.id);
+                  }}
+                  title={
+                    isCloseTarget
+                      ? 'Click to close cage & begin deforming'
+                      : cageState.phase === 'edit'
+                        ? `Cage Vertex ${idx + 1} · Drag to shape cage · Right-click to remove`
+                        : `Cage Vertex ${idx + 1} · Drag to warp`
+                  }
+                  className={`absolute z-34 rounded-full border-2 shadow-md cursor-grab active:cursor-grabbing hover:scale-125 transition-transform pointer-events-auto ${
+                    isCloseTarget
+                      ? 'bg-emerald-400 border-white ring-2 ring-emerald-400/50'
+                      : cageState.phase === 'edit'
+                        ? isSelected
+                          ? 'bg-amber-300 border-white'
+                          : 'bg-amber-400 border-[#161616]'
+                        : isSelected
+                          ? 'bg-cyan-300 border-white ring-2 ring-cyan-400/40'
+                          : 'bg-white border-cyan-500'
+                  }`}
+                  style={{
+                    left: `${pt.x}px`,
+                    top: `${pt.y}px`,
+                    width: `${isCloseTarget ? 12 : 10}px`,
+                    height: `${isCloseTarget ? 12 : 10}px`,
+                    transform: `translate(-50%, -50%) scale(${invZoom})`,
+                    transformOrigin: 'center',
+                  }}
+                />
+              );
+            })}
         </>
       )}
 
       {/* 3. Floating Transform Toolbar (Pinned below transform boundary) */}
       <div
-        className="absolute z-40 bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-md shadow-2xl px-1.5 py-1 flex items-center space-x-1.5 whitespace-nowrap select-none text-xs"
+        data-testid="transform-toolbar"
+        className="absolute z-40 bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-md shadow-2xl px-1.5 py-1 flex flex-col items-center gap-1 whitespace-nowrap select-none text-xs"
         style={{
           left: `${nonAffineBounds.minX + nonAffineBounds.width / 2}px`,
           top: `${nonAffineBounds.maxY}px`,
@@ -666,124 +1677,406 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
         }}
         onPointerDown={(e) => e.stopPropagation()}
       >
-        {/* Mode Switchers */}
-        <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.06]">
+        {/* Row 1: Mode Switchers + Apply / Cancel + Flip / Reset */}
+        <div className="flex items-center space-x-1.5">
+          <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.06]">
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('affine')}
+              title="Free Transform (Affine Scale & Rotate)"
+              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                mode === 'affine'
+                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+              }`}
+            >
+              Free
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('perspective')}
+              title="Perspective Quad (4-Point Homography)"
+              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                mode === 'perspective'
+                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+              }`}
+            >
+              Perspective
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSwitchMode('mesh')}
+              title="Mesh Warp (Catmull-Rom Bicubic Lattice)"
+              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                mode === 'mesh'
+                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+              }`}
+            >
+              Mesh
+            </button>
+
+            <button
+              type="button"
+              data-testid="transform-mode-puppet"
+              onClick={() => handleSwitchMode('puppet')}
+              title="Puppet Warp (Place joint pins to bend limbs, tilt head & adjust cloak folds)"
+              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                mode === 'puppet'
+                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+              }`}
+            >
+              Puppet
+            </button>
+
+            <button
+              type="button"
+              data-testid="transform-mode-cage"
+              onClick={() => handleSwitchMode('cage')}
+              title="Cage Transform (Deform artwork inside an editable polygon cage)"
+              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+                mode === 'cage'
+                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+              }`}
+            >
+              Cage
+            </button>
+          </div>
+
+          <div className="w-px h-4 bg-white/[0.08]" />
+
+          {/* Apply */}
           <button
-            onClick={() => handleSwitchMode('affine')}
-            title="Free Transform (Affine Scale & Rotate)"
-            className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
-              mode === 'affine'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-            }`}
+            type="button"
+            onClick={onApply}
+            title="Apply Transform (Enter)"
+            className="px-2.5 py-1 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded text-[11px] font-medium cursor-pointer transition-opacity"
           >
-            Free
+            Apply
           </button>
 
+          {/* Cancel */}
           <button
-            onClick={() => handleSwitchMode('perspective')}
-            title="Perspective Quad (4-Point Homography)"
-            className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
-              mode === 'perspective'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-            }`}
+            type="button"
+            onClick={onCancel}
+            title="Cancel Transform (Esc)"
+            className="px-2 py-1 bg-[#2c2c2c] hover:bg-[#383838] text-[#e5e5e5] rounded text-[11px] cursor-pointer transition-colors"
           >
-            Perspective
+            Cancel
           </button>
 
+          <div className="w-px h-4 bg-white/[0.08]" />
+
+          {/* Flip Horizontal */}
           <button
-            onClick={() => handleSwitchMode('mesh')}
-            title="Mesh Warp (Catmull-Rom Bezier Lattice)"
-            className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
-              mode === 'mesh'
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+            type="button"
+            onClick={handleFlipH}
+            title="Flip Horizontal"
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              session.flipH
+                ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
+                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
             }`}
           >
-            Mesh
+            <FlipHorizontal className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Flip Vertical */}
+          <button
+            type="button"
+            onClick={handleFlipV}
+            title="Flip Vertical"
+            className={`p-1 rounded transition-colors cursor-pointer ${
+              session.flipV
+                ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
+                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+            }`}
+          >
+            <FlipVertical className="w-3.5 h-3.5" />
+          </button>
+
+          {/* Reset */}
+          <button
+            type="button"
+            onClick={handleReset}
+            title="Reset Transform"
+            className="p-1 text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] rounded transition-colors cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
           </button>
         </div>
 
-        {/* Mesh Grid Density Selector (when in mesh mode) */}
+        {/* Row 2: Mesh Grid Density */}
         {mode === 'mesh' && (
-          <>
-            <div className="w-px h-4 bg-white/[0.08]" />
-            <div className="flex items-center space-x-1 text-[11px] text-[#8a8a8a]">
-              <span>Grid</span>
-              {[3, 4, 5, 6, 8].map((size) => (
+          <div className="flex items-center space-x-1 pt-0.5 border-t border-white/[0.06] w-full justify-center text-[11px] text-[#8a8a8a]">
+            <span>Grid</span>
+            {[3, 4, 5, 6, 8].map((size) => (
+              <button
+                type="button"
+                key={size}
+                onClick={() => handleChangeMeshGrid(size)}
+                className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                  (session.meshCols || 4) === size
+                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] font-medium'
+                    : 'hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                }`}
+              >
+                {size}x{size}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {/* Row 2: Puppet Warp Controls */}
+        {mode === 'puppet' && (
+          <div className="flex items-center space-x-1.5 pt-0.5 border-t border-white/[0.06] w-full justify-center text-[10px] text-[#8a8a8a]">
+            {/* Rigidity */}
+            <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.05]">
+              {(['rigid', 'normal', 'distort'] as const).map((rMode) => (
                 <button
-                  key={size}
-                  onClick={() => handleChangeMeshGrid(size)}
-                  className={`px-1 py-0.5 rounded cursor-pointer transition-colors ${
-                    (session.meshCols || 4) === size
-                      ? 'bg-[var(--accent-subtle)] text-[var(--accent)] font-medium'
-                      : 'hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                  type="button"
+                  key={rMode}
+                  onClick={() => handleChangePuppetRigidity(rMode)}
+                  title={
+                    rMode === 'rigid'
+                      ? 'Rigid (Preserves bone/limb rigidity & volume)'
+                      : rMode === 'normal'
+                        ? 'Normal (Balanced ARAP smooth bending)'
+                        : 'Distort (Elastic similarity stretch for cloaks & stylization)'
+                  }
+                  className={`px-1.5 py-0.5 rounded capitalize cursor-pointer transition-colors ${
+                    (session.puppet?.rigidity ?? 'normal') === rMode
+                      ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
+                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
                   }`}
                 >
-                  {size}x{size}
+                  {rMode}
                 </button>
               ))}
             </div>
-          </>
+
+            {/* Density */}
+            <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.05]">
+              {(['coarse', 'normal', 'fine'] as const).map((dMode) => (
+                <button
+                  type="button"
+                  key={dMode}
+                  onClick={() => handleChangePuppetMeshParams(dMode, currentExpansion)}
+                  title={`Mesh Density: ${dMode}`}
+                  className={`px-1.5 py-0.5 rounded capitalize cursor-pointer transition-colors ${
+                    (session.puppet?.density ?? 'normal') === dMode
+                      ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
+                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                  }`}
+                >
+                  {dMode === 'coarse' ? 'Low' : dMode === 'normal' ? 'Med' : 'Fine'}
+                </button>
+              ))}
+            </div>
+
+            {/* Expansion */}
+            <div
+              className="flex items-center space-x-0.5 bg-[#161616] px-1 py-0.5 rounded border border-white/[0.05]"
+              title="Mesh Expansion padding around silhouette"
+            >
+              <span className="text-[#777]">Exp</span>
+              <button
+                type="button"
+                onClick={() => stepExpansion(-1)}
+                className="px-1 hover:text-white cursor-pointer"
+                title="Decrease mesh expansion"
+              >
+                -
+              </button>
+              <span className="font-mono text-[#e5e5e5] min-w-[24px] text-center">
+                {currentExpansion}px
+              </span>
+              <button
+                type="button"
+                onClick={() => stepExpansion(1)}
+                className="px-1 hover:text-white cursor-pointer"
+                title="Increase mesh expansion"
+              >
+                +
+              </button>
+            </div>
+
+            {/* Toggle Mesh Wireframe */}
+            <button
+              type="button"
+              onClick={handleTogglePuppetShowMesh}
+              title="Show / Hide Mesh Wireframe"
+              className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+                session.puppet?.showMesh !== false
+                  ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
+                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              }`}
+            >
+              <Grid className="w-3 h-3" />
+              <span>Mesh</span>
+            </button>
+
+            {/* Selected Pin Depth & Delete Controls */}
+            {selectedPin && (
+              <>
+                <div className="w-px h-3.5 bg-white/[0.08]" />
+                <div className="flex items-center space-x-0.5">
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustPinDepth(selectedPin.id, -1)}
+                    title="Send Pin Depth Backward (limb behind)"
+                    className="p-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] cursor-pointer"
+                  >
+                    <ArrowDown className="w-3 h-3" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleAdjustPinDepth(selectedPin.id, 1)}
+                    title="Bring Pin Depth Forward (limb in front)"
+                    className="p-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] cursor-pointer"
+                  >
+                    <ArrowUp className="w-3 h-3" />
+                  </button>
+                  {selectedPin.depth !== 0 && (
+                    <span className="font-mono text-[9px] text-cyan-300 px-0.5">
+                      Z{selectedPin.depth > 0 ? `+${selectedPin.depth}` : selectedPin.depth}
+                    </span>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => handleResetPinRotation(selectedPin.id)}
+                    title="Reset selected pin rotation to 0°"
+                    className="px-1 py-0.5 rounded font-mono text-[10px] hover:bg-[#2c2c2c] text-amber-300 cursor-pointer"
+                  >
+                    {Math.round(selectedPin.rotation)}°
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeletePuppetPin(selectedPin.id)}
+                    title="Remove Selected Pin (Del)"
+                    className="p-0.5 rounded text-[#8a8a8a] hover:text-rose-400 hover:bg-[#2c2c2c] cursor-pointer"
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              </>
+            )}
+
+            <div className="w-px h-3.5 bg-white/[0.08]" />
+
+            {puppetPins.length === 0 ? (
+              <span className="text-cyan-300/90 px-1">Click artwork to place joint pins</span>
+            ) : (
+              <div className="flex items-center space-x-1">
+                <span className="font-mono text-[#cccccc]">
+                  {puppetPins.length} {puppetPins.length === 1 ? 'pin' : 'pins'}
+                </span>
+                <button
+                  type="button"
+                  onClick={handleClearPuppetPins}
+                  title="Clear All Pins"
+                  className="px-1.5 py-0.5 rounded hover:bg-[#2c2c2c] hover:text-rose-400 cursor-pointer transition-colors"
+                >
+                  Clear
+                </button>
+              </div>
+            )}
+          </div>
         )}
 
-        <div className="w-px h-4 bg-white/[0.08]" />
+        {/* Row 2: Cage Transform Controls */}
+        {mode === 'cage' && cageState && (
+          <div className="flex items-center space-x-1.5 pt-0.5 border-t border-white/[0.06] w-full justify-center text-[10px] text-[#8a8a8a]">
+            <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.05]">
+              <button
+                type="button"
+                disabled={!cageState.closed && cageState.points.length < 3}
+                onClick={() => handleSetCagePhase('deform')}
+                title="Deform Mode: Drag cage vertices or edges to smoothly warp pixels"
+                className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40 ${
+                  cageState.phase === 'deform'
+                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
+                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                }`}
+              >
+                <Move className="w-3 h-3" />
+                <span>Deform</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSetCagePhase('edit')}
+                title="Edit Cage: Reshape rest cage, click edges to add points, right-click points to delete"
+                className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+                  cageState.phase === 'edit'
+                    ? 'bg-amber-500/20 text-amber-300 font-medium'
+                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                }`}
+              >
+                <PenTool className="w-3 h-3" />
+                <span>Edit Cage</span>
+              </button>
+            </div>
 
-        {/* Apply */}
-        <button
-          onClick={onApply}
-          title="Apply Transform (Enter)"
-          className="px-2.5 py-1 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded text-[11px] font-medium cursor-pointer transition-opacity"
-        >
-          Apply
-        </button>
+            {!cageState.closed && (
+              <button
+                type="button"
+                disabled={cageState.points.length < 3}
+                onClick={handleCloseCage}
+                title="Close Cage Polygon"
+                className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+              >
+                <Check className="w-3 h-3" />
+                <span>Close ({cageState.points.length})</span>
+              </button>
+            )}
 
-        {/* Cancel */}
-        <button
-          onClick={onCancel}
-          title="Cancel Transform (Esc)"
-          className="px-2 py-1 bg-[#2c2c2c] hover:bg-[#383838] text-[#e5e5e5] rounded text-[11px] cursor-pointer transition-colors"
-        >
-          Cancel
-        </button>
+            <button
+              type="button"
+              onClick={handleStartRedrawCage}
+              title="Draw a custom polygon cage around a specific region (head, arm, cloak)"
+              className="px-1.5 py-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] cursor-pointer transition-colors"
+            >
+              Redraw
+            </button>
 
-        <div className="w-px h-4 bg-white/[0.08]" />
+            <button
+              type="button"
+              onClick={handleAutoFitCage}
+              title="Auto-fit tight silhouette cage around artwork"
+              className="px-1.5 py-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] flex items-center gap-1 cursor-pointer transition-colors"
+            >
+              <Sparkles className="w-3 h-3" />
+              <span>Auto Fit</span>
+            </button>
 
-        {/* Flip Horizontal */}
-        <button
-          onClick={handleFlipH}
-          title="Flip Horizontal"
-          className={`p-1 rounded transition-colors cursor-pointer ${
-            session.flipH
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
-          }`}
-        >
-          <FlipHorizontal className="w-3.5 h-3.5" />
-        </button>
+            <button
+              type="button"
+              onClick={handleToggleCageMesh}
+              title="Show / Hide Internal Cage Mesh"
+              className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+                cageState.showMesh
+                  ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
+                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              }`}
+            >
+              <Grid className="w-3 h-3" />
+              <span>Mesh</span>
+            </button>
 
-        {/* Flip Vertical */}
-        <button
-          onClick={handleFlipV}
-          title="Flip Vertical"
-          className={`p-1 rounded transition-colors cursor-pointer ${
-            session.flipV
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
-          }`}
-        >
-          <FlipVertical className="w-3.5 h-3.5" />
-        </button>
-
-        {/* Reset */}
-        <button
-          onClick={handleReset}
-          title="Reset Transform"
-          className="p-1 text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] rounded transition-colors cursor-pointer"
-        >
-          <RotateCcw className="w-3.5 h-3.5" />
-        </button>
+            {!cageState.closed && (
+              <span className="text-amber-300/90 px-1">
+                {cageState.points.length < 3
+                  ? 'Click to place cage vertices'
+                  : 'Click first vertex or Close to deform'}
+              </span>
+            )}
+          </div>
+        )}
       </div>
     </>
   );

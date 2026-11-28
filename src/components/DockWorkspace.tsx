@@ -24,6 +24,7 @@ import {
   Play,
   PinOff,
   Minus,
+  Star,
 } from 'lucide-react';
 import { CanvasColorMode, CspBrush } from '../types/editor';
 import { ThemePreset } from '../types/settings';
@@ -59,6 +60,7 @@ import { ToolPropertyInspector } from './ToolPropertyInspector';
 import { BrushSizePalette } from './BrushSizePalette';
 import { RightSidebar, RightSidebarColorSection, RightSidebarProps } from './RightSidebar';
 import { QuickAccessPanel } from './QuickAccessPanel';
+import { QuickBrushPanel } from './QuickBrushPanel';
 import { NavigatorPanel, NavigatorPanelProps } from './NavigatorPanel';
 import { SubViewPanel } from './SubViewPanel';
 import { InfoPanel } from './InfoPanel';
@@ -1304,6 +1306,7 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
 }) => {
   const layout = useWorkspaceStore((s) => s.layout);
   const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
+  const quickBrushVisible = useWorkspaceStore((s) => s.quickBrushPanel.visible);
   const openPopover = useWorkspaceStore((s) => s.openPopover);
 
   const [customBrushes, setCustomBrushes] = useSharedCustomBrushes();
@@ -1812,18 +1815,35 @@ export const DockWorkspace: React.FC<DockWorkspaceProps> = React.memo(({
       >
         {children}
 
+        {/* Floating Quick-Access Brush Panel (stays accessible even when other palettes are hidden via Tab) */}
+        <QuickBrushPanel customBrushes={customBrushes} />
+
         {/* Unobtrusive Restore Palettes Pill when hidden via Tab */}
         {palettesHidden && (
-          <button
-            type="button"
-            onClick={() => workspaceStoreActions.setPalettesHidden(false)}
-            data-testid="restore-palettes-pill"
-            title="Show Palettes (Tab)"
-            className="absolute top-2 right-2 z-30 h-6 px-2 rounded-full bg-[#202020]/90 hover:bg-[#2c2c2c] border border-white/[0.12] text-[10px] text-[#cccccc] hover:text-white flex items-center gap-1 shadow-lg cursor-pointer"
-          >
-            <Eye className="w-3 h-3 text-[var(--accent)]" />
-            <span>Show Palettes (Tab)</span>
-          </button>
+          <div className="absolute top-2 right-2 z-30 flex items-center gap-1.5">
+            {!quickBrushVisible && (
+              <button
+                type="button"
+                onClick={() => workspaceStoreActions.setQuickBrushPanelVisible(true)}
+                data-testid="restore-quick-brushes-pill"
+                title="Show Quick-Access Brush Panel (Shift+B)"
+                className="h-6 px-2 rounded-full bg-[#202020]/90 hover:bg-[#2c2c2c] border border-white/[0.12] text-[10px] text-[#cccccc] hover:text-white flex items-center gap-1 shadow-lg cursor-pointer"
+              >
+                <Star className="w-3 h-3 text-amber-300" />
+                <span>Quick Brushes (Shift+B)</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => workspaceStoreActions.setPalettesHidden(false)}
+              data-testid="restore-palettes-pill"
+              title="Show Palettes (Tab)"
+              className="h-6 px-2 rounded-full bg-[#202020]/90 hover:bg-[#2c2c2c] border border-white/[0.12] text-[10px] text-[#cccccc] hover:text-white flex items-center gap-1 shadow-lg cursor-pointer"
+            >
+              <Eye className="w-3 h-3 text-[var(--accent)]" />
+              <span>Show Palettes (Tab)</span>
+            </button>
+          </div>
         )}
       </div>
 

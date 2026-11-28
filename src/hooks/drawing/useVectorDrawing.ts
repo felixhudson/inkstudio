@@ -38,6 +38,7 @@ export interface CommitVectorStrokeArgs {
   grid: SparseTileGrid;
   mergedDirty: { minX: number; minY: number; maxX: number; maxY: number } | null;
   strokeId: string | null;
+  labelOverride?: string;
   pushHistoryStep: PushHistoryStepFn;
 }
 
@@ -54,6 +55,7 @@ export function commitVectorStrokeOrErase({
   grid,
   mergedDirty,
   strokeId,
+  labelOverride,
   pushHistoryStep,
 }: CommitVectorStrokeArgs): VectorStroke | undefined {
   const knots: VectorKnot[] = allPoints.map((pt, idx) => ({
@@ -187,7 +189,7 @@ export function commitVectorStrokeOrErase({
 
   pushHistoryStep(
     isPencil ? 'pencil' : 'brush',
-    bs.brushName || (isPencil ? 'Vector Pencil' : 'Vector Pen'),
+    labelOverride || bs.brushName || (isPencil ? 'Vector Pencil' : 'Vector Pen'),
     null,
     null,
     currentLayerId,

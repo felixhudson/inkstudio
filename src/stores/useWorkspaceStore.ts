@@ -1,20 +1,31 @@
+import { BrushPresetId } from '../types/editor';
 import {
   CommandActionId,
   DockPanelId,
+  NavigatorPreviewMode,
   PersistedWorkspaceState,
   QuickAccessItem,
   QuickAccessViewMode,
+  QuickBrushPanelOrientation,
+  QuickBrushPanelState,
   WorkspaceLayout,
   WorkspacePresetId,
 } from '../types/workspace';
 import {
+  clampNavigatorSplitRatio,
+  DEFAULT_NAVIGATOR_SPLIT_RATIO,
+  nextNavigatorPreviewMode,
+} from '../utils/valueCheck';
+import {
   DEFAULT_COMMAND_BAR_IDS,
   DEFAULT_QUICK_ACCESS_ITEMS,
+  DEFAULT_QUICK_BRUSH_IDS,
   DetachPanelOptions,
   MovePanelTarget,
   bringFloatingPanelToFrontInLayout,
   cloneLayout,
   closeFloatingPanelInLayout,
+  createDefaultQuickBrushPanelState,
   detachPanelToFloatingInLayout,
   dockFloatingPanelInLayout,
   getPresetLayout,
@@ -33,6 +44,7 @@ import {
   toggleGroupCollapsedInLayout,
   togglePanelInLayout,
 } from '../utils/workspacePresets';
+import { migrateLegacyPresetId } from '../utils/brushPresetManager';
 import { createStore } from './createStore';
 import { useUiStore } from './useUiStore';
 
@@ -44,10 +56,13 @@ export interface WorkspaceStoreState {
   openPopover: { colId: string; panelId: DockPanelId } | null;
   quickAccessItems: QuickAccessItem[];
   quickAccessViewMode: QuickAccessViewMode;
+  quickBrushPanel: QuickBrushPanelState;
   commandBarIds: CommandActionId[];
   showStatusBar: boolean;
   showDocumentTabs: boolean;
   showCommandBar: boolean;
+  navigatorPreviewMode: NavigatorPreviewMode;
+  navigatorSplitRatio: number;
   migratedPanels?: DockPanelId[];
 }
 
@@ -61,10 +76,13 @@ const createInitialWorkspaceState = (): WorkspaceStoreState => {
     openPopover: null,
     quickAccessItems: loaded.quickAccessItems,
     quickAccessViewMode: loaded.quickAccessViewMode,
+    quickBrushPanel: loaded.quickBrushPanel ?? createDefaultQuickBrushPanelState(),
     commandBarIds: loaded.commandBarIds,
     showStatusBar: loaded.showStatusBar,
     showDocumentTabs: loaded.showDocumentTabs,
     showCommandBar: loaded.showCommandBar,
+    navigatorPreviewMode: loaded.navigatorPreviewMode ?? 'color',
+    navigatorSplitRatio: loaded.navigatorSplitRatio ?? DEFAULT_NAVIGATOR_SPLIT_RATIO,
     migratedPanels: loaded.migratedPanels,
   };
 };
@@ -80,10 +98,13 @@ function persistCurrentWorkspace(): void {
     savedCustomLayout: s.savedCustomLayout,
     quickAccessItems: s.quickAccessItems,
     quickAccessViewMode: s.quickAccessViewMode,
+    quickBrushPanel: s.quickBrushPanel,
     commandBarIds: s.commandBarIds,
     showStatusBar: s.showStatusBar,
     showDocumentTabs: s.showDocumentTabs,
     showCommandBar: s.showCommandBar,
+    navigatorPreviewMode: s.navigatorPreviewMode,
+    navigatorSplitRatio: s.navigatorSplitRatio,
     migratedPanels: s.migratedPanels,
   };
   saveWorkspaceState(payload);
@@ -455,6 +476,182 @@ export const workspaceStoreActions = {
 
   setShowCommandBar(show: boolean): void {
     useWorkspaceStore.setState({ showCommandBar: show });
+    persistCurrentWorkspace();
+  },
+
+  setNavigatorPreviewMode(mode: NavigatorPreviewMode): void {
+    useWorkspaceStore.setState({ navigatorPreviewMode: mode });
+    persistCurrentWorkspace();
+  },
+
+  cycleNavigatorPreviewMode(): NavigatorPreviewMode {
+    const next = nextNavigatorPreviewMode(useWorkspaceStore.getState().navigatorPreviewMode);
+    useWorkspaceStore.setState({ navigatorPreviewMode: next });
+    persistCurrentWorkspace();
+    return next;
+  },
+
+  setNavigatorSplitRatio(ratio: number, persist = true): void {
+    const clamped = clampNavigatorSplitRatio(ratio);
+    useWorkspaceStore.setState({ navigatorSplitRatio: clamped });
+    if (persist) persistCurrentWorkspace();
+  },
+
+  // Quick-Access Brush Panel customization & persistence
+  setQuickBrushPanelVisible(visible: boolean): void {
+    useWorkspaceStore.setState((prev) => ({
+      quickBrushPanel: { ...prev.quickBrushPanel, visible },
+    }));
+    persistCurrentWorkspace();
+  },
+
+  toggleQuickBrushPanelVisible(): boolean {
+    const next = !useWorkspaceStore.getState().quickBrushPanel.visible;
+    workspaceStoreActions.setQuickBrushPanelVisible(next);
+    return next;
+  },
+
+  updateQuickBrushPanelSettings(
+    patch: Partial<Omit<QuickBrushPanelState, 'brushIds'>>
+  ): void {
+    useWorkspaceStore.setState((prev) => {
+      const merged: QuickBrushPanelState = {
+        ...prev.quickBrushPanel,
+        ...patch,
+      };
+      if (patch.opacity !== undefined) {
+        merged.opacity = Math.max(0.4, Math.min(1, Math.round(patch.opacity * 100) / 100));
+      }
+      if (patch.title !== undefined) {
+        merged.title = patch.title.slice(0, 28);
+      }
+      return { quickBrushPanel: merged };
+    });
+    persistCurrentWorkspace();
+  },
+
+  setQuickBrushPanelPosition(
+    position: { x: number; y: number } | null,
+    persist = true
+  ): void {
+    useWorkspaceStore.setState((prev) => ({
+      quickBrushPanel: {
+        ...prev.quickBrushPanel,
+        position: position ? { x: Math.round(position.x), y: Math.round(position.y) } : null,
+      },
+    }));
+    if (persist) persistCurrentWorkspace();
+  },
+
+  toggleQuickBrushPanelLocked(): boolean {
+    const next = !useWorkspaceStore.getState().quickBrushPanel.locked;
+    workspaceStoreActions.updateQuickBrushPanelSettings({ locked: next });
+    return next;
+  },
+
+  toggleQuickBrushPanelOrientation(): QuickBrushPanelOrientation {
+    const current = useWorkspaceStore.getState().quickBrushPanel.orientation;
+    const next: QuickBrushPanelOrientation = current === 'vertical' ? 'horizontal' : 'vertical';
+    workspaceStoreActions.updateQuickBrushPanelSettings({ orientation: next });
+    return next;
+  },
+
+  addQuickBrush(presetId: BrushPresetId): boolean {
+    const resolved = migrateLegacyPresetId(presetId);
+    if (!resolved) return false;
+    const existing = useWorkspaceStore.getState().quickBrushPanel.brushIds;
+    if (existing.includes(resolved)) return false;
+    useWorkspaceStore.setState((prev) => ({
+      quickBrushPanel: {
+        ...prev.quickBrushPanel,
+        brushIds: [...prev.quickBrushPanel.brushIds, resolved],
+      },
+    }));
+    persistCurrentWorkspace();
+    return true;
+  },
+
+  removeQuickBrush(presetId: BrushPresetId): void {
+    const resolved = migrateLegacyPresetId(presetId);
+    useWorkspaceStore.setState((prev) => ({
+      quickBrushPanel: {
+        ...prev.quickBrushPanel,
+        brushIds: prev.quickBrushPanel.brushIds.filter(
+          (id) => id !== presetId && id !== resolved
+        ),
+      },
+    }));
+    persistCurrentWorkspace();
+  },
+
+  toggleQuickBrush(presetId: BrushPresetId): boolean {
+    const resolved = migrateLegacyPresetId(presetId);
+    const existing = useWorkspaceStore.getState().quickBrushPanel.brushIds;
+    if (existing.includes(resolved) || existing.includes(presetId)) {
+      workspaceStoreActions.removeQuickBrush(resolved);
+      return false;
+    }
+    workspaceStoreActions.addQuickBrush(resolved);
+    return true;
+  },
+
+  moveQuickBrush(presetId: BrushPresetId, direction: -1 | 1): void {
+    const resolved = migrateLegacyPresetId(presetId);
+    useWorkspaceStore.setState((prev) => {
+      const list = prev.quickBrushPanel.brushIds;
+      const idx = list.indexOf(resolved);
+      const nextIdx = idx + direction;
+      if (idx < 0 || nextIdx < 0 || nextIdx >= list.length) return prev;
+      const copy = [...list];
+      const [moved] = copy.splice(idx, 1);
+      copy.splice(nextIdx, 0, moved);
+      return {
+        quickBrushPanel: { ...prev.quickBrushPanel, brushIds: copy },
+      };
+    });
+    persistCurrentWorkspace();
+  },
+
+  reorderQuickBrush(draggedId: BrushPresetId, targetId: BrushPresetId): void {
+    const fromId = migrateLegacyPresetId(draggedId);
+    const toId = migrateLegacyPresetId(targetId);
+    if (!fromId || !toId || fromId === toId) return;
+    useWorkspaceStore.setState((prev) => {
+      const list = prev.quickBrushPanel.brushIds;
+      const fromIdx = list.indexOf(fromId);
+      const toIdx = list.indexOf(toId);
+      if (fromIdx < 0 || toIdx < 0) return prev;
+      const copy = [...list];
+      const [moved] = copy.splice(fromIdx, 1);
+      copy.splice(toIdx, 0, moved);
+      return {
+        quickBrushPanel: { ...prev.quickBrushPanel, brushIds: copy },
+      };
+    });
+    persistCurrentWorkspace();
+  },
+
+  clearQuickBrushes(): void {
+    useWorkspaceStore.setState((prev) => ({
+      quickBrushPanel: { ...prev.quickBrushPanel, brushIds: [] },
+    }));
+    persistCurrentWorkspace();
+  },
+
+  resetQuickBrushPanelItems(): void {
+    useWorkspaceStore.setState((prev) => ({
+      quickBrushPanel: {
+        ...prev.quickBrushPanel,
+        brushIds: [...DEFAULT_QUICK_BRUSH_IDS],
+      },
+    }));
+    persistCurrentWorkspace();
+  },
+
+  resetQuickBrushPanel(): void {
+    useWorkspaceStore.setState({
+      quickBrushPanel: createDefaultQuickBrushPanelState(),
+    });
     persistCurrentWorkspace();
   },
 };

@@ -125,6 +125,7 @@ const TOOL_TYPES_LIST: ToolType[] = [
   'gradient',
   'retouch',
   'pen',
+  'decoration',
 ];
 
 export const DEEP_LINK_SCHEME = 'inkstudio:';

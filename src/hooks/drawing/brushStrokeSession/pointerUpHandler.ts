@@ -24,6 +24,12 @@ import {
   syncDualBrushRegionToDraft,
   syncStrokePaperTextureRegionToDraft,
 } from './strokeHelpers';
+import {
+  cleanupQuickShapeState,
+  clearQuickShapeHoldTimer,
+  flushPendingQuickShapeDrag,
+} from './quickShapeController';
+import { getQuickShapeLabel } from '../../../utils/quickShapeEngine';
 
 export function runPointerUp(
   state: StrokeSessionState,
@@ -50,7 +56,19 @@ export function runPointerUp(
     cancelAnimationFrame(state.drawRafId);
     state.drawRafId = null;
   }
-  helpers.flushPendingPoints(true);
+  clearQuickShapeHoldTimer(state);
+
+  const isQuickShape = state.quickShapeSession !== null;
+  const quickShapeKind = state.quickShapeSession?.currentShape.kind ?? null;
+  if (isQuickShape) {
+    if (state.quickShapeRafId !== null) {
+      cancelAnimationFrame(state.quickShapeRafId);
+      state.quickShapeRafId = null;
+    }
+    flushPendingQuickShapeDrag(state, params, helpers);
+  } else {
+    helpers.flushPendingPoints(true);
+  }
 
   const bs = helpers.getBrushSettings();
   const dims = params.dimensionsRef.current;
@@ -87,44 +105,48 @@ export function runPointerUp(
 
   let addedFlickPoints = false;
   const tailSegments: CubicBezierSegment[] = [];
-  pipeline.finalizeStroke(e.nativeEvent?.timeStamp || e.timeStamp || performance.now(), {
-    enableFlickTaper,
-    dirtyPadExtra: tailPadExtra,
-    onPoint: (sample) => {
-      addedFlickPoints = true;
-      state.allStrokePoints.push({
-        x: sample.x,
-        y: sample.y,
-        pressure: sample.pressure,
-        width: sample.width,
-        tiltX: sample.tiltX,
-        tiltY: sample.tiltY,
-        twist: sample.twist,
-        timestamp: sample.timestamp,
-        isCorner: sample.isCorner,
-      });
-    },
-    onSegment: (seg) => {
-      tailSegments.push({
-        p0: { ...seg.p0 },
-        c1: { ...seg.c1 },
-        c2: { ...seg.c2 },
-        p3: { ...seg.p3 },
-      });
-      const segPad = Math.ceil(
-        Math.max(seg.p0.width, seg.p3.width, bs.size || 10) * (2.8 + scatterFactor * 2) + 32
-      );
-      const tMinX = Math.min(seg.p0.x, seg.c1.x, seg.c2.x, seg.p3.x) - segPad;
-      const tMinY = Math.min(seg.p0.y, seg.c1.y, seg.c2.y, seg.p3.y) - segPad;
-      const tMaxX = Math.max(seg.p0.x, seg.c1.x, seg.c2.x, seg.p3.x) + segPad;
-      const tMaxY = Math.max(seg.p0.y, seg.c1.y, seg.c2.y, seg.p3.y) + segPad;
-      pipeline.expandDirtyRectBounds(tMinX, tMinY, tMaxX, tMaxY);
-      helpers.markTouchedTiles(tMinX, tMinY, tMaxX, tMaxY);
-    },
-  });
+  if (!isQuickShape) {
+    pipeline.finalizeStroke(e.nativeEvent?.timeStamp || e.timeStamp || performance.now(), {
+      enableFlickTaper,
+      dirtyPadExtra: tailPadExtra,
+      onPoint: (sample) => {
+        addedFlickPoints = true;
+        state.allStrokePoints.push({
+          x: sample.x,
+          y: sample.y,
+          pressure: sample.pressure,
+          width: sample.width,
+          tiltX: sample.tiltX,
+          tiltY: sample.tiltY,
+          twist: sample.twist,
+          timestamp: sample.timestamp,
+          isCorner: sample.isCorner,
+        });
+      },
+      onSegment: (seg) => {
+        tailSegments.push({
+          p0: { ...seg.p0 },
+          c1: { ...seg.c1 },
+          c2: { ...seg.c2 },
+          p3: { ...seg.p3 },
+        });
+        const segPad = Math.ceil(
+          Math.max(seg.p0.width, seg.p3.width, bs.size || 10) * (2.8 + scatterFactor * 2) + 32
+        );
+        const tMinX = Math.min(seg.p0.x, seg.c1.x, seg.c2.x, seg.p3.x) - segPad;
+        const tMinY = Math.min(seg.p0.y, seg.c1.y, seg.c2.y, seg.p3.y) - segPad;
+        const tMaxX = Math.max(seg.p0.x, seg.c1.x, seg.c2.x, seg.p3.x) + segPad;
+        const tMaxY = Math.max(seg.p0.y, seg.c1.y, seg.c2.y, seg.p3.y) + segPad;
+        pipeline.expandDirtyRectBounds(tMinX, tMinY, tMaxX, tMaxY);
+        helpers.markTouchedTiles(tMinX, tMinY, tMaxX, tMaxY);
+      },
+    });
+  }
 
   const pDirty = pipeline.dirtyRect;
-  const mergedDirty = state.dirtyRect
+  const mergedDirty = isQuickShape
+    ? state.dirtyRect
+    : state.dirtyRect
     ? {
         minX: Math.min(
           state.dirtyRect.minX,
@@ -168,6 +190,7 @@ export function runPointerUp(
         bs.taper.minSizeRatio !== undefined)
   );
   const shouldTaper =
+    !isQuickShape &&
     hasActiveTaper &&
     (Boolean(bs.taper?.useIn) ||
       (Boolean(bs.taper?.useOut) && (!addedFlickPoints || hasCspArcLengthTaper)));
@@ -275,6 +298,9 @@ export function runPointerUp(
       grid,
       mergedDirty,
       strokeId: state.currentStrokeId,
+      labelOverride: quickShapeKind
+        ? `QuickShape: ${getQuickShapeLabel(quickShapeKind)}`
+        : undefined,
       pushHistoryStep: params.pushHistoryStep,
     });
   } else if (mergedDirty && allPoints.length > 0 && dims.width > 0 && dims.height > 0) {
@@ -291,7 +317,9 @@ export function runPointerUp(
 
     if (clampedBakeRect) {
       const strokeIdForHistory = state.currentStrokeId || undefined;
-      const label = resolveStrokeHistoryLabel(bs, currentTool, isMonochrome);
+      const label = quickShapeKind
+        ? `QuickShape: ${getQuickShapeLabel(quickShapeKind)}`
+        : resolveStrokeHistoryLabel(bs, currentTool, isMonochrome);
       const dirtyRect = clampedBakeRect;
       const toolForHistory: StrokeHistoryToolType =
         currentTool === 'eraser' ? 'eraser' : isPencil ? 'pencil' : 'brush';
@@ -304,7 +332,7 @@ export function runPointerUp(
         commitMaskModeStroke({
           canvas: maskCanvas,
           dirtyRect,
-          bs,
+          bs: isQuickShape ? { ...bs, postCorrection: 0, taper: undefined } : bs,
           strokeColor,
           isEraser,
           currentTool,
@@ -338,6 +366,7 @@ export function runPointerUp(
           isMonochrome,
           hasWetEdge,
           shouldTaper,
+          isQuickShape,
           exitSpeed,
           strokeColor,
           allPoints,
@@ -445,6 +474,7 @@ export function runPointerUp(
   state.ribbonSession = null;
   state.snapSession.endStroke();
   state.straightSnapSession.endStroke();
+  cleanupQuickShapeState(state, params);
   helpers.emitConstraintAxisChange(null);
 
   if (params.isMaskModeRef.current) {

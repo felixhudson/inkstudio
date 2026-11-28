@@ -1,4 +1,5 @@
-export type ExternalDropZoneKind = 'layers' | 'canvas';
+export type ExternalDropZoneKind = 'layers' | 'canvas' | '3d-stage';
+export type ExternalFileDropPayloadKind = 'image' | '3d-model' | 'any-3d';
 export type LayerDropPosition = 'above' | 'below' | 'inside';
 
 export interface LayerInsertTarget {
@@ -8,10 +9,12 @@ export interface LayerInsertTarget {
 
 export interface ExternalFileDropTarget extends LayerInsertTarget {
   zone: ExternalDropZoneKind;
+  payloadKind?: ExternalFileDropPayloadKind;
 }
 
 export const MAX_DROPPED_IMAGE_BYTES = 100 * 1024 * 1024; // 100 MB safety ceiling per image
 export const MAX_DROPPED_IMAGE_FILES = 32;
+export const MAX_DROPPED_3D_MODEL_BYTES = 250 * 1024 * 1024; // 250 MB safety ceiling per 3D model
 
 const EXTENSION_TO_MIME: Record<string, string> = {
   '.png': 'image/png',
@@ -25,10 +28,21 @@ const EXTENSION_TO_MIME: Record<string, string> = {
   '.ico': 'image/x-icon',
 };
 
+const MODEL_3D_EXTENSION_TO_MIME: Record<string, string> = {
+  '.glb': 'model/gltf-binary',
+  '.gltf': 'model/gltf+json',
+  '.obj': 'text/plain',
+};
+
 const ALLOWED_MIME_TYPES = new Set<string>([
   ...Object.values(EXTENSION_TO_MIME),
   'image/vnd.microsoft.icon',
   'image/pjpeg',
+]);
+
+const ALLOWED_3D_MODEL_MIME_TYPES = new Set<string>([
+  'model/gltf-binary',
+  'model/gltf+json',
 ]);
 
 const INTERNAL_DOCK_MIME = 'application/x-inkstudio-dock-panel';
@@ -61,6 +75,66 @@ export function isSupportedImageFile(file: File): boolean {
   if (isSupportedImageExtension(file.name)) return true;
   if (file.type && ALLOWED_MIME_TYPES.has(file.type.toLowerCase())) return true;
   return false;
+}
+
+export function isSupported3DModelExtension(filenameOrPath: string): boolean {
+  const ext = getExtensionLower(filenameOrPath);
+  return ext !== '' && Object.prototype.hasOwnProperty.call(MODEL_3D_EXTENSION_TO_MIME, ext);
+}
+
+export function get3DModelMimeTypeForFilename(filenameOrPath: string): string {
+  const ext = getExtensionLower(filenameOrPath);
+  return MODEL_3D_EXTENSION_TO_MIME[ext] || 'application/octet-stream';
+}
+
+export function isSupported3DModelFile(file: File): boolean {
+  if (!file || typeof file.name !== 'string') return false;
+  if (isSupported3DModelExtension(file.name)) return true;
+  if (file.type && ALLOWED_3D_MODEL_MIME_TYPES.has(file.type.toLowerCase())) return true;
+  return false;
+}
+
+export function inferHtml5DragPayloadKind(
+  dataTransfer: DataTransfer | null | undefined,
+  is3DModeActive: boolean
+): ExternalFileDropPayloadKind {
+  if (dataTransfer) {
+    const files = dataTransfer.files;
+    if (files && files.length > 0) {
+      let has3D = false;
+      let hasImage = false;
+      for (let i = 0; i < files.length; i++) {
+        const f = files[i];
+        if (isSupported3DModelFile(f)) has3D = true;
+        else if (isSupportedImageFile(f)) hasImage = true;
+      }
+      if (has3D) return '3d-model';
+      if (hasImage) return 'image';
+    }
+
+    const items = dataTransfer.items;
+    if (items && items.length > 0) {
+      let fileItemCount = 0;
+      let allKnownImages = true;
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind !== 'file') continue;
+        fileItemCount++;
+        const mime = (item.type || '').toLowerCase();
+        if (mime && ALLOWED_3D_MODEL_MIME_TYPES.has(mime)) {
+          return '3d-model';
+        }
+        if (!mime || !ALLOWED_MIME_TYPES.has(mime)) {
+          allKnownImages = false;
+        }
+      }
+      if (fileItemCount > 0 && allKnownImages) {
+        return 'image';
+      }
+    }
+  }
+
+  return is3DModeActive ? 'any-3d' : 'image';
 }
 
 export function sanitizeImportedLayerName(filenameOrPath: string): string {
@@ -147,6 +221,55 @@ export function filterDroppedImagePaths(paths: readonly string[]): FilteredPaths
   return { accepted, rejectedCount, truncatedCount };
 }
 
+export function filterDropped3DModelFiles(files: Iterable<File>): FilteredFilesResult {
+  const accepted: File[] = [];
+  let rejectedCount = 0;
+  let oversizedCount = 0;
+  let truncatedCount = 0;
+
+  for (const file of files) {
+    if (!isSupported3DModelFile(file)) {
+      rejectedCount++;
+      continue;
+    }
+    if (file.size === 0) {
+      rejectedCount++;
+      continue;
+    }
+    if (file.size > MAX_DROPPED_3D_MODEL_BYTES) {
+      oversizedCount++;
+      continue;
+    }
+    if (accepted.length >= 1) {
+      truncatedCount++;
+      continue;
+    }
+    accepted.push(file);
+  }
+
+  return { accepted, rejectedCount, oversizedCount, truncatedCount };
+}
+
+export function filterDropped3DModelPaths(paths: readonly string[]): FilteredPathsResult {
+  const accepted: string[] = [];
+  let rejectedCount = 0;
+  let truncatedCount = 0;
+
+  for (const rawPath of paths) {
+    if (!rawPath || rawPath.includes('\0') || !isSupported3DModelExtension(rawPath)) {
+      rejectedCount++;
+      continue;
+    }
+    if (accepted.length >= 1) {
+      truncatedCount++;
+      continue;
+    }
+    accepted.push(rawPath);
+  }
+
+  return { accepted, rejectedCount, truncatedCount };
+}
+
 function resolveLayerRowTarget(
   element: Element,
   clientY: number
@@ -189,6 +312,9 @@ export function resolveDropZoneFromElement(
   if (zone === 'canvas') {
     return { zone: 'canvas' };
   }
+  if (zone === '3d-stage') {
+    return { zone: '3d-stage' };
+  }
   return null;
 }
 
@@ -212,29 +338,32 @@ export function isSameDropTarget(
   return (
     a.zone === b.zone &&
     a.targetLayerId === b.targetLayerId &&
-    a.position === b.position
+    a.position === b.position &&
+    a.payloadKind === b.payloadKind
   );
+}
+
+async function readTauriFileBytes(path: string): Promise<Uint8Array> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  try {
+    const buf = await invoke<ArrayBuffer>('read_file_binary', { path });
+    return buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+  } catch (err) {
+    // Fallback for older backend binaries that only expose read_file_from_disk
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg.toLowerCase().includes('not found') || msg.toLowerCase().includes('unknown')) {
+      const arr = await invoke<number[]>('read_file_from_disk', { path });
+      return new Uint8Array(arr);
+    }
+    throw err;
+  }
 }
 
 export async function readTauriDroppedImageFile(path: string): Promise<File> {
   if (!path || path.includes('\0') || !isSupportedImageExtension(path)) {
     throw new Error('Unsupported image path');
   }
-  const { invoke } = await import('@tauri-apps/api/core');
-  let bytes: Uint8Array;
-  try {
-    const buf = await invoke<ArrayBuffer>('read_file_binary', { path });
-    bytes = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  } catch (err) {
-    // Fallback for older backend binaries that only expose read_file_from_disk
-    const msg = err instanceof Error ? err.message : String(err);
-    if (msg.toLowerCase().includes('not found') || msg.toLowerCase().includes('unknown')) {
-      const arr = await invoke<number[]>('read_file_from_disk', { path });
-      bytes = new Uint8Array(arr);
-    } else {
-      throw err;
-    }
-  }
+  const bytes = await readTauriFileBytes(path);
 
   if (bytes.byteLength === 0) {
     throw new Error('Image file is empty');
@@ -245,6 +374,26 @@ export async function readTauriDroppedImageFile(path: string): Promise<File> {
 
   const filename = extractFilenameFromPath(path);
   const mime = getMimeTypeForFilename(filename);
+  const copy = new Uint8Array(bytes.byteLength);
+  copy.set(bytes);
+  return new File([copy.buffer], filename, { type: mime });
+}
+
+export async function readTauriDropped3DModelFile(path: string): Promise<File> {
+  if (!path || path.includes('\0') || !isSupported3DModelExtension(path)) {
+    throw new Error('Unsupported 3D model path');
+  }
+  const bytes = await readTauriFileBytes(path);
+
+  if (bytes.byteLength === 0) {
+    throw new Error('3D model file is empty');
+  }
+  if (bytes.byteLength > MAX_DROPPED_3D_MODEL_BYTES) {
+    throw new Error('3D model file exceeds 250 MB safety limit');
+  }
+
+  const filename = extractFilenameFromPath(path);
+  const mime = get3DModelMimeTypeForFilename(filename);
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return new File([copy.buffer], filename, { type: mime });

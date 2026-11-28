@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
-import { CspBrush } from '../types/editor';
+import { CspBrush, isBrushLikeTool } from '../types/editor';
 import {
   loadCustomBrushes,
   getCachedCustomBrushes,
@@ -98,7 +98,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = React.memo(
       };
     }, [isDraggingWidth]);
 
-    const isBrushOrEraser = currentTool === 'brush' || currentTool === 'eraser';
+    const isBrushOrEraser = isBrushLikeTool(currentTool);
 
     return (
       <div className="flex h-full select-none z-10 shrink-0 gap-px bg-[#161616]">

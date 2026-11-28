@@ -1,5 +1,5 @@
 import React from 'react';
-import { Point } from '../../../types/editor';
+import { Point, isBrushLikeTool } from '../../../types/editor';
 import { calculateStrokeWidth, get2DContext } from '../../../utils/canvasUtils';
 import { PaintReservoir, LayerPixelSampler } from '../../../utils/colorMixingEngine';
 import { detectWhitePaperGround } from '../../../utils/pigmentEngine';
@@ -34,6 +34,7 @@ import {
   renderShiftLineInitialSegment,
   setupDraftCanvasSurface,
 } from './pointerDownInitialStamp';
+import { cleanupQuickShapeState } from './quickShapeController';
 import { NATIVE_PEN_POINTER_ID } from './nativeTabletBridge';
 
 export function runPointerDown(
@@ -44,7 +45,7 @@ export function runPointerDown(
   _coalescedEvents?: PointerEvent[]
 ): void {
   const currentTool = helpers.getTool();
-  const isBrushOrEraser = currentTool === 'brush' || currentTool === 'eraser';
+  const isBrushOrEraser = isBrushLikeTool(currentTool);
   if (
     !isBrushOrEraser ||
     params.disabled ||
@@ -126,7 +127,7 @@ export function runPointerDown(
 
   const preferNativeDraftScale = Boolean(
     !isVectorOrMask &&
-      (bs.colorMixing || bs.customTipImage || bs.paperTextureImage)
+      (bs.colorMixing || bs.customTipImage || bs.paperTextureImage || isNaturalPaintBrush(bs))
   );
   const draftScale = setupDraftCanvasSurface(
     params,
@@ -162,6 +163,7 @@ export function runPointerDown(
   state.activePointerId = e.pointerId;
   params.isDrawingRef.current = true;
   recoveryService.setDrawingActive(true);
+  cleanupQuickShapeState(state, params);
 
   const firstEvent = e.nativeEvent;
   const rawStartPoint = helpers.getCanvasPoint(firstEvent);

@@ -18,12 +18,15 @@ interface StatusBarProps {
   zoom: number;
   rotation: number;
   onResetRotation: () => void;
+  onResetZoomTo100?: () => void;
   colorMode?: CanvasColorMode;
   showCursorCoordinates?: boolean;
   showPressureInStatusBar?: boolean;
   hasOpenDocument?: boolean;
   themePreset?: ThemePreset;
   softProofSettings?: SoftProofSettings;
+  valueCheckEnabled?: boolean;
+  onToggleValueCheck?: () => void;
 }
 
 export const StatusBar: React.FC<StatusBarProps> = React.memo(({
@@ -32,12 +35,15 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   zoom,
   rotation,
   onResetRotation,
+  onResetZoomTo100,
   colorMode = 'color',
   showCursorCoordinates = true,
   showPressureInStatusBar = true,
   hasOpenDocument = true,
   themePreset: _themePreset = 'modern',
   softProofSettings,
+  valueCheckEnabled = false,
+  onToggleValueCheck,
 }) => {
   const posTextRef = useRef<HTMLSpanElement>(null);
   const pressureBarRef = useRef<HTMLDivElement>(null);
@@ -110,6 +116,20 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
                     </span>
                   </>
                 )}
+                {valueCheckEnabled && (
+                  <>
+                    <span className="text-white/20">|</span>
+                    <button
+                      type="button"
+                      data-testid="status-value-check-badge"
+                      onClick={onToggleValueCheck}
+                      className="text-[var(--modern-accent)] hover:text-white font-mono text-[10px] font-medium cursor-pointer transition-colors"
+                      title="1-Click Value Check (Live B/W Tone Check) is ON — Click or press Shift+Y to disable"
+                    >
+                      [Value Check: B/W]
+                    </button>
+                  </>
+                )}
               </>
             ) : (
               <span className="text-white/30 italic text-[10px]">No active document</span>
@@ -167,8 +187,19 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
 
           {/* Zoom */}
           <div
-            className={`bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md flex items-center space-x-1.5 ${hasOpenDocument ? '' : 'opacity-40'}`}
-            title="Canvas Zoom Level"
+            onClick={hasOpenDocument ? onResetZoomTo100 : undefined}
+            className={`bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md flex items-center space-x-1.5 ${
+              hasOpenDocument
+                ? onResetZoomTo100
+                  ? 'cursor-pointer hover:bg-white/[0.08] text-white/90 hover:text-white'
+                  : ''
+                : 'opacity-40 pointer-events-none'
+            }`}
+            title={
+              onResetZoomTo100
+                ? 'Canvas Zoom Level (Click to Reset to 100% — Ctrl+1)'
+                : 'Canvas Zoom Level'
+            }
           >
             <span className="text-white/40 text-[10px]">Zoom:</span>
             <span className="text-white/90 font-medium text-[11px]">{hasOpenDocument ? formatZoomPercent(zoom) : '—'}</span>

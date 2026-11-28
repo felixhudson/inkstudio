@@ -253,7 +253,7 @@ export function blitFolderTexture(
 }
 
 /**
- * Post-processing pass: CMYK Soft Proofing and Gamut Warning.
+ * Post-processing pass: CMYK Soft Proofing, Gamut Warning, and Live Value Check (B/W luminance).
  * Samples directly from the Ping-Pong scene FBO texture into the default framebuffer (zero copyTexSubImage2D).
  */
 export function applySoftProofPass(
@@ -261,24 +261,26 @@ export function applySoftProofPass(
   gl: WebGL2RenderingContext,
   viewportW: number,
   viewportH: number,
-  settings: SoftProofSettings,
-  sceneTexture: WebGLTexture
+  settings: SoftProofSettings | undefined,
+  sceneTexture: WebGLTexture,
+  valueCheck = false
 ): void {
   if (!state.softProofProgram) return;
 
   gl.useProgram(state.softProofProgram);
 
   const standardIndex =
-    settings.standard === 'japan-color-2001'
+    settings?.standard === 'japan-color-2001'
       ? 0
-      : settings.standard === 'us-web-coated-swop'
+      : settings?.standard === 'us-web-coated-swop'
       ? 1
       : 2;
   gl.uniform1i(state.uProofStandardLoc, standardIndex);
-  gl.uniform1i(state.uProofEnabledLoc, settings.enabled ? 1 : 0);
-  gl.uniform1i(state.uProofGamutWarningLoc, settings.gamutWarning ? 1 : 0);
+  gl.uniform1i(state.uProofEnabledLoc, settings?.enabled ? 1 : 0);
+  gl.uniform1i(state.uProofGamutWarningLoc, settings?.gamutWarning ? 1 : 0);
+  gl.uniform1i(state.uProofValueCheckLoc, valueCheck ? 1 : 0);
 
-  const warnRgb = parseHexColor(settings.gamutWarningColor || '#7f7f7f');
+  const warnRgb = parseHexColor(settings?.gamutWarningColor || '#7f7f7f');
   gl.uniform3f(state.uProofGamutWarningColorLoc, warnRgb[0], warnRgb[1], warnRgb[2]);
 
   gl.activeTexture(gl.TEXTURE0);
@@ -312,14 +314,18 @@ export function presentTextureToScreen(
   texture: WebGLTexture,
   viewportW: number,
   viewportH: number,
-  softProof?: SoftProofSettings
+  softProof?: SoftProofSettings,
+  valueCheck = false
 ): void {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, viewportW, viewportH);
   gl.disable(gl.STENCIL_TEST);
 
-  if (softProof && (softProof.enabled || softProof.gamutWarning) && state.softProofProgram) {
-    applySoftProofPass(state, gl, viewportW, viewportH, softProof, texture);
+  const needsPostProcess = Boolean(
+    valueCheck || (softProof && (softProof.enabled || softProof.gamutWarning))
+  );
+  if (needsPostProcess && state.softProofProgram) {
+    applySoftProofPass(state, gl, viewportW, viewportH, softProof, texture, valueCheck);
     return;
   }
 

@@ -1,4 +1,4 @@
-import { ToolType } from '../types/editor';
+import { BrushPresetId, CspBrush, ToolType } from '../types/editor';
 import {
   DEFAULT_MODIFIER_KEY_SETTINGS,
   ModifierAction,
@@ -7,8 +7,39 @@ import {
   ShortcutCategory,
   ShortcutOverrides,
 } from '../types/settings';
+import { ALL_BUILTIN_BRUSHES, ALL_BUILTIN_BRUSH_SECTIONS } from './presetBrushes';
+import { CustomSubToolGroup, buildBrushToCustomGroupMap } from './subToolGroups';
 
 export const SPRING_LOADED_HOLD_MS = 250;
+
+export const SUBTOOL_COMMAND_PREFIX = 'subtool:';
+export const SUBTOOL_GROUP_COMMAND_PREFIX = 'subtool-group:';
+
+export function getSubToolCommandId(presetId: BrushPresetId): string {
+  return `${SUBTOOL_COMMAND_PREFIX}${presetId}`;
+}
+
+export function getSubToolGroupCommandId(groupId: string): string {
+  return `${SUBTOOL_GROUP_COMMAND_PREFIX}${groupId}`;
+}
+
+export type ShortcutPlatform = 'windows' | 'mac' | 'linux';
+
+export function detectShortcutPlatform(): ShortcutPlatform {
+  if (typeof navigator === 'undefined') return 'windows';
+  const info = `${navigator.platform || ''} ${navigator.userAgent || ''}`.toLowerCase();
+  if (info.includes('mac') || info.includes('darwin')) return 'mac';
+  if (info.includes('linux') && !info.includes('android')) return 'linux';
+  return 'windows';
+}
+
+export function getOsModifierDisplayName(
+  platform: ShortcutPlatform = detectShortcutPlatform()
+): string {
+  if (platform === 'mac') return 'Cmd';
+  if (platform === 'windows') return 'Win';
+  return 'OS';
+}
 
 export interface CommandDefinition {
   id: string;
@@ -20,6 +51,14 @@ export interface CommandDefinition {
   altDefaultShortcut?: string;
   /** Tool selected by this command (enables spring-loaded hold-to-revert) */
   toolId?: ToolType;
+  /** Brush / sub tool preset ID opened directly by this command */
+  subToolPresetId?: BrushPresetId;
+  /** Sub tool group ID (custom or built-in) opened directly by this command */
+  subToolGroupId?: string;
+  /** Whether this command represents a user-defined custom brush or custom sub tool group */
+  isCustomSubTool?: boolean;
+  /** Optional section/group badge text shown in the Shortcuts UI */
+  groupBadge?: string;
   /** Whether holding the key (> 250ms or used while held) reverts on keyup */
   springLoaded?: boolean;
   /** Runtime handler */
@@ -28,6 +67,8 @@ export interface CommandDefinition {
 
 export interface ParsedShortcut {
   ctrl: boolean;
+  /** OS / Windows / Super / Meta modifier key */
+  meta: boolean;
   shift: boolean;
   alt: boolean;
   /** Canonical display key token (e.g. 'Z', '[', '0', 'Delete', 'Tab', ',') */
@@ -50,6 +91,7 @@ export interface KeyboardEventLike {
 
 export const SHORTCUT_CATEGORIES: readonly ShortcutCategory[] = [
   'Tools',
+  'Sub Tools',
   'Menu',
   'Canvas View',
   'Layer',
@@ -65,6 +107,15 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     category: 'Tools',
     defaultShortcut: 'B',
     toolId: 'brush',
+    springLoaded: true,
+  },
+  {
+    id: 'tool.decoration',
+    label: 'Decoration Tool',
+    description: 'Switch to Decoration tool group (Background, Clothing, Effect)',
+    category: 'Tools',
+    defaultShortcut: '',
+    toolId: 'decoration',
     springLoaded: true,
   },
   {
@@ -212,6 +263,66 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     springLoaded: false,
   },
   {
+    id: 'tool.selectPen',
+    label: 'Selection Pen',
+    description: 'Paint freehand selection mask strokes',
+    category: 'Tools',
+    defaultShortcut: '',
+    toolId: 'select-pen',
+    springLoaded: true,
+  },
+  {
+    id: 'tool.object',
+    label: 'Object Tool',
+    description: 'Select and manipulate vector, balloon, and frame objects',
+    category: 'Tools',
+    defaultShortcut: '',
+    toolId: 'object',
+    springLoaded: true,
+  },
+  {
+    id: 'tool.prevSubTool',
+    label: 'Previous Sub Tool',
+    description: 'Switch to the previous sub tool in the active group',
+    category: 'Tools',
+    defaultShortcut: ',',
+  },
+  {
+    id: 'tool.nextSubTool',
+    label: 'Next Sub Tool',
+    description: 'Switch to the next sub tool in the active group',
+    category: 'Tools',
+    defaultShortcut: '.',
+  },
+  {
+    id: 'tool.prevTool',
+    label: 'Previous Instrument / Tool',
+    description: 'Switch to the previous instrument on the tool bar',
+    category: 'Tools',
+    defaultShortcut: 'Shift+,',
+  },
+  {
+    id: 'tool.nextTool',
+    label: 'Next Instrument / Tool',
+    description: 'Switch to the next instrument on the tool bar',
+    category: 'Tools',
+    defaultShortcut: 'Shift+.',
+  },
+  {
+    id: 'tool.prevSubToolGroup',
+    label: 'Previous Sub Tool Group',
+    description: 'Switch to the previous sub tool group tab',
+    category: 'Tools',
+    defaultShortcut: 'Alt+,',
+  },
+  {
+    id: 'tool.nextSubToolGroup',
+    label: 'Next Sub Tool Group',
+    description: 'Switch to the next sub tool group tab',
+    category: 'Tools',
+    defaultShortcut: 'Alt+.',
+  },
+  {
     id: 'tool.brushSizeDown',
     label: 'Decrease Brush Size',
     description: 'Step brush diameter down',
@@ -291,6 +402,13 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     defaultShortcut: 'Tab',
   },
   {
+    id: 'view.toggleQuickBrushPanel',
+    label: 'Toggle Quick Brush Panel',
+    description: 'Show or hide the floating Quick-Access Brush Panel',
+    category: 'Menu',
+    defaultShortcut: 'Shift+B',
+  },
+  {
     id: 'view.toggleLeftPanel',
     label: 'Toggle Left Panel',
     description: 'Show or hide the left tool panel',
@@ -349,6 +467,13 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     defaultShortcut: 'Ctrl+0',
   },
   {
+    id: 'view.zoomActualSize',
+    label: 'Reset Zoom to 100%',
+    description: 'Reset canvas zoom level to 100% (actual pixels)',
+    category: 'Canvas View',
+    defaultShortcut: 'Ctrl+1',
+  },
+  {
     id: 'view.resetRotation',
     label: 'Reset Rotation',
     description: 'Reset canvas angle to 0 deg',
@@ -368,6 +493,20 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     description: 'Non-destructive vertical canvas mirror',
     category: 'Canvas View',
     defaultShortcut: 'Shift+V',
+  },
+  {
+    id: 'view.valueCheck',
+    label: 'Value Check (Live B/W)',
+    description: '1-click non-destructive live B/W tonal value check on main canvas',
+    category: 'Canvas View',
+    defaultShortcut: 'Shift+Y',
+  },
+  {
+    id: 'view.navigatorValueMode',
+    label: 'Cycle Navigator B/W / Split View',
+    description: 'Cycle Navigator preview between Color, Live B/W, and Color | B/W Split View',
+    category: 'Canvas View',
+    defaultShortcut: 'Alt+Shift+Y',
   },
   {
     id: 'view.straightRuler',
@@ -474,6 +613,20 @@ export const DEFAULT_COMMANDS: readonly CommandDefinition[] = [
     defaultShortcut: 'Ctrl+T',
   },
   {
+    id: 'edit.puppetWarp',
+    label: 'Puppet Warp',
+    description: 'Place joint pins to smoothly bend limbs, tilt head, or adjust folds',
+    category: 'Edit',
+    defaultShortcut: 'Ctrl+Shift+T',
+  },
+  {
+    id: 'edit.cageTransform',
+    label: 'Cage Transform',
+    description: 'Warp artwork smoothly inside an editable polygon cage',
+    category: 'Edit',
+    defaultShortcut: '',
+  },
+  {
     id: 'edit.selectAll',
     label: 'Select All',
     description: 'Select entire canvas',
@@ -553,6 +706,9 @@ const PURE_MODIFIER_KEYS = new Set([
   'alt',
   'meta',
   'os',
+  'win',
+  'windows',
+  'super',
   'command',
   'cmd',
 ]);
@@ -566,6 +722,8 @@ const PURE_MODIFIER_CODES = new Set([
   'AltRight',
   'MetaLeft',
   'MetaRight',
+  'OSLeft',
+  'OSRight',
 ]);
 
 function resolveKeyToken(rawToken: string): KeyCodeSpec | null {
@@ -651,7 +809,7 @@ function resolveEventKeySpec(e: KeyboardEventLike): KeyCodeSpec | null {
 }
 
 /**
- * Parses a shortcut string such as 'Ctrl+Shift+S', 'Ctrl + ,', '[', or 'Alt+C'.
+ * Parses a shortcut string such as 'Ctrl+Shift+S', 'OS+Q', 'Win+1', 'Ctrl + ,', '[', or 'Alt+C'.
  * Returns null if invalid or empty.
  */
 export function parseShortcut(raw: string): ParsedShortcut | null {
@@ -661,6 +819,7 @@ export function parseShortcut(raw: string): ParsedShortcut | null {
 
   // Handle literal '+' key carefully (e.g. 'Ctrl++' or '+')
   let ctrl = false;
+  let meta = false;
   let shift = false;
   let alt = false;
   let mainToken = '';
@@ -691,8 +850,18 @@ export function parseShortcut(raw: string): ParsedShortcut | null {
       const p = parts[i];
       const lower = p.toLowerCase();
       if (i < parts.length - 1) {
-        if (lower === 'ctrl' || lower === 'control' || lower === 'cmd' || lower === 'meta') {
+        if (lower === 'ctrl' || lower === 'control' || lower === 'cmd' || lower === 'command') {
           ctrl = true;
+          continue;
+        }
+        if (
+          lower === 'os' ||
+          lower === 'win' ||
+          lower === 'windows' ||
+          lower === 'meta' ||
+          lower === 'super'
+        ) {
+          meta = true;
           continue;
         }
         if (lower === 'shift') {
@@ -717,6 +886,7 @@ export function parseShortcut(raw: string): ParsedShortcut | null {
 
   return {
     ctrl,
+    meta,
     shift,
     alt,
     key: spec.key,
@@ -726,11 +896,12 @@ export function parseShortcut(raw: string): ParsedShortcut | null {
 }
 
 /**
- * Serializes a ParsedShortcut into canonical storage format: 'Ctrl+Shift+Alt+Key'.
+ * Serializes a ParsedShortcut into canonical storage format: 'Ctrl+OS+Shift+Alt+Key'.
  */
 export function serializeShortcut(parsed: ParsedShortcut): string {
   const parts: string[] = [];
   if (parsed.ctrl) parts.push('Ctrl');
+  if (parsed.meta) parts.push('OS');
   if (parsed.shift) parts.push('Shift');
   if (parsed.alt) parts.push('Alt');
   parts.push(parsed.key);
@@ -746,13 +917,17 @@ export function normalizeShortcut(raw: string): string {
 }
 
 /**
- * Formats a canonical shortcut for clean UI display (e.g. 'Ctrl + Shift + S').
+ * Formats a canonical shortcut for clean UI display (e.g. 'Ctrl + Shift + S', 'Win + Q').
  */
-export function formatShortcutLabel(raw: string): string {
+export function formatShortcutLabel(
+  raw: string,
+  platform: ShortcutPlatform = detectShortcutPlatform()
+): string {
   const parsed = parseShortcut(raw);
   if (!parsed) return 'Unassigned';
   const parts: string[] = [];
   if (parsed.ctrl) parts.push('Ctrl');
+  if (parsed.meta) parts.push(getOsModifierDisplayName(platform));
   if (parsed.shift) parts.push('Shift');
   if (parsed.alt) parts.push('Alt');
   parts.push(parsed.key);
@@ -761,13 +936,14 @@ export function formatShortcutLabel(raw: string): string {
 
 /**
  * Captures a canonical shortcut string from a live KeyboardEvent (for click-to-record UI).
- * Returns null for pure modifier presses.
+ * Supports Ctrl, OS/Win/Meta, Shift, and Alt independently. Returns null for pure modifier presses.
  */
 export function formatShortcutFromEvent(e: KeyboardEventLike): string | null {
   const spec = resolveEventKeySpec(e);
   if (!spec) return null;
   return serializeShortcut({
-    ctrl: Boolean(e.ctrlKey || e.metaKey),
+    ctrl: Boolean(e.ctrlKey),
+    meta: Boolean(e.metaKey),
     shift: Boolean(e.shiftKey),
     alt: Boolean(e.altKey),
     key: spec.key,
@@ -778,16 +954,23 @@ export function formatShortcutFromEvent(e: KeyboardEventLike): string | null {
 
 /**
  * Matches a live KeyboardEvent against a shortcut string (layout-independent via e.code).
+ * Treats Ctrl and OS/Win/Meta as independent modifiers so users can bind distinct OS-key hotkeys.
  */
 export function matchesKeyboardEvent(e: KeyboardEventLike, shortcutStr: string): boolean {
   const parsed = parseShortcut(shortcutStr);
   if (!parsed) return false;
 
-  const eventCtrl = Boolean(e.ctrlKey || e.metaKey);
+  const eventCtrl = Boolean(e.ctrlKey);
+  const eventMeta = Boolean(e.metaKey);
   const eventShift = Boolean(e.shiftKey);
   const eventAlt = Boolean(e.altKey);
 
-  if (parsed.ctrl !== eventCtrl || parsed.shift !== eventShift || parsed.alt !== eventAlt) {
+  if (
+    parsed.ctrl !== eventCtrl ||
+    parsed.meta !== eventMeta ||
+    parsed.shift !== eventShift ||
+    parsed.alt !== eventAlt
+  ) {
     return false;
   }
 
@@ -933,12 +1116,178 @@ export class SpringLoadedToolController {
   }
 }
 
+export interface ActiveSubToolHold {
+  code: string;
+  prevTool: ToolType;
+  prevPresetId: BrushPresetId;
+  targetPresetId: BrushPresetId;
+  downAt: number;
+  usedWhileHeld: boolean;
+}
+
+/**
+ * Spring-loaded direct subtool hold controller:
+ * - Quick tap (< thresholdMs, unused): stays on target subtool permanently.
+ * - Hold (>= thresholdMs) OR pointer used while held: reverts to previous tool + preset on keyup.
+ */
+export class SpringLoadedSubToolController {
+  private activeHold: ActiveSubToolHold | null = null;
+  private thresholdMs: number;
+  private nowFn: () => number;
+
+  constructor(
+    thresholdMs: number = SPRING_LOADED_HOLD_MS,
+    nowFn: () => number = () => (typeof performance !== 'undefined' ? performance.now() : Date.now())
+  ) {
+    this.thresholdMs = thresholdMs;
+    this.nowFn = nowFn;
+  }
+
+  public getActiveHold(): Readonly<ActiveSubToolHold> | null {
+    return this.activeHold;
+  }
+
+  public handleSubToolKeyDown(
+    code: string,
+    targetPresetId: BrushPresetId,
+    currentTool: ToolType,
+    currentPresetId: BrushPresetId
+  ): boolean {
+    if (
+      (currentTool === 'brush' || currentTool === 'decoration') &&
+      currentPresetId === targetPresetId
+    ) {
+      return false;
+    }
+    this.activeHold = {
+      code,
+      prevTool: currentTool,
+      prevPresetId: currentPresetId,
+      targetPresetId,
+      downAt: this.nowFn(),
+      usedWhileHeld: false,
+    };
+    return true;
+  }
+
+  public markUsedWhileHeld(): void {
+    if (this.activeHold) {
+      this.activeHold.usedWhileHeld = true;
+    }
+  }
+
+  public handleKeyUp(
+    code: string,
+    currentTool: ToolType,
+    currentPresetId: BrushPresetId
+  ): { tool: ToolType; presetId: BrushPresetId } | null {
+    const hold = this.activeHold;
+    if (!hold || hold.code !== code) return null;
+    this.activeHold = null;
+
+    const heldMs = this.nowFn() - hold.downAt;
+    if (
+      (heldMs >= this.thresholdMs || hold.usedWhileHeld) &&
+      (currentTool === 'brush' || currentTool === 'decoration') &&
+      currentPresetId === hold.targetPresetId
+    ) {
+      return { tool: hold.prevTool, presetId: hold.prevPresetId };
+    }
+    return null;
+  }
+
+  public cancel(
+    currentTool?: ToolType,
+    currentPresetId?: BrushPresetId
+  ): { tool: ToolType; presetId: BrushPresetId } | null {
+    const hold = this.activeHold;
+    this.activeHold = null;
+    if (!hold || !currentTool || !currentPresetId) return null;
+    const heldMs = this.nowFn() - hold.downAt;
+    if (
+      (heldMs >= this.thresholdMs || hold.usedWhileHeld) &&
+      (currentTool === 'brush' || currentTool === 'decoration') &&
+      currentPresetId === hold.targetPresetId
+    ) {
+      return { tool: hold.prevTool, presetId: hold.prevPresetId };
+    }
+    return null;
+  }
+}
+
+/**
+ * Builds dynamic CommandDefinitions for all Custom SubTool Groups, Custom/Imported Brushes,
+ * and Built-in SubTools (Brush + Decoration) so users can bind direct keyboard shortcuts to any of them.
+ */
+export function buildSubToolShortcutCommands(
+  customBrushes: readonly CspBrush[],
+  customGroups: readonly CustomSubToolGroup[]
+): CommandDefinition[] {
+  const ownerMap = buildBrushToCustomGroupMap(customGroups);
+  const sectionLabelMap = new Map<string, string>(
+    ALL_BUILTIN_BRUSH_SECTIONS.map((s) => [s.id, s.label])
+  );
+  const result: CommandDefinition[] = [];
+
+  // 1. Custom SubTool Groups
+  for (const group of customGroups) {
+    const count = group.brushIds.length;
+    result.push({
+      id: getSubToolGroupCommandId(group.id),
+      label: `Group: ${group.name}`,
+      description: `Open custom sub tool group "${group.name}" (${count} ${count === 1 ? 'sub tool' : 'sub tools'})`,
+      category: 'Sub Tools',
+      defaultShortcut: '',
+      subToolGroupId: group.id,
+      isCustomSubTool: true,
+      groupBadge: 'Custom Group',
+    });
+  }
+
+  // 2. Custom / Imported User Brushes
+  for (const brush of customBrushes) {
+    const owner = ownerMap.get(brush.id);
+    result.push({
+      id: getSubToolCommandId(brush.id),
+      label: brush.name,
+      description: `Directly open custom sub tool "${brush.name}" (hold > 250ms for temporary switch)`,
+      category: 'Sub Tools',
+      defaultShortcut: '',
+      subToolPresetId: brush.id,
+      isCustomSubTool: true,
+      groupBadge: owner ? owner.name : brush.badge || 'Custom',
+      springLoaded: true,
+    });
+  }
+
+  // 3. Built-in Sub Tools (Brush + Decoration)
+  for (const builtin of ALL_BUILTIN_BRUSHES) {
+    const owner = ownerMap.get(builtin.id);
+    const sectionLabel = owner ? owner.name : sectionLabelMap.get(builtin.category) || builtin.badge;
+    result.push({
+      id: getSubToolCommandId(builtin.id),
+      label: builtin.name,
+      description: `Directly open ${builtin.name} sub tool (hold > 250ms for temporary switch)`,
+      category: 'Sub Tools',
+      defaultShortcut: '',
+      subToolPresetId: builtin.id,
+      isCustomSubTool: false,
+      groupBadge: sectionLabel,
+      springLoaded: true,
+    });
+  }
+
+  return result;
+}
+
 /**
  * Centralized Command & Shortcut Manager.
  */
 export class ShortcutManager {
   private commands: CommandDefinition[];
   private commandMap: Map<string, CommandDefinition>;
+  private dynamicCommands: CommandDefinition[] = [];
+  private dynamicCommandMap: Map<string, CommandDefinition> = new Map();
   private overrides: ShortcutOverrides = {};
   private handlers: Map<string, () => void> = new Map();
 
@@ -947,12 +1296,23 @@ export class ShortcutManager {
     this.commandMap = new Map(this.commands.map((c) => [c.id, c]));
   }
 
+  public setDynamicCommands(dynamicCommands: readonly CommandDefinition[]): void {
+    this.dynamicCommands = dynamicCommands.map((c) => ({ ...c }));
+    this.dynamicCommandMap = new Map(this.dynamicCommands.map((c) => [c.id, c]));
+  }
+
+  public getDynamicCommands(): readonly CommandDefinition[] {
+    return this.dynamicCommands;
+  }
+
   public getCommands(): readonly CommandDefinition[] {
-    return this.commands;
+    return this.dynamicCommands.length > 0
+      ? [...this.commands, ...this.dynamicCommands]
+      : this.commands;
   }
 
   public getCommand(id: string): CommandDefinition | undefined {
-    return this.commandMap.get(id);
+    return this.commandMap.get(id) ?? this.dynamicCommandMap.get(id);
   }
 
   public setOverrides(overrides: ShortcutOverrides | undefined): void {
@@ -964,7 +1324,7 @@ export class ShortcutManager {
   }
 
   public getShortcut(commandId: string): string {
-    const cmd = this.commandMap.get(commandId);
+    const cmd = this.getCommand(commandId);
     if (!cmd) return '';
     return resolveCommandShortcut(cmd, this.overrides);
   }
@@ -989,34 +1349,53 @@ export class ShortcutManager {
   }
 
   public findConflicts(commandId: string, candidateShortcut: string): CommandDefinition[] {
-    return findShortcutConflicts(commandId, candidateShortcut, this.overrides, this.commands);
+    return findShortcutConflicts(commandId, candidateShortcut, this.overrides, this.getCommands());
   }
 
   /**
-   * Finds the first matching command for a KeyboardEvent.
+   * Finds the first matching command (static or dynamic subtool/group) for a KeyboardEvent.
    * Respects overrides immediately; falls back to altDefaultShortcut only if not overridden.
+   * On macOS, falls back to matching Cmd (metaKey) against Ctrl shortcuts when no explicit OS/Meta shortcut matches.
    */
   public matchEvent(
     e: KeyboardEventLike,
-    overridesOverride?: ShortcutOverrides
+    overridesOverride?: ShortcutOverrides,
+    platform: ShortcutPlatform = detectShortcutPlatform()
   ): CommandDefinition | null {
     const activeOverrides = overridesOverride ?? this.overrides;
+    const allCommands = this.getCommands();
 
-    for (const cmd of this.commands) {
-      const bound = resolveCommandShortcut(cmd, activeOverrides);
-      if (bound && matchesKeyboardEvent(e, bound)) {
-        return cmd;
+    const tryMatch = (ev: KeyboardEventLike): CommandDefinition | null => {
+      for (const cmd of allCommands) {
+        const bound = resolveCommandShortcut(cmd, activeOverrides);
+        if (bound && matchesKeyboardEvent(ev, bound)) {
+          return cmd;
+        }
+        const isOverridden = Object.prototype.hasOwnProperty.call(activeOverrides, cmd.id);
+        if (
+          !isOverridden &&
+          cmd.altDefaultShortcut &&
+          matchesKeyboardEvent(ev, cmd.altDefaultShortcut)
+        ) {
+          return cmd;
+        }
       }
-      const isOverridden = Object.prototype.hasOwnProperty.call(activeOverrides, cmd.id);
-      if (!isOverridden && cmd.altDefaultShortcut && matchesKeyboardEvent(e, cmd.altDefaultShortcut)) {
-        return cmd;
-      }
+      return null;
+    };
+
+    const direct = tryMatch(e);
+    if (direct) return direct;
+
+    // On macOS, allow Cmd (metaKey) to trigger Ctrl-based shortcuts when no explicit OS/Meta shortcut claimed it
+    if (platform === 'mac' && e.metaKey && !e.ctrlKey) {
+      return tryMatch({ ...e, ctrlKey: true, metaKey: false });
     }
+
     return null;
   }
 
   public executeCommand(commandId: string): boolean {
-    const fn = this.handlers.get(commandId) ?? this.commandMap.get(commandId)?.handler;
+    const fn = this.handlers.get(commandId) ?? this.getCommand(commandId)?.handler;
     if (!fn) return false;
     fn();
     return true;
@@ -1052,7 +1431,8 @@ export function resolvePointerModifierAction(
   settings: ModifierKeySettings = DEFAULT_MODIFIER_KEY_SETTINGS
 ): ResolvedPointerModifier | null {
   const isPen = ctx.pointerType === 'pen';
-  const ctrl = ctx.ctrlKey || ctx.metaKey;
+  const ctrl =
+    detectShortcutPlatform() === 'mac' ? ctx.ctrlKey || ctx.metaKey : ctx.ctrlKey;
 
   // 1. Non-primary buttons (Stylus barrel buttons, Right click, Middle click)
   if (isPen) {

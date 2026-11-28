@@ -576,6 +576,32 @@ export function useDocumentLifecycle({
         const topEditableLayer = doc.layers.find((l) => l.type === 'raster');
         const restoredWorkTimeMs = sanitizeWorkTimeMs(doc.workTimeMs);
         artworkTimeTracker.initDocument(newDocId, restoredWorkTimeMs);
+
+        // Restore embedded time-lapse state & keyframes before activating the document tab
+        // so recording automatically resumes and all previously recorded keyframes are ready.
+        let restoredTimelapse = { enabled: false, frameCount: 0 };
+        if (doc.timelapse || (doc.timelapseFrames && doc.timelapseFrames.length > 0)) {
+          const frameTotal = doc.timelapseFrames?.length ?? 0;
+          if (frameTotal > 0) {
+            uiStoreActions.setLoading(
+              true,
+              `Restoring time-lapse (${frameTotal} frame${frameTotal === 1 ? '' : 's'})...`
+            );
+          }
+          restoredTimelapse = await globalTimelapseManager.restoreSession(
+            newDocId,
+            doc.timelapse ?? null,
+            doc.timelapseFrames,
+            (done, total) => {
+              if (total > 0) {
+                uiStoreActions.setLoading(true, `Restoring time-lapse (${done}/${total})...`);
+              }
+            }
+          );
+        } else {
+          await globalTimelapseManager.removeSession(newDocId).catch(() => {});
+        }
+
         const newDoc: DocumentTab = {
           id: newDocId,
           name: doc.name,
@@ -616,7 +642,11 @@ export function useDocumentLifecycle({
         showToast(
           openedExt === '.sora'
             ? `Migrated legacy ${file.name} (read-only) — save as .ink`
-            : `Opened ${file.name}`
+            : restoredTimelapse.enabled
+              ? restoredTimelapse.frameCount > 0
+                ? `Opened ${file.name} — time-lapse resumed (${restoredTimelapse.frameCount} frames)`
+                : `Opened ${file.name} — time-lapse resumed`
+              : `Opened ${file.name}`
         );
       } catch (err: unknown) {
         console.error('Failed to open file:', err);
@@ -723,6 +753,7 @@ export function useDocumentLifecycle({
       });
       if (id) {
         artworkTimeTracker.removeDocument(id);
+        globalTimelapseManager.removeSession(id).catch(console.warn);
         documentStore.closeSession(id).catch(console.warn);
         recoveryService.closeSession(id).catch(console.warn);
       }
@@ -764,6 +795,11 @@ export function useDocumentLifecycle({
 
         const restoredWorkTimeMs = sanitizeWorkTimeMs(manifest.workTimeMs);
         artworkTimeTracker.initDocument(session.session_id, restoredWorkTimeMs);
+        if (manifest.timelapse) {
+          await globalTimelapseManager
+            .restoreFromScratchDisk(session.session_id, manifest.timelapse, restoredDims)
+            .catch(console.warn);
+        }
         const restoredDoc: DocumentTab = {
           id: session.session_id,
           name: manifest.documentName,
@@ -821,6 +857,7 @@ export function useDocumentLifecycle({
     async (session: CrashedSessionInfo) => {
       try {
         await recoveryService.discardCrashedSession(session.session_id);
+        await globalTimelapseManager.removeSession(session.session_id).catch(() => {});
         uiStoreActions.setCrashedSessions((prev) => {
           const next = prev.filter((s) => s.session_id !== session.session_id);
           if (next.length === 0) {
@@ -905,6 +942,7 @@ export function useDocumentLifecycle({
           tlStats.enabled || tlStats.frameCount > 0
             ? { enabled: tlStats.enabled, frameCount: tlStats.frameCount }
             : null,
+        timelapseFrameProvider: globalTimelapseManager.createPersistenceProvider(activeDocumentId),
         workTimeMs,
         onProgress,
       };
@@ -964,6 +1002,7 @@ export function useDocumentLifecycle({
           tlStats.enabled || tlStats.frameCount > 0
             ? { enabled: tlStats.enabled, frameCount: tlStats.frameCount }
             : null,
+        timelapseFrameProvider: globalTimelapseManager.createPersistenceProvider(docId),
         workTimeMs: docWorkTimeMs,
         onProgress,
       };
@@ -1465,6 +1504,7 @@ export const DocumentLifecycleManager: React.FC<DocumentLifecycleManagerProps> =
             activeLayerId: doc?.activeLayerId || cur.activeLayerId,
             timestamp: Date.now(),
             workTimeMs: artworkTimeTracker.getWorkTimeMs(activeDocumentId),
+            timelapse: globalTimelapseManager.getRecoveryMetadata(activeDocumentId),
           };
         },
         async () => {

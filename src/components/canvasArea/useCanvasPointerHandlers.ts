@@ -2,6 +2,7 @@ import React, { useRef } from 'react';
 import {
   BrushSettings,
   CanvasDimensions,
+  FillSettings,
   LiquifySettings,
   RetouchSettings,
   ToolType,
@@ -19,6 +20,7 @@ export interface UseCanvasPointerHandlersParams {
   viewportRef: React.RefObject<HTMLDivElement | null>;
   dimensions: CanvasDimensions;
   brushSettings: BrushSettings;
+  fillSettings?: FillSettings;
   liquifySettings?: LiquifySettings;
   retouchSettings?: RetouchSettings;
   tool: ToolType;
@@ -49,6 +51,7 @@ export function useCanvasPointerHandlers({
   viewportRef,
   dimensions,
   brushSettings,
+  fillSettings,
   liquifySettings,
   retouchSettings,
   tool,
@@ -98,7 +101,9 @@ export function useCanvasPointerHandlers({
           ? liquifySettings.size
           : tool === 'retouch' && retouchSettings
             ? retouchSettings.size
-            : brushSettings.size,
+            : tool === 'fill' && fillSettings?.method === 'paint-unfilled'
+              ? Math.max(2, Math.min(300, fillSettings.brushSize ?? 24))
+              : brushSettings.size,
       hardness:
         tool === 'retouch' && retouchSettings
           ? retouchSettings.hardness / 100
@@ -190,7 +195,8 @@ export function useCanvasPointerHandlers({
           allowDrawingPassThrough &&
           e.button === 0 &&
           e.altKey &&
-          ((tool === 'retouch' && retouchSettings?.mode === 'clone-stamp') ||
+          (tool === 'transform' ||
+            (tool === 'retouch' && retouchSettings?.mode === 'clone-stamp') ||
             tool === 'pen' ||
             tool === '3d')
         ) {
@@ -293,7 +299,7 @@ export function useCanvasPointerHandlers({
     // Native WinTab / Windows Ink channel owns pen brush/eraser strokes; skip duplicate DOM
     // pen events AND WinTab CXO_SYSTEM-synthesized mouse events (which carry constant pressure=0.5).
     if (
-      (tool === 'brush' || tool === 'eraser') &&
+      (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
       shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
     ) {
       return;
@@ -310,7 +316,7 @@ export function useCanvasPointerHandlers({
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLElement>) => {
     if (
-      (tool === 'brush' || tool === 'eraser') &&
+      (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
       shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
     ) {
       return;
@@ -329,7 +335,7 @@ export function useCanvasPointerHandlers({
   const handleCanvasPointerUp = (e: React.PointerEvent<HTMLElement>) => {
     if (
       !(
-        (tool === 'brush' || tool === 'eraser') &&
+        (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
         shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
       )
     ) {

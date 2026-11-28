@@ -471,6 +471,7 @@ export async function prepareBrushSettingsForCsp(brush: CspBrush): Promise<Parti
     customTipAngle: brush.angle,
     customTipAngleDynamics: brush.angleDynamics,
     customTipRotationRandomScale: brush.rotationRandomScale,
+    rotateCursor: brush.rotateCursor,
     subTips: brush.subTips,
     subTipOrder: brush.subTipOrder,
     subTipImages,

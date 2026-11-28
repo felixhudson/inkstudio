@@ -23,17 +23,14 @@ import {
   Palette,
   PenTool,
   Shapes,
+  Sparkles,
 } from 'lucide-react';
-import { ToolType } from '../types/editor';
+import { ToolType, isPaintTool } from '../types/editor';
 import { ThemePreset } from '../types/settings';
 import { COMMAND_CATALOG, CommandActionId, QuickAccessItem } from '../types/workspace';
-import { BUILTIN_BRUSHES } from '../utils/presetBrushes';
-import {
-  NEUTRAL_BRUSH_DEFAULTS,
-  getEffectiveBrushSettings,
-  migrateLegacyPresetId,
-  saveActivePresetId,
-} from '../utils/brushPresetManager';
+import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
+import { migrateLegacyPresetId } from '../utils/brushPresetManager';
+import { activateSubToolPreset } from '../utils/subToolNavigation';
 import {
   toolStoreActions,
   useToolStore,
@@ -51,6 +48,7 @@ import { LiquifyIcon } from './LiquifyIcon';
 
 const QUICK_TOOL_CATALOG: Array<{ id: ToolType; label: string }> = [
   { id: 'brush', label: 'Brush' },
+  { id: 'decoration', label: 'Decoration' },
   { id: 'eraser', label: 'Eraser' },
   { id: 'pipette', label: 'Eyedropper' },
   { id: 'liquify', label: 'Liquify' },
@@ -72,6 +70,8 @@ function renderToolIcon(tool: ToolType): React.ReactNode {
   switch (tool) {
     case 'brush':
       return <Paintbrush className={cls} />;
+    case 'decoration':
+      return <Sparkles className={cls} />;
     case 'eraser':
       return <Eraser className={cls} />;
     case 'pipette':
@@ -118,6 +118,7 @@ export const QuickAccessPanel: React.FC<QuickAccessPanelProps> = React.memo(({
   const items = useWorkspaceStore((s) => s.quickAccessItems);
   const viewMode = useWorkspaceStore((s) => s.quickAccessViewMode);
   const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
+  const quickBrushPanelVisible = useWorkspaceStore((s) => s.quickBrushPanel.visible);
 
   const activeTool = useToolStore((s) => s.tool);
   const primaryColor = useToolStore((s) => s.primaryColor);
@@ -142,15 +143,7 @@ export const QuickAccessPanel: React.FC<QuickAccessPanelProps> = React.memo(({
       return;
     }
     if (item.kind === 'brush' && item.brushPresetId) {
-      const resolvedPresetId = migrateLegacyPresetId(item.brushPresetId);
-      toolStoreActions.selectTool('brush');
-      saveActivePresetId(resolvedPresetId);
-      const effective = getEffectiveBrushSettings(resolvedPresetId);
-      toolStoreActions.updateBrushSettings({
-        ...NEUTRAL_BRUSH_DEFAULTS,
-        ...effective,
-        preset: resolvedPresetId,
-      });
+      activateSubToolPreset(item.brushPresetId);
     }
   };
 
@@ -272,12 +265,12 @@ export const QuickAccessPanel: React.FC<QuickAccessPanelProps> = React.memo(({
               const active =
                 (item.kind === 'command' &&
                   item.commandId &&
-                  isCommandActive(item.commandId, handlers, palettesHidden)) ||
+                  isCommandActive(item.commandId, handlers, palettesHidden, quickBrushPanelVisible)) ||
                 (item.kind === 'tool' && item.toolId === activeTool) ||
                 (item.kind === 'brush' &&
                   item.brushPresetId &&
                   migrateLegacyPresetId(item.brushPresetId) === activePresetId &&
-                  activeTool === 'brush') ||
+                  isPaintTool(activeTool)) ||
                 (item.kind === 'color' && item.color?.toLowerCase() === primaryColor.toLowerCase());
 
               return (
@@ -322,12 +315,12 @@ export const QuickAccessPanel: React.FC<QuickAccessPanelProps> = React.memo(({
                 !isEditing &&
                 ((item.kind === 'command' &&
                   item.commandId &&
-                  isCommandActive(item.commandId, handlers, palettesHidden)) ||
+                  isCommandActive(item.commandId, handlers, palettesHidden, quickBrushPanelVisible)) ||
                   (item.kind === 'tool' && item.toolId === activeTool) ||
                   (item.kind === 'brush' &&
                   item.brushPresetId &&
                   migrateLegacyPresetId(item.brushPresetId) === activePresetId &&
-                  activeTool === 'brush') ||
+                  isPaintTool(activeTool)) ||
                   (item.kind === 'color' && item.color?.toLowerCase() === primaryColor.toLowerCase()));
 
               return (
@@ -479,7 +472,7 @@ export const QuickAccessPanel: React.FC<QuickAccessPanelProps> = React.memo(({
               ))}
 
             {addTab === 'brush' &&
-              BUILTIN_BRUSHES.map((b) => (
+              ALL_BUILTIN_BRUSHES.map((b) => (
                 <button
                   key={b.id}
                   type="button"

@@ -8,6 +8,7 @@ import {
 import { applyScreentoneCPU } from '../screentoneEngine';
 import { SparseTileGrid, TILE_SIZE, TileBuffer } from '../tileEngine';
 import { applyAdjustment } from '../tonalEngine';
+import { applyPerceptualGrayscaleToImageData } from '../valueCheck';
 import { calculateVisibleDocumentBounds } from './bounds';
 import { buildLayerTree, groupTreeNodesForCompositing } from './layerTree';
 import { hasActiveLayerStyles } from './shaders/effectShaders';
@@ -675,4 +676,15 @@ export function render2DFallback(
   render2DNodeList(state, ctx, tree, dimensions, grid, tileCtx, 1.0, frustum);
 
   ctx.restore();
+
+  // Live 1-Click Value Check post-pass in Canvas 2D software fallback mode
+  if (_options.valueCheck && viewportW > 0 && viewportH > 0) {
+    try {
+      const imgData = ctx.getImageData(0, 0, viewportW, viewportH);
+      applyPerceptualGrayscaleToImageData(imgData);
+      ctx.putImageData(imgData, 0, 0);
+    } catch {
+      // Ignore in headless/mock contexts without getImageData
+    }
+  }
 }

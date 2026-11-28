@@ -1,16 +1,26 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { BrushSettings, LiquifySettings, RetouchSettings, ToolType } from '../../types/editor';
+import { BrushSettings, FillSettings, LiquifySettings, RetouchSettings, ToolType } from '../../types/editor';
 import { ModifierAction } from '../../types/settings';
 import { getBrushTipOutline, resolveBrushTipImage, TipOutline } from '../../utils/brushOutline';
 import { computeTipStampDimensions } from '../../engine/BrushEngine';
 import { preloadTipImage } from '../../utils/brushStorage';
-import { subscribeNativeTablet } from '../../utils/nativeTabletInput';
-import { CursorConfig, formatCursorRingTransform } from './types';
+import { shouldSuppressDomPointerEvent, subscribeNativeTablet } from '../../utils/nativeTabletInput';
+import { isNaturalPaintBrush } from '../../engine/NaturalPaintRenderer';
+import {
+  computeEffectiveCursorAngleDeg,
+  computeNextDynamicCursorAngleDeg,
+  CursorConfig,
+  formatCursorRingTransform,
+  normalizeAngleDeg,
+  resolveBrushCursorRotationSpec,
+} from './types';
 
 export interface UseCanvasEffectsParams {
   viewportRef: React.RefObject<HTMLDivElement | null>;
   brushSettings: BrushSettings;
   onUpdateBrushSettings: (newSettings: Partial<BrushSettings>) => void;
+  fillSettings?: FillSettings;
+  onUpdateFillSettings?: (newSettings: Partial<FillSettings>) => void;
   liquifySettings?: LiquifySettings;
   onUpdateLiquifySettings?: (newSettings: Partial<LiquifySettings>) => void;
   retouchSettings?: RetouchSettings;
@@ -41,6 +51,8 @@ export function useCanvasEffects({
   viewportRef,
   brushSettings,
   onUpdateBrushSettings,
+  fillSettings,
+  onUpdateFillSettings,
   liquifySettings,
   onUpdateLiquifySettings,
   retouchSettings,
@@ -111,25 +123,28 @@ export function useCanvasEffects({
     setTipOutline(null);
   }, [activeTipImage, brushSettings.customTipDataUrl, brushSettings.preset]);
 
+  const isBrushOrEraser = tool === 'brush' || tool === 'decoration' || tool === 'eraser';
+  const isPaintUnfilled = tool === 'fill' && fillSettings?.method === 'paint-unfilled';
   const isCustomTip = Boolean(
-    tipOutline && !brushSettings.isRibbon && (tool === 'brush' || tool === 'eraser')
+    tipOutline && !brushSettings.isRibbon && isBrushOrEraser
   );
-  const isSquare = brushSettings.preset === 'square-digital' && !tipOutline;
+  const isSquare = isBrushOrEraser && brushSettings.preset === 'square-digital' && !tipOutline;
 
   const activeToolSize =
     tool === 'liquify' && liquifySettings
       ? liquifySettings.size
       : tool === 'retouch' && retouchSettings
         ? retouchSettings.size
-        : brushSettings.size;
+        : isPaintUnfilled
+          ? Math.max(2, Math.min(300, fillSettings?.brushSize ?? 24))
+          : brushSettings.size;
   const cursorBaseWidth = Math.max(4, activeToolSize * liveZoom);
-  const thicknessRatio = tool === 'brush' ? (brushSettings.thickness ?? 1.0) : 1.0;
-  const thicknessVertical = Boolean(brushSettings.thicknessVertical && tool === 'brush');
-  const tipAngleDeg = tool === 'brush' ? (brushSettings.customTipAngle ?? 0) : 0;
-  const followDirection =
-    tool === 'brush' &&
-    (brushSettings.customTipAngleDynamics === 'direction' ||
-      brushSettings.customTipAngleDynamics === 'direction-random');
+  const thicknessRatio = isBrushOrEraser ? (brushSettings.thickness ?? 1.0) : 1.0;
+  const thicknessVertical = Boolean(brushSettings.thicknessVertical && isBrushOrEraser);
+  const tipAngleDeg = isBrushOrEraser ? (brushSettings.customTipAngle ?? 0) : 0;
+  const cursorRotationSpec = resolveBrushCursorRotationSpec(brushSettings, tool);
+  const followDirection = cursorRotationSpec.enabled;
+  const naturalPaintMode = isBrushOrEraser && isNaturalPaintBrush(brushSettings);
 
   const tipAspect =
     isCustomTip && tipOutline ? tipOutline.height / Math.max(1, tipOutline.width) : 1;
@@ -143,9 +158,9 @@ export function useCanvasEffects({
   const cursorWidth = Math.max(2, tipCursorDims.width);
   const cursorHeight = Math.max(2, tipCursorDims.height);
 
-  // Brush tip rotation: tip angle relative to canvas + viewport canvas rotation
-  const totalAngleDeg = tipAngleDeg + liveRotation;
   const dynamicDirDegRef = useRef<number>(0);
+  const hasDynamicDirRef = useRef<boolean>(false);
+  const twistDegRef = useRef<number>(0);
   const lastDirAnchorRef = useRef<{ x: number; y: number } | null>(null);
   const cursorConfigRef = useRef<CursorConfig>({
     activeToolSize,
@@ -153,8 +168,12 @@ export function useCanvasEffects({
     thicknessRatio,
     thicknessVertical,
     tipAngleDeg,
+    orientationOffsetDeg: cursorRotationSpec.orientationOffsetDeg,
     followDirection,
+    rotationSource: cursorRotationSpec.source,
+    naturalPaintMode,
     dynamicDirDeg: 0,
+    twistDeg: 0,
     rotation: liveRotation,
     flipX: liveFlipX,
     flipY: liveFlipY,
@@ -165,12 +184,18 @@ export function useCanvasEffects({
     thicknessRatio,
     thicknessVertical,
     tipAngleDeg,
+    orientationOffsetDeg: cursorRotationSpec.orientationOffsetDeg,
     followDirection,
+    rotationSource: cursorRotationSpec.source,
+    naturalPaintMode,
     dynamicDirDeg: dynamicDirDegRef.current,
+    twistDeg: twistDegRef.current,
     rotation: liveRotation,
     flipX: liveFlipX,
     flipY: liveFlipY,
   };
+  // Brush tip rotation: effective tip angle relative to canvas + viewport canvas rotation
+  const totalAngleDeg = computeEffectiveCursorAngleDeg(cursorConfigRef.current) + liveRotation;
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
 
   // Zero-latency direct DOM cursor preview element & pointer stat readout
@@ -203,7 +228,19 @@ export function useCanvasEffects({
     };
   }, [showCursorCoordinates, showPressureInStatusBar]);
 
-  // Update cursor rotation/flip in-place when viewport rotates/flips or brush tip angle changes while hovering
+  // Reset transient direction tracking when rotation mode changes (e.g. toggling "This brush rotates" or switching brush)
+  useEffect(() => {
+    hasDynamicDirRef.current = false;
+    lastDirAnchorRef.current = null;
+    twistDegRef.current = 0;
+    if (!cursorRotationSpec.enabled) {
+      dynamicDirDegRef.current = 0;
+    }
+    cursorConfigRef.current.dynamicDirDeg = dynamicDirDegRef.current;
+    cursorConfigRef.current.twistDeg = 0;
+  }, [cursorRotationSpec.enabled, cursorRotationSpec.source, brushSettings.preset]);
+
+  // Update cursor rotation/flip in-place when viewport rotates/flips or brush tip angle/rotation settings change while hovering
   useEffect(() => {
     const ring = cursorRingRef.current;
     const pos = lastPointerPosRef.current;
@@ -215,10 +252,19 @@ export function useCanvasEffects({
         cfg.rotation,
         cfg.flipX,
         cfg.flipY,
-        cfg.tipAngleDeg + (cfg.followDirection ? cfg.dynamicDirDeg ?? 0 : 0)
+        computeEffectiveCursorAngleDeg(cfg)
       );
     }
-  }, [tipAngleDeg, liveRotation, liveFlipX, liveFlipY]);
+  }, [
+    tipAngleDeg,
+    cursorRotationSpec.enabled,
+    cursorRotationSpec.source,
+    cursorRotationSpec.orientationOffsetDeg,
+    liveRotation,
+    liveFlipX,
+    liveFlipY,
+    brushSettings.preset,
+  ]);
 
   useEffect(() => {
     const viewport = viewportRef.current;
@@ -236,45 +282,66 @@ export function useCanvasEffects({
       heldModifierAction === 'rotate' ||
       heldModifierAction === 'zoom-drag' ||
       (tool !== 'brush' &&
+        tool !== 'decoration' &&
         tool !== 'eraser' &&
         tool !== 'liquify' &&
         tool !== 'retouch' &&
         tool !== 'select-pen' &&
-        tool !== 'select-eraser');
+        tool !== 'select-eraser' &&
+        !isPaintUnfilled);
 
     let cachedRect: DOMRect | null = viewport.getBoundingClientRect();
     const updateRect = () => {
       if (viewport) cachedRect = viewport.getBoundingClientRect();
     };
 
-    const showRingAtLocalPos = (x: number, y: number) => {
+    const showRingAtLocalPos = (
+      x: number,
+      y: number,
+      tiltX?: number,
+      tiltY?: number,
+      twist?: number
+    ) => {
       const ring = cursorRingRef.current;
       if (!ring) return;
       const cfg = cursorConfigRef.current;
-      let effectiveTipAngle = cfg.tipAngleDeg;
       if (cfg.followDirection) {
         const anchor = lastDirAnchorRef.current;
-        if (anchor) {
-          const sdx = x - anchor.x;
-          const sdy = y - anchor.y;
-          if (sdx * sdx + sdy * sdy >= 16) {
-            const rad = (-cfg.rotation * Math.PI) / 180;
-            const c = Math.cos(rad);
-            const s = Math.sin(rad);
-            const cdx = (sdx * c - sdy * s) * (cfg.flipX ? -1 : 1);
-            const cdy = (sdx * s + sdy * c) * (cfg.flipY ? -1 : 1);
-            const targetDeg = (Math.atan2(cdy, cdx) * 180) / Math.PI;
-            let delta = targetDeg - dynamicDirDegRef.current;
-            while (delta > 180) delta -= 360;
-            while (delta < -180) delta += 360;
-            dynamicDirDegRef.current += delta * 0.45;
-            cfg.dynamicDirDeg = dynamicDirDegRef.current;
-            lastDirAnchorRef.current = { x, y };
-          }
-        } else {
+        const sdx = anchor ? x - anchor.x : 0;
+        const sdy = anchor ? y - anchor.y : 0;
+        if (!anchor) {
           lastDirAnchorRef.current = { x, y };
         }
-        effectiveTipAngle = cfg.tipAngleDeg + dynamicDirDegRef.current;
+        const next = computeNextDynamicCursorAngleDeg({
+          source: cfg.rotationSource,
+          currentDeg: dynamicDirDegRef.current,
+          hasCurrent: hasDynamicDirRef.current,
+          sdx,
+          sdy,
+          canvasRotationDeg: cfg.rotation,
+          flipX: cfg.flipX,
+          flipY: cfg.flipY,
+          tiltX,
+          tiltY,
+          twist,
+        });
+        if (next.updated) {
+          dynamicDirDegRef.current = next.angleDeg;
+          hasDynamicDirRef.current = true;
+          cfg.dynamicDirDeg = next.angleDeg;
+          if (cfg.rotationSource === 'direction') {
+            lastDirAnchorRef.current = { x, y };
+          }
+        }
+        if (
+          cfg.naturalPaintMode &&
+          cfg.rotationSource === 'direction' &&
+          twist !== undefined &&
+          Number.isFinite(twist)
+        ) {
+          twistDegRef.current = normalizeAngleDeg(twist);
+          cfg.twistDeg = twistDegRef.current;
+        }
       }
       ring.style.transform = formatCursorRingTransform(
         x,
@@ -282,7 +349,7 @@ export function useCanvasEffects({
         cfg.rotation,
         cfg.flipX,
         cfg.flipY,
-        effectiveTipAngle
+        computeEffectiveCursorAngleDeg(cfg)
       );
       if (ring.style.display !== 'block') {
         ring.style.display = 'block';
@@ -303,7 +370,14 @@ export function useCanvasEffects({
     const ro = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(updateRect) : null;
     ro?.observe(viewport);
 
-    const updateCursorRingCoords = (clientX: number, clientY: number, forceRefreshRect: boolean = false) => {
+    const updateCursorRingCoords = (
+      clientX: number,
+      clientY: number,
+      forceRefreshRect: boolean = false,
+      tiltX?: number,
+      tiltY?: number,
+      twist?: number
+    ) => {
       const ring = cursorRingRef.current;
       if (!ring) return;
 
@@ -315,6 +389,8 @@ export function useCanvasEffects({
 
       if (x < 0 || x > cachedRect.width || y < 0 || y > cachedRect.height) {
         lastPointerPosRef.current = null;
+        lastDirAnchorRef.current = null;
+        hasDynamicDirRef.current = false;
         ring.style.display = 'none';
         return;
       }
@@ -326,19 +402,33 @@ export function useCanvasEffects({
         return;
       }
 
-      showRingAtLocalPos(x, y);
+      showRingAtLocalPos(x, y, tiltX, tiltY, twist);
     };
 
     const handleWindowPointerMove = (e: PointerEvent) => {
-      updateCursorRingCoords(e.clientX, e.clientY, false);
+      if (
+        (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
+        shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
+      ) {
+        return;
+      }
+      updateCursorRingCoords(e.clientX, e.clientY, false, e.tiltX, e.tiltY, e.twist);
     };
 
     const handleViewportPointerEnterOrDown = (e: PointerEvent) => {
-      updateCursorRingCoords(e.clientX, e.clientY, true);
+      if (
+        (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
+        shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
+      ) {
+        return;
+      }
+      updateCursorRingCoords(e.clientX, e.clientY, true, e.tiltX, e.tiltY, e.twist);
     };
 
     const handlePointerLeave = () => {
       lastPointerPosRef.current = null;
+      lastDirAnchorRef.current = null;
+      hasDynamicDirRef.current = false;
       if (cursorRingRef.current) {
         cursorRingRef.current.style.display = 'none';
       }
@@ -357,7 +447,14 @@ export function useCanvasEffects({
         handlePointerLeave();
         return;
       }
-      updateCursorRingCoords(last.clientX, last.clientY, false);
+      updateCursorRingCoords(
+        last.clientX,
+        last.clientY,
+        false,
+        last.tiltX,
+        last.tiltY,
+        last.twist
+      );
     });
 
     return () => {
@@ -370,7 +467,7 @@ export function useCanvasEffects({
       viewport.removeEventListener('pointerenter', handleViewportPointerEnterOrDown);
       viewport.removeEventListener('pointerleave', handlePointerLeave);
     };
-  }, [isSpaceDown, isPanning, isRotating, isZoomDragging, isRotateModifier, isResizingBrush, heldModifierAction, viewportRef, tool, hasOpenDocument]);
+  }, [isSpaceDown, isPanning, isRotating, isZoomDragging, isRotateModifier, isResizingBrush, heldModifierAction, viewportRef, tool, isPaintUnfilled, hasOpenDocument]);
 
   // Dismiss quick palette on Escape and reset transient UI state on window blur / tab hide
   useEffect(() => {
@@ -417,6 +514,10 @@ export function useCanvasEffects({
         onUpdateRetouchSettings({
           size: Math.max(2, Math.min(300, Math.round(pendingSize))),
           hardness: Math.round(pendingHardness * 100),
+        });
+      } else if (isPaintUnfilled && onUpdateFillSettings) {
+        onUpdateFillSettings({
+          brushSize: Math.max(2, Math.min(300, Math.round(pendingSize))),
         });
       } else {
         onUpdateBrushSettings({ size: pendingSize, hardness: pendingHardness });
@@ -481,12 +582,15 @@ export function useCanvasEffects({
       document.body.style.cursor = '';
       document.body.style.userSelect = '';
     };
-  }, [isResizingBrush, onUpdateBrushSettings, onUpdateLiquifySettings, onUpdateRetouchSettings, tool, setIsResizingBrush]);
+  }, [isResizingBrush, isPaintUnfilled, onUpdateBrushSettings, onUpdateFillSettings, onUpdateLiquifySettings, onUpdateRetouchSettings, tool, setIsResizingBrush]);
 
   return {
     tipOutline,
     isCustomTip,
     isSquare,
+    isCursorRotating: cursorRotationSpec.enabled,
+    cursorOrientationOffsetDeg: cursorRotationSpec.orientationOffsetDeg,
+    thicknessRatio,
     cursorWidth,
     cursorHeight,
     totalAngleDeg,

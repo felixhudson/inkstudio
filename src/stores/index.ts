@@ -41,6 +41,9 @@ export type {
 export { useWorkspaceStore, workspaceStoreActions } from './useWorkspaceStore';
 export type { WorkspaceStoreState } from './useWorkspaceStore';
 
+export { useSubToolGroupStore, subToolGroupStoreActions } from './useSubToolGroupStore';
+export type { SubToolGroupStoreState } from './useSubToolGroupStore';
+
 export { useSubViewStore, subViewStoreActions } from './useSubViewStore';
 export type { SubViewStoreState, SubViewImageItem, SubViewTransform } from './useSubViewStore';
 

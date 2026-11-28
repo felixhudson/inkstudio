@@ -172,7 +172,8 @@ export function renderFrame(
       scenePP.surfaces[scenePP.activeIndex].texture,
       viewportW,
       viewportH,
-      _options.softProof
+      _options.softProof,
+      Boolean(_options.valueCheck)
     );
   } else if (
     scenePP &&
@@ -376,7 +377,8 @@ export function renderFrame(
       scenePP.surfaces[scenePP.activeIndex].texture,
       viewportW,
       viewportH,
-      _options.softProof
+      _options.softProof,
+      Boolean(_options.valueCheck)
     );
   } else {
     // Safe fallback when offscreen FBOs are unsupported in a minimal WebGL context

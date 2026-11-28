@@ -161,12 +161,37 @@ export function resetAndClearOffscreenDraftCanvas(
 export function abortActiveStrokeSession(
   params: Pick<
     UseBrushStrokeSessionParams,
-    'isDrawingRef' | 'effectiveDraftCanvasRef' | 'activeTileGridRef' | 'interactionRef'
+    | 'isDrawingRef'
+    | 'effectiveDraftCanvasRef'
+    | 'activeTileGridRef'
+    | 'interactionRef'
+    | 'onQuickShapePreviewChangeRef'
   >,
   state: StrokeSessionState,
   clearPredictedCanvas: () => void,
   emitConstraintAxisChange: (axis: ConstraintAxis | null) => void
 ): void {
+  if (state.quickShapeHoldTimer !== null) {
+    clearTimeout(state.quickShapeHoldTimer);
+    state.quickShapeHoldTimer = null;
+  }
+  if (state.quickShapeRafId !== null) {
+    cancelAnimationFrame(state.quickShapeRafId);
+    state.quickShapeRafId = null;
+  }
+  if (state.quickShapeKeyCleanup) {
+    state.quickShapeKeyCleanup();
+    state.quickShapeKeyCleanup = null;
+  }
+  const hadQuickShape = state.quickShapeSession !== null;
+  state.quickShapeSession = null;
+  state.quickShapeHoldAnchor = null;
+  state.quickShapeRawTravelDist = 0;
+  state.quickShapeLastPointerPos = null;
+  state.quickShapePendingDrag = null;
+  if (hadQuickShape) {
+    params.onQuickShapePreviewChangeRef?.current?.(null);
+  }
   if (!params.isDrawingRef.current) return;
   if (state.drawRafId !== null) {
     cancelAnimationFrame(state.drawRafId);

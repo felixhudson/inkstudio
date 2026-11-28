@@ -20,6 +20,10 @@ import {
   executeLassoFillOnTileGrid,
 } from '../../utils/floodFill';
 import {
+  executeEncloseAndFillOnTileGrid,
+  executePaintUnfilledAreaOnTileGrid,
+} from '../../utils/smartLineFill';
+import {
   LiquifySubStep,
   LiquifyWarpField,
   createLiquifySelectionMask,
@@ -54,6 +58,15 @@ export interface FrameDragPreview {
   mode: 'create' | 'divide';
   start: Point2D;
   end: Point2D;
+}
+
+export interface LassoFillPreview {
+  points: Point2D[];
+  color: string;
+  opacity: number;
+  isTransparentInk: boolean;
+  mode?: 'lasso' | 'enclose-and-fill' | 'paint-unfilled';
+  brushSize?: number;
 }
 
 export interface UseShapeAndFillToolsParams {
@@ -97,6 +110,7 @@ export interface UseShapeAndFillToolsResult {
   setActiveBalloon: React.Dispatch<React.SetStateAction<SpeechBalloon | null>>;
   frameDragPreview: FrameDragPreview | null;
   shapeDragPreview: ShapeDragPreview | null;
+  lassoFillPreview: LassoFillPreview | null;
   openLayerForEditing: (layer: LayerItem) => boolean;
   isPipetteSamplingRef: React.MutableRefObject<boolean>;
   handleSampleColor: (pt: { x: number; y: number }) => void;
@@ -170,10 +184,12 @@ export function useShapeAndFillTools({
   const [editingBalloonLayerId, setEditingBalloonLayerId] = useState<string | null>(null);
   const [frameDragPreview, setFrameDragPreview] = useState<FrameDragPreview | null>(null);
   const [shapeDragPreview, setShapeDragPreview] = useState<ShapeDragPreview | null>(null);
+  const [lassoFillPreview, setLassoFillPreview] = useState<LassoFillPreview | null>(null);
 
   const isPipetteSamplingRef = useRef<boolean>(false);
   const liquifyPersistentRef = useRef<PersistentLiquifyWarpSession | null>(null);
   const lassoFillPointsRef = useRef<Array<{ x: number; y: number }>>([]);
+  const activeSmartFillModeRef = useRef<'lasso' | 'enclose-and-fill' | 'paint-unfilled' | null>(null);
   const frameStartRef = useRef<{ x: number; y: number } | null>(null);
   const shapeDragRef = useRef<{
     start: { x: number; y: number };
@@ -232,6 +248,41 @@ export function useShapeAndFillTools({
       window.removeEventListener('keyup', handleKeyUp);
     };
   }, [shapeDragPreview]);
+
+  // Cancel active Lasso / Smart Line Fill drag on Escape or when switching tool/method
+  useEffect(() => {
+    const cancelLassoFill = () => {
+      if (lassoFillPointsRef.current.length > 0 || activeSmartFillModeRef.current !== null) {
+        lassoFillPointsRef.current = [];
+        activeSmartFillModeRef.current = null;
+        setLassoFillPreview(null);
+      }
+    };
+    const unsub = useToolStore.subscribe(() => {
+      const s = useToolStore.getState();
+      const activeMode = activeSmartFillModeRef.current;
+      if (
+        s.tool !== 'fill' ||
+        (activeMode !== null && s.fillSettings.method !== activeMode) ||
+        (s.fillSettings.method !== 'lasso' &&
+          s.fillSettings.method !== 'enclose-and-fill' &&
+          s.fillSettings.method !== 'paint-unfilled')
+      ) {
+        cancelLassoFill();
+      }
+    });
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape' && lassoFillPointsRef.current.length > 0) {
+        ev.preventDefault();
+        cancelLassoFill();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      unsub();
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, []);
 
   const openLayerForEditing = useCallback(
     (layer: LayerItem): boolean => {
@@ -644,13 +695,35 @@ export function useShapeAndFillTools({
           return true;
         }
 
-        if (fillSettings.method === 'lasso') {
+        if (
+          fillSettings.method === 'lasso' ||
+          fillSettings.method === 'enclose-and-fill' ||
+          fillSettings.method === 'paint-unfilled'
+        ) {
+          const isTransparentInk = useToolStore.getState().isTransparentColor;
+          const isBg = activeLayerId === 'layer-bg' || activeLayerId.startsWith('layer-bg');
+          if (fillSettings.method === 'paint-unfilled' && isTransparentInk && !isBg) {
+            showToast?.('Switch off Transparent Ink (C) to paint unfilled areas');
+            return true;
+          }
           try {
             (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
           } catch {
             // Ignore capture errors in synthetic events
           }
+          activeSmartFillModeRef.current = fillSettings.method;
           lassoFillPointsRef.current = [pt];
+          setLassoFillPreview({
+            points: [pt],
+            color: primaryColor,
+            opacity: Math.max(0, Math.min(1, fillSettings.opacity ?? 1)),
+            isTransparentInk,
+            mode: fillSettings.method,
+            brushSize:
+              fillSettings.method === 'paint-unfilled'
+                ? Math.max(2, Math.min(300, fillSettings.brushSize ?? 24))
+                : undefined,
+          });
           return true;
         }
 
@@ -921,10 +994,30 @@ export function useShapeAndFillTools({
 
       if (
         tool === 'fill' &&
-        fillSettings.method === 'lasso' &&
+        (fillSettings.method === 'lasso' ||
+          fillSettings.method === 'enclose-and-fill' ||
+          fillSettings.method === 'paint-unfilled') &&
         lassoFillPointsRef.current.length > 0
       ) {
-        lassoFillPointsRef.current.push(getCanvasCoords(e));
+        const pt = getCanvasCoords(e);
+        const pts = lassoFillPointsRef.current;
+        const last = pts[pts.length - 1];
+        const minSpacing = fillSettings.method === 'paint-unfilled' ? 1.0 : 1.5;
+        if (!last || Math.hypot(pt.x - last.x, pt.y - last.y) >= minSpacing) {
+          pts.push(pt);
+          const ts = useToolStore.getState();
+          setLassoFillPreview({
+            points: [...pts],
+            color: ts.primaryColor,
+            opacity: Math.max(0, Math.min(1, ts.fillSettings.opacity ?? 1)),
+            isTransparentInk: ts.isTransparentColor,
+            mode: fillSettings.method,
+            brushSize:
+              fillSettings.method === 'paint-unfilled'
+                ? Math.max(2, Math.min(300, ts.fillSettings.brushSize ?? 24))
+                : undefined,
+          });
+        }
         return true;
       }
 
@@ -1093,16 +1186,24 @@ export function useShapeAndFillTools({
 
       if (
         tool === 'fill' &&
-        fillSettings.method === 'lasso' &&
-        lassoFillPointsRef.current.length >= 3
+        (fillSettings.method === 'lasso' ||
+          fillSettings.method === 'enclose-and-fill' ||
+          fillSettings.method === 'paint-unfilled') &&
+        lassoFillPointsRef.current.length > 0
       ) {
         try {
           (e.currentTarget as HTMLElement)?.releasePointerCapture?.(e.pointerId);
         } catch {
           // Ignore release errors
         }
+        const activeMethod = activeSmartFillModeRef.current ?? fillSettings.method;
         const pts = [...lassoFillPointsRef.current];
         lassoFillPointsRef.current = [];
+        activeSmartFillModeRef.current = null;
+        setLassoFillPreview(null);
+        if (activeMethod !== 'paint-unfilled' && pts.length < 3) {
+          return true;
+        }
         flushPendingHistoryTasks?.();
         if (
           !activeLayerId ||
@@ -1115,6 +1216,11 @@ export function useShapeAndFillTools({
         }
 
         const grid = documentStore.getActiveTileGrid();
+        if (activeLayer.alphaLocked && !grid.hasLayerTiles(activeLayerId)) {
+          showToast?.('Alpha Lock is enabled on an empty layer');
+          return true;
+        }
+
         const isBg = activeLayerId === 'layer-bg' || activeLayerId.startsWith('layer-bg');
         const isMono =
           !isBg && (colorMode === 'monochrome' || activeLayer.expressionColor === 'monochrome');
@@ -1124,22 +1230,77 @@ export function useShapeAndFillTools({
           : null;
         const isTransparentInk = useToolStore.getState().isTransparentColor;
         const effectiveFillColor = isTransparentInk ? 'rgba(0,0,0,0)' : primaryColor;
+        const fillOpacity = Math.max(0, Math.min(1, fillSettings.opacity ?? 1));
 
-        const res = executeLassoFillOnTileGrid({
-          grid,
-          targetLayerId: activeLayerId,
-          dimensions,
-          polygon: pts,
-          fillColorHex: effectiveFillColor,
-          targetFormat,
-          alphaLocked: Boolean(activeLayer.alphaLocked),
-          selectionMask: selMask,
-        });
+        let res: { dirtyRect: DirtyRect | null; modified: boolean; tileDeltas: TileDelta[] };
+        let historyLabel: string;
+
+        if (activeMethod === 'enclose-and-fill') {
+          res = executeEncloseAndFillOnTileGrid({
+            grid,
+            targetLayerId: activeLayerId,
+            layers,
+            dimensions,
+            polygon: pts,
+            fillColorHex: effectiveFillColor,
+            tolerance: fillSettings.tolerance ?? 32,
+            referMode: fillSettings.smartReferMode ?? 'refer-reference',
+            targetMode: fillSettings.encloseTarget ?? 'all-enclosed',
+            targetFormat,
+            options: {
+              closeGap: fillSettings.smartCloseGap ?? 10,
+              areaScale: fillSettings.smartAreaScale ?? 1,
+              antiAlias: fillSettings.antiAlias ?? true,
+              selectionMask: selMask,
+              alphaLocked: Boolean(activeLayer.alphaLocked),
+              opacity: fillOpacity,
+            },
+          });
+          historyLabel = isTransparentInk ? 'Enclose & Erase' : 'Enclose & Fill';
+          if (!res.modified) {
+            showToast?.('No closed outline found — try increasing Close Gap or check Reference Layer');
+          }
+        } else if (activeMethod === 'paint-unfilled') {
+          res = executePaintUnfilledAreaOnTileGrid({
+            grid,
+            targetLayerId: activeLayerId,
+            layers,
+            dimensions,
+            strokePoints: pts,
+            brushSize: Math.max(2, Math.min(300, fillSettings.brushSize ?? 24)),
+            fillColorHex: effectiveFillColor,
+            tolerance: fillSettings.tolerance ?? 32,
+            referMode: fillSettings.smartReferMode ?? 'refer-reference',
+            targetFormat,
+            options: {
+              closeGap: fillSettings.smartCloseGap ?? 10,
+              areaScale: fillSettings.smartAreaScale ?? 1,
+              antiAlias: fillSettings.antiAlias ?? true,
+              selectionMask: selMask,
+              alphaLocked: Boolean(activeLayer.alphaLocked),
+              opacity: fillOpacity,
+            },
+          });
+          historyLabel = 'Paint Unfilled Area';
+        } else {
+          res = executeLassoFillOnTileGrid({
+            grid,
+            targetLayerId: activeLayerId,
+            dimensions,
+            polygon: pts,
+            fillColorHex: effectiveFillColor,
+            targetFormat,
+            alphaLocked: Boolean(activeLayer.alphaLocked),
+            selectionMask: selMask,
+            opacity: fillOpacity,
+          });
+          historyLabel = isTransparentInk ? 'Lasso Erase' : 'Lasso Fill';
+        }
 
         if (res.modified && res.tileDeltas.length > 0) {
           pushHistoryStep(
             'fill',
-            isTransparentInk ? 'Lasso Erase' : 'Lasso Fill',
+            historyLabel,
             null,
             null,
             activeLayerId,
@@ -1283,6 +1444,7 @@ export function useShapeAndFillTools({
     setActiveBalloon,
     frameDragPreview,
     shapeDragPreview,
+    lassoFillPreview,
     openLayerForEditing,
     isPipetteSamplingRef,
     handleSampleColor,

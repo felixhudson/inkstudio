@@ -5,6 +5,7 @@ import {
   CanvasSelection,
   LayerItem,
   ToolType,
+  TransformMode,
   TransformSession,
 } from '../types/editor';
 import { ModifierAction } from '../types/settings';
@@ -18,14 +19,34 @@ import { importBrushFile, isSupportedBrushFileName } from '../utils/inkbBrushFor
 import { TonalCorrectionType } from '../utils/tonalEngine';
 import {
   SPRING_LOADED_HOLD_MS,
+  SpringLoadedSubToolController,
   SpringLoadedToolController,
+  KeyboardEventLike,
+  buildSubToolShortcutCommands,
   shortcutManager,
 } from '../utils/shortcutManager';
+import {
+  CUSTOM_BRUSHES_CHANGED_EVENT,
+  getCachedCustomBrushes,
+  loadCustomBrushes,
+} from '../utils/brushStorage';
+import {
+  activateSubToolGroup,
+  activateSubToolPreset,
+  stepMainTool,
+  stepSubTool,
+  stepSubToolGroup,
+} from '../utils/subToolNavigation';
+import {
+  subscribeNativeOsHotkeys,
+  syncNativeOsHotkeys,
+} from '../utils/nativeOsHotkeys';
 import {
   documentStoreActions,
   selectIsAnyModalOpen,
   toolStoreActions,
   uiStoreActions,
+  useSubToolGroupStore,
   useToolStore,
   useUiStore,
   workspaceStoreActions,
@@ -61,7 +82,8 @@ export interface GlobalShortcutListenerProps {
   handleMoveSelectionToNewLayer: () => void;
   handleCopySelectionToNewLayer: () => void;
   handleGroupSelectedLayers: () => void;
-  handleStartTransform: () => void;
+  handleStartTransform: (initialMode?: TransformMode) => void;
+  setTransformSession?: React.Dispatch<React.SetStateAction<TransformSession | null>>;
   handleSelectAll: () => void;
   handleDeselect: () => void;
   handleInvertSelection: () => void;
@@ -72,6 +94,7 @@ export interface GlobalShortcutListenerProps {
   zoomIn?: () => void;
   zoomOut?: () => void;
   resetZoomAndCenter?: () => void;
+  resetZoomTo100?: () => void;
   resetRotation?: () => void;
   toggleFlipHorizontal: () => void;
   toggleFlipVertical: () => void;
@@ -90,13 +113,17 @@ const NON_REPEATABLE_COMMANDS = new Set<string>([
   'color.transparent',
   'view.flipHorizontal',
   'view.flipVertical',
+  'view.valueCheck',
+  'view.navigatorValueMode',
   'view.togglePalettes',
+  'view.toggleQuickBrushPanel',
   'view.toggleLeftPanel',
   'view.softProof',
   'view.gamutWarning',
   'view.straightRuler',
   'view.perspectiveRuler',
   'view.perspectiveSnap',
+  'view.zoomActualSize',
   'anim.toggleTimeline',
   'app.preferences',
   'file.new',
@@ -151,11 +178,42 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
     propsRef.current = props;
 
     const springControllerRef = useRef(new SpringLoadedToolController(SPRING_LOADED_HOLD_MS));
+    const subToolSpringControllerRef = useRef(
+      new SpringLoadedSubToolController(SPRING_LOADED_HOLD_MS)
+    );
     const activeModHoldRef = useRef<{
       modKey: 'Alt' | 'Control' | 'Shift';
       prevTool: ToolType;
       tempTool: ToolType;
     } | null>(null);
+
+    const shortcuts = useUiStore((s) => s.appSettings.shortcuts);
+    const customSubToolGroups = useSubToolGroupStore((s) => s.groups);
+
+    // Sync dynamic subtool / custom group shortcut commands & native Windows OS-key bindings
+    useEffect(() => {
+      let active = true;
+      const syncDynamicAndNative = () => {
+        if (!active) return;
+        const dynamicCommands = buildSubToolShortcutCommands(
+          getCachedCustomBrushes(),
+          useSubToolGroupStore.getState().groups
+        );
+        shortcutManager.setDynamicCommands(dynamicCommands);
+        const currentShortcuts = useUiStore.getState().appSettings.shortcuts;
+        shortcutManager.setOverrides(currentShortcuts);
+        syncNativeOsHotkeys(shortcutManager.getCommands(), currentShortcuts);
+      };
+
+      syncDynamicAndNative();
+      void loadCustomBrushes().then(syncDynamicAndNative);
+
+      window.addEventListener(CUSTOM_BRUSHES_CHANGED_EVENT, syncDynamicAndNative);
+      return () => {
+        active = false;
+        window.removeEventListener(CUSTOM_BRUSHES_CHANGED_EVENT, syncDynamicAndNative);
+      };
+    }, [shortcuts, customSubToolGroups]);
 
     // Flush debounced brush settings on window close/unmount
     useEffect(() => {
@@ -192,6 +250,18 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             Math.min(300, Math.round(stepBrushSizePreset(toolState.retouchSettings.size, dir)))
           );
           toolStoreActions.updateRetouchSettings({ size: nextSize });
+        } else if (
+          toolState.tool === 'fill' &&
+          toolState.fillSettings.method === 'paint-unfilled'
+        ) {
+          const nextSize = Math.max(
+            2,
+            Math.min(
+              300,
+              Math.round(stepBrushSizePreset(toolState.fillSettings.brushSize ?? 24, dir))
+            )
+          );
+          toolStoreActions.updateFillSettings({ brushSize: nextSize });
         } else if (toolState.tool === 'shape') {
           const nextWidth = Math.max(
             1,
@@ -224,6 +294,14 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         'view.togglePalettes': () => {
           if (!propsRef.current.textSession) workspaceStoreActions.togglePalettesHidden();
         },
+        'view.toggleQuickBrushPanel': () => {
+          if (!propsRef.current.textSession) {
+            const visible = workspaceStoreActions.toggleQuickBrushPanelVisible();
+            propsRef.current.showToast(
+              visible ? 'Quick Brush Panel: Shown' : 'Quick Brush Panel: Hidden'
+            );
+          }
+        },
         'view.toggleLeftPanel': () => {
           if (!propsRef.current.textSession) uiStoreActions.toggleLeftPanelHidden();
         },
@@ -232,6 +310,24 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         },
         'view.gamutWarning': () => {
           if (propsRef.current.hasOpenDocument) documentStoreActions.toggleGamutWarning();
+        },
+        'view.valueCheck': () => {
+          if (!propsRef.current.hasOpenDocument) return;
+          const enabled = documentStoreActions.toggleValueCheck();
+          propsRef.current.showToast(
+            enabled ? 'Value Check (Live B/W): ON' : 'Value Check (Live B/W): OFF'
+          );
+        },
+        'view.navigatorValueMode': () => {
+          if (!propsRef.current.hasOpenDocument) return;
+          const nextMode = workspaceStoreActions.cycleNavigatorPreviewMode();
+          const label =
+            nextMode === 'bw'
+              ? 'Live B/W Tone'
+              : nextMode === 'split'
+              ? 'Split View (Color | B/W)'
+              : 'Color';
+          propsRef.current.showToast(`Navigator Preview: ${label}`);
         },
         'anim.toggleTimeline': () => {
           const p = propsRef.current;
@@ -286,14 +382,70 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         'edit.delete': () => {
           const p = propsRef.current;
           if (!p.hasOpenDocument) return;
+          if (p.transformSession?.active) {
+            if (
+              p.transformSession.mode === 'puppet' &&
+              p.transformSession.puppet?.selectedPinId &&
+              p.setTransformSession
+            ) {
+              const delId = p.transformSession.puppet.selectedPinId;
+              p.setTransformSession((prev) => {
+                if (!prev?.puppet) return prev;
+                const nextPins = prev.puppet.pins.filter((pin) => pin.id !== delId);
+                return {
+                  ...prev,
+                  puppet: {
+                    ...prev.puppet,
+                    pins: nextPins,
+                    selectedPinId: nextPins.length > 0 ? nextPins[nextPins.length - 1].id : null,
+                  },
+                };
+              });
+            } else if (
+              p.transformSession.mode === 'cage' &&
+              p.transformSession.cage?.selectedPointId &&
+              p.setTransformSession
+            ) {
+              const delId = p.transformSession.cage.selectedPointId;
+              p.setTransformSession((prev) => {
+                if (!prev?.cage) return prev;
+                if (prev.cage.closed && prev.cage.points.length <= 3) return prev;
+                return {
+                  ...prev,
+                  cage: {
+                    ...prev.cage,
+                    points: prev.cage.points.filter((pt) => pt.id !== delId),
+                    selectedPointId: null,
+                  },
+                };
+              });
+            }
+            return;
+          }
           if (p.selection) p.handleClearSelection();
           else p.handleDeleteSelectedLayer();
         },
         'edit.transform': () => {
-          if (propsRef.current.hasOpenDocument) propsRef.current.handleStartTransform();
+          if (propsRef.current.hasOpenDocument) propsRef.current.handleStartTransform('affine');
+        },
+        'edit.puppetWarp': () => {
+          if (propsRef.current.hasOpenDocument) propsRef.current.handleStartTransform('puppet');
+        },
+        'edit.cageTransform': () => {
+          if (propsRef.current.hasOpenDocument) propsRef.current.handleStartTransform('cage');
         },
         'edit.selectAll': () => {
-          if (propsRef.current.hasOpenDocument) propsRef.current.handleSelectAll();
+          if (!propsRef.current.hasOpenDocument) return;
+          const toolState = useToolStore.getState();
+          if (
+            toolState.tool === 'gradient' &&
+            toolState.gradientSettings.type === 'mesh' &&
+            toolState.activeGradientMesh
+          ) {
+            toolStoreActions.selectAllActiveGradientMeshNodes();
+            return;
+          }
+          propsRef.current.handleSelectAll();
         },
         'edit.deselect': () => {
           if (propsRef.current.hasOpenDocument) propsRef.current.handleDeselect();
@@ -347,6 +499,9 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         'view.zoomIn': () => propsRef.current.zoomIn?.(),
         'view.zoomOut': () => propsRef.current.zoomOut?.(),
         'view.resetZoom': () => propsRef.current.resetZoomAndCenter?.(),
+        'view.zoomActualSize': () => {
+          if (propsRef.current.hasOpenDocument) propsRef.current.resetZoomTo100?.();
+        },
         'view.resetRotation': () => propsRef.current.resetRotation?.(),
         'view.flipHorizontal': () => {
           const p = propsRef.current;
@@ -393,6 +548,42 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             toolStoreActions.selectTool('3d');
           }
         },
+        'tool.prevSubTool': () => {
+          const res = stepSubTool(-1, getCachedCustomBrushes());
+          if (res) propsRef.current.showToast(`Sub Tool: ${res.name}`);
+        },
+        'tool.nextSubTool': () => {
+          const res = stepSubTool(1, getCachedCustomBrushes());
+          if (res) propsRef.current.showToast(`Sub Tool: ${res.name}`);
+        },
+        'tool.prevTool': () => {
+          const res = stepMainTool(-1, propsRef.current.hasOpenDocument);
+          propsRef.current.showToast(`Tool: ${res.label}`);
+        },
+        'tool.nextTool': () => {
+          const res = stepMainTool(1, propsRef.current.hasOpenDocument);
+          propsRef.current.showToast(`Tool: ${res.label}`);
+        },
+        'tool.prevSubToolGroup': () => {
+          const res = stepSubToolGroup(-1, getCachedCustomBrushes());
+          if (res) {
+            propsRef.current.showToast(
+              res.activatedBrushName
+                ? `Group: ${res.groupName} · ${res.activatedBrushName}`
+                : `Group: ${res.groupName}`
+            );
+          }
+        },
+        'tool.nextSubToolGroup': () => {
+          const res = stepSubToolGroup(1, getCachedCustomBrushes());
+          if (res) {
+            propsRef.current.showToast(
+              res.activatedBrushName
+                ? `Group: ${res.groupName} · ${res.activatedBrushName}`
+                : `Group: ${res.groupName}`
+            );
+          }
+        },
         'tool.brushSizeDown': () => stepBrush(-1),
         'tool.brushSizeUp': () => stepBrush(1),
         'color.swap': () => toolStoreActions.swapColors(),
@@ -423,6 +614,108 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         }
       };
 
+      const restoreSubToolSnapshot = (
+        restored: { tool: ToolType; presetId: string } | null
+      ) => {
+        if (!restored) return;
+        if (restored.tool === 'brush' || restored.tool === 'decoration') {
+          activateSubToolPreset(restored.presetId, getCachedCustomBrushes());
+        } else {
+          toolStoreActions.selectTool(restored.tool);
+        }
+      };
+
+      const dispatchShortcutCommandDown = (
+        e: KeyboardEventLike,
+        preventDefault?: () => void
+      ): boolean => {
+        const p = propsRef.current;
+        const uiState = useUiStore.getState();
+        const overrides = uiState.appSettings.shortcuts;
+        shortcutManager.setOverrides(overrides);
+        const matched = shortcutManager.matchEvent(e, overrides);
+        if (!matched) return false;
+
+        // Guard special contextual exceptions before preventDefault
+        if (matched.id === 'edit.copy' || matched.id === 'edit.cut') {
+          const textSel = window.getSelection()?.toString();
+          if (textSel && textSel.length > 0) return false;
+        }
+        if (
+          (matched.id === 'view.togglePalettes' ||
+            matched.id === 'view.toggleQuickBrushPanel' ||
+            matched.id === 'view.toggleLeftPanel') &&
+          p.textSession
+        ) {
+          return false;
+        }
+        if (
+          (matched.id === 'view.flipHorizontal' || matched.id === 'view.flipVertical') &&
+          p.isSpaceDown
+        ) {
+          return false;
+        }
+
+        // Direct SubTool shortcut (with spring-loaded hold-to-revert support)
+        if (matched.subToolPresetId) {
+          if (e.repeat) return true;
+          clearModHold();
+          preventDefault?.();
+          const toolState = useToolStore.getState();
+          const activated = subToolSpringControllerRef.current.handleSubToolKeyDown(
+            e.code || matched.id,
+            matched.subToolPresetId,
+            toolState.tool,
+            toolState.activePresetId
+          );
+          if (activated) {
+            const res = activateSubToolPreset(matched.subToolPresetId, getCachedCustomBrushes());
+            if (res) p.showToast(`Sub Tool: ${res.name}`);
+          }
+          return true;
+        }
+
+        // Direct Custom / Built-in SubTool Group shortcut
+        if (matched.subToolGroupId) {
+          if (e.repeat) return true;
+          clearModHold();
+          preventDefault?.();
+          const res = activateSubToolGroup(matched.subToolGroupId, getCachedCustomBrushes());
+          if (res) {
+            p.showToast(
+              res.activatedBrushName
+                ? `Group: ${res.groupName} · ${res.activatedBrushName}`
+                : `Group: ${res.groupName}`
+            );
+          }
+          return true;
+        }
+
+        if (matched.springLoaded && matched.toolId) {
+          if (e.repeat) return true;
+          preventDefault?.();
+          const currentTool = useToolStore.getState().tool;
+          const nextTool = springControllerRef.current.handleToolKeyDown(
+            e.code || matched.id,
+            matched.toolId,
+            currentTool
+          );
+          if (nextTool) {
+            toolStoreActions.selectTool(nextTool);
+          }
+          return true;
+        }
+
+        if (e.repeat && NON_REPEATABLE_COMMANDS.has(matched.id)) {
+          return true;
+        }
+
+        clearModHold();
+        preventDefault?.();
+        shortcutManager.executeCommand(matched.id);
+        return true;
+      };
+
       const handleKeyDown = (e: KeyboardEvent) => {
         const p = propsRef.current;
         const uiState = useUiStore.getState();
@@ -440,7 +733,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
           !p.isSelectionPenDrawingRef.current
         ) {
           const onlyAlt = e.key === 'Alt' && !e.ctrlKey && !e.metaKey && !e.shiftKey;
-          const onlyCtrl = e.key === 'Control' && !e.altKey && !e.shiftKey;
+          const onlyCtrl = e.key === 'Control' && !e.metaKey && !e.altKey && !e.shiftKey;
           const onlyShift = e.key === 'Shift' && !e.ctrlKey && !e.metaKey && !e.altKey;
 
           let action: ModifierAction = 'none';
@@ -462,7 +755,8 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
             const reserveAltForActiveTool =
               modKey === 'Alt' &&
               tempTool === 'pipette' &&
-              ((curState.tool === 'retouch' && curState.retouchSettings.mode === 'clone-stamp') ||
+              (Boolean(p.transformSession?.active) ||
+                (curState.tool === 'retouch' && curState.retouchSettings.mode === 'clone-stamp') ||
                 curState.tool === 'pen' ||
                 curState.tool === '3d');
             if (reserveAltForActiveTool) {
@@ -489,58 +783,14 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
           (e.code === 'Space' ||
             e.key === ' ' ||
             (activeModHoldRef.current.modKey === 'Alt' && (e.ctrlKey || e.metaKey || e.shiftKey)) ||
-            (activeModHoldRef.current.modKey === 'Control' && (e.altKey || e.shiftKey)) ||
+            (activeModHoldRef.current.modKey === 'Control' && (e.altKey || e.shiftKey || e.metaKey)) ||
             (activeModHoldRef.current.modKey === 'Shift' && (e.ctrlKey || e.metaKey || e.altKey)))
         ) {
           clearModHold();
         }
 
-        // 2. Match against centralized ShortcutManager (live overrides read imperatively!)
-        const overrides = uiState.appSettings.shortcuts;
-        shortcutManager.setOverrides(overrides);
-        const matched = shortcutManager.matchEvent(e, overrides);
-
-        if (matched) {
-          // Guard special contextual exceptions before preventDefault
-          if (matched.id === 'edit.copy' || matched.id === 'edit.cut') {
-            const textSel = window.getSelection()?.toString();
-            if (textSel && textSel.length > 0) return;
-          }
-          if (
-            (matched.id === 'view.togglePalettes' || matched.id === 'view.toggleLeftPanel') &&
-            p.textSession
-          ) {
-            return;
-          }
-          if (
-            (matched.id === 'view.flipHorizontal' || matched.id === 'view.flipVertical') &&
-            p.isSpaceDown
-          ) {
-            return;
-          }
-
-          if (matched.springLoaded && matched.toolId) {
-            if (e.repeat) return;
-            e.preventDefault();
-            const currentTool = useToolStore.getState().tool;
-            const nextTool = springControllerRef.current.handleToolKeyDown(
-              e.code || matched.id,
-              matched.toolId,
-              currentTool
-            );
-            if (nextTool) {
-              toolStoreActions.selectTool(nextTool);
-            }
-            return;
-          }
-
-          if (e.repeat && NON_REPEATABLE_COMMANDS.has(matched.id)) {
-            return;
-          }
-
-          clearModHold();
-          e.preventDefault();
-          shortcutManager.executeCommand(matched.id);
+        // 2. Match against centralized ShortcutManager (static + dynamic subtools + OS/Win keys)
+        if (dispatchShortcutCommandDown(e, () => e.preventDefault())) {
           return;
         }
 
@@ -560,27 +810,45 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
         } else if (key === 'enter') {
           if (p.transformSession?.active) {
             e.preventDefault();
+            if (
+              p.transformSession.mode === 'cage' &&
+              p.transformSession.cage &&
+              !p.transformSession.cage.closed &&
+              p.transformSession.cage.points.length >= 3 &&
+              p.setTransformSession
+            ) {
+              p.setTransformSession((prev) =>
+                prev?.cage
+                  ? { ...prev, cage: { ...prev.cage, closed: true, phase: 'deform' } }
+                  : prev
+              );
+              return;
+            }
             p.handleApplyTransform();
           }
         }
       };
 
       const handleKeyUp = (e: KeyboardEvent) => {
-        // 1. Release spring-loaded tool hold (> 250ms or used while held)
-        const restored = springControllerRef.current.handleKeyUp(
-          e.code,
-          useToolStore.getState().tool
-        );
+        // 1. Release spring-loaded tool & subtool holds (> 250ms or used while held)
+        const curToolState = useToolStore.getState();
+        const restored = springControllerRef.current.handleKeyUp(e.code, curToolState.tool);
         if (restored) {
           toolStoreActions.selectTool(restored);
         }
+        const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
+          e.code,
+          curToolState.tool,
+          curToolState.activePresetId
+        );
+        restoreSubToolSnapshot(restoredSub);
 
         // 2. Release temporary modifier-key tool hold
         const mod = activeModHoldRef.current;
         if (mod) {
           const released =
             (mod.modKey === 'Alt' && (e.key === 'Alt' || !e.altKey)) ||
-            (mod.modKey === 'Control' && (e.key === 'Control' || (!e.ctrlKey && !e.metaKey))) ||
+            (mod.modKey === 'Control' && (e.key === 'Control' || !e.ctrlKey)) ||
             (mod.modKey === 'Shift' && (e.key === 'Shift' || !e.shiftKey));
           if (released) {
             if (mod.modKey === 'Alt') e.preventDefault();
@@ -591,21 +859,54 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
 
       const handlePointerDownMarkUsed = () => {
         springControllerRef.current.markUsedWhileHeld();
+        subToolSpringControllerRef.current.markUsedWhileHeld();
       };
 
       const handleWindowBlur = () => {
-        const restored = springControllerRef.current.cancel(useToolStore.getState().tool);
+        const curToolState = useToolStore.getState();
+        const restored = springControllerRef.current.cancel(curToolState.tool);
         if (restored) {
           toolStoreActions.selectTool(restored);
         }
+        const restoredSub = subToolSpringControllerRef.current.cancel(
+          curToolState.tool,
+          curToolState.activePresetId
+        );
+        restoreSubToolSnapshot(restoredSub);
         clearModHold();
       };
+
+      // Subscribe to native Windows OS-key (Win-key) hotkeys delivered by Tauri backend
+      const unsubNativeOsHotkeys = subscribeNativeOsHotkeys((ev) => {
+        if (ev.isRecording) return;
+        const p = propsRef.current;
+        const uiState = useUiStore.getState();
+        const isModalOpen =
+          selectIsAnyModalOpen(uiState, p.isHostModalOpen) || uiState.isLoadingFile;
+        if (ev.phase === 'keyup') {
+          const curToolState = useToolStore.getState();
+          const restored = springControllerRef.current.handleKeyUp(ev.code, curToolState.tool);
+          if (restored) toolStoreActions.selectTool(restored);
+          const restoredSub = subToolSpringControllerRef.current.handleKeyUp(
+            ev.code,
+            curToolState.tool,
+            curToolState.activePresetId
+          );
+          restoreSubToolSnapshot(restoredSub);
+          return;
+        }
+        if (isModalOpen || isEditableTarget(document.activeElement)) {
+          return;
+        }
+        dispatchShortcutCommandDown(ev);
+      });
 
       window.addEventListener('keydown', handleKeyDown);
       window.addEventListener('keyup', handleKeyUp);
       window.addEventListener('pointerdown', handlePointerDownMarkUsed, true);
       window.addEventListener('blur', handleWindowBlur);
       return () => {
+        unsubNativeOsHotkeys();
         window.removeEventListener('keydown', handleKeyDown);
         window.removeEventListener('keyup', handleKeyUp);
         window.removeEventListener('pointerdown', handlePointerDownMarkUsed, true);

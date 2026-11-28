@@ -240,6 +240,152 @@ export function selectionToMask(
   return mask;
 }
 
+export interface StrokeSelectionMaskSpec {
+  mask: Uint8Array | null;
+  bounds: { x: number; y: number; width: number; height: number };
+  maskWidth?: number;
+  maskHeight?: number;
+}
+
+/**
+ * Builds a selection mask specification suitable for `SparseTileGrid.compositeStrokeToTiles`.
+ * - For existing full-canvas masks (`selection.mask`), passes the full mask with `maskWidth`/`maskHeight`.
+ * - For rectangular selections, returns a zero-allocation bounds-only spec (`mask: null`).
+ * - For regular lasso (`type === 'lasso'`) and `svgPath` selections, rasterizes only the
+ *   intersection of `dirtyRect` and `selection.bounds` so strokes (including Natural Paint)
+ *   clip accurately without allocating full-canvas buffers.
+ */
+export function buildStrokeSelectionMask(
+  selection: CanvasSelection | null | undefined,
+  dirtyRect: DirtyRect,
+  dimensions: CanvasDimensions
+): StrokeSelectionMaskSpec | null {
+  if (!selection) return null;
+
+  if (selection.mask && selection.maskWidth && selection.maskHeight) {
+    return {
+      mask: selection.mask,
+      bounds: selection.bounds,
+      maskWidth: selection.maskWidth,
+      maskHeight: selection.maskHeight,
+    };
+  }
+
+  const x0 = Math.max(0, Math.floor(dirtyRect.x), Math.floor(selection.bounds.x));
+  const y0 = Math.max(0, Math.floor(dirtyRect.y), Math.floor(selection.bounds.y));
+  const x1 = Math.min(
+    dimensions.width,
+    Math.ceil(dirtyRect.x + dirtyRect.width),
+    Math.ceil(selection.bounds.x + selection.bounds.width)
+  );
+  const y1 = Math.min(
+    dimensions.height,
+    Math.ceil(dirtyRect.y + dirtyRect.height),
+    Math.ceil(selection.bounds.y + selection.bounds.height)
+  );
+  const w = x1 - x0;
+  const h = y1 - y0;
+  if (w <= 0 || h <= 0) {
+    return { mask: new Uint8Array(0), bounds: { x: 0, y: 0, width: 0, height: 0 } };
+  }
+
+  if (selection.type === 'rect') {
+    return { mask: null, bounds: { x: x0, y: y0, width: w, height: h } };
+  }
+
+  if (selection.type === 'lasso' && selection.polygon && selection.polygon.length >= 3) {
+    const localMask = new Uint8Array(w * h);
+    const poly = selection.polygon;
+    const offCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    const offCtx = offCanvas ? offCanvas.getContext('2d', { willReadFrequently: true }) : null;
+    if (offCanvas && offCtx && typeof offCtx.getImageData === 'function') {
+      const CHUNK = 1024;
+      try {
+        for (let cy = 0; cy < h; cy += CHUNK) {
+          const ch = Math.min(CHUNK, h - cy);
+          for (let cx = 0; cx < w; cx += CHUNK) {
+            const cw = Math.min(CHUNK, w - cx);
+            if (offCanvas.width !== cw) offCanvas.width = cw;
+            if (offCanvas.height !== ch) offCanvas.height = ch;
+            offCtx.clearRect(0, 0, cw, ch);
+            offCtx.save();
+            offCtx.translate(-(x0 + cx), -(y0 + cy));
+            offCtx.fillStyle = '#ffffff';
+            offCtx.beginPath();
+            offCtx.moveTo(poly[0].x, poly[0].y);
+            for (let i = 1; i < poly.length; i++) {
+              offCtx.lineTo(poly[i].x, poly[i].y);
+            }
+            offCtx.closePath();
+            offCtx.fill();
+            offCtx.restore();
+            const imgData = offCtx.getImageData(0, 0, cw, ch);
+            for (let ly = 0; ly < ch; ly++) {
+              const dRow = (cy + ly) * w + cx;
+              const sRow = ly * cw * 4;
+              for (let lx = 0; lx < cw; lx++) {
+                localMask[dRow + lx] = imgData.data[sRow + lx * 4 + 3];
+              }
+            }
+          }
+        }
+      } finally {
+        releaseTemporaryCanvas(offCanvas);
+      }
+    } else {
+      for (let ly = 0; ly < h; ly++) {
+        const py = y0 + ly + 0.5;
+        const row = ly * w;
+        for (let lx = 0; lx < w; lx++) {
+          if (isPointInPolygon(x0 + lx + 0.5, py, poly)) {
+            localMask[row + lx] = 255;
+          }
+        }
+      }
+    }
+    return { mask: localMask, bounds: { x: x0, y: y0, width: w, height: h } };
+  }
+
+  if (selection.svgPath && typeof Path2D !== 'undefined') {
+    const offCanvas = typeof document !== 'undefined' ? document.createElement('canvas') : null;
+    const offCtx = offCanvas ? offCanvas.getContext('2d', { willReadFrequently: true }) : null;
+    if (offCanvas && offCtx && typeof offCtx.getImageData === 'function') {
+      const localMask = new Uint8Array(w * h);
+      const path = new Path2D(selection.svgPath);
+      const CHUNK = 1024;
+      try {
+        for (let cy = 0; cy < h; cy += CHUNK) {
+          const ch = Math.min(CHUNK, h - cy);
+          for (let cx = 0; cx < w; cx += CHUNK) {
+            const cw = Math.min(CHUNK, w - cx);
+            if (offCanvas.width !== cw) offCanvas.width = cw;
+            if (offCanvas.height !== ch) offCanvas.height = ch;
+            offCtx.clearRect(0, 0, cw, ch);
+            offCtx.save();
+            offCtx.translate(-(x0 + cx), -(y0 + cy));
+            offCtx.fillStyle = '#ffffff';
+            offCtx.fill(path, 'evenodd');
+            offCtx.restore();
+            const imgData = offCtx.getImageData(0, 0, cw, ch);
+            for (let ly = 0; ly < ch; ly++) {
+              const dRow = (cy + ly) * w + cx;
+              const sRow = ly * cw * 4;
+              for (let lx = 0; lx < cw; lx++) {
+                localMask[dRow + lx] = imgData.data[sRow + lx * 4 + 3];
+              }
+            }
+          }
+        }
+      } finally {
+        releaseTemporaryCanvas(offCanvas);
+      }
+      return { mask: localMask, bounds: { x: x0, y: y0, width: w, height: h } };
+    }
+  }
+
+  return { mask: null, bounds: { x: x0, y: y0, width: w, height: h } };
+}
+
 /**
  * Felzenszwalb-Huttenlocher 1D squared Euclidean Distance Transform.
  */

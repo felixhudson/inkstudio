@@ -48,6 +48,8 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     strokeCanvasRef,
     predictedCanvasRef,
     tool = 'brush',
+    fillSettings,
+    onUpdateFillSettings,
     liquifySettings,
     onUpdateLiquifySettings,
     retouchSettings,
@@ -58,6 +60,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     showPressureInStatusBar = false,
     animationTimeline = null,
     softProofSettings,
+    valueCheckEnabled = false,
     activeLayerId,
     colorMode = 'color',
     tileGrid = globalTileGrid,
@@ -95,6 +98,9 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     tipOutline,
     isCustomTip,
     isSquare,
+    isCursorRotating,
+    cursorOrientationOffsetDeg,
+    thicknessRatio,
     cursorWidth,
     cursorHeight,
     totalAngleDeg,
@@ -106,6 +112,8 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     viewportRef,
     brushSettings,
     onUpdateBrushSettings,
+    fillSettings,
+    onUpdateFillSettings,
     liquifySettings,
     onUpdateLiquifySettings,
     retouchSettings,
@@ -158,6 +166,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     showCheckerboard,
     hasOpenDocument,
     softProofSettings,
+    valueCheckEnabled,
     activeLayerId,
     brushOpacity: brushSettings.opacity,
     colorMode,
@@ -175,6 +184,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     viewportRef,
     dimensions,
     brushSettings,
+    fillSettings,
     liquifySettings,
     retouchSettings,
     tool,
@@ -210,6 +220,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     isPanning,
     isSpaceDown,
     tool,
+    fillMethod: fillSettings?.method,
   };
 
   // Viewport bounds for positioning floating preview
@@ -233,11 +244,13 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
 
   const showFloatingPill =
     tool === 'brush' ||
+    tool === 'decoration' ||
     tool === 'eraser' ||
     tool === 'liquify' ||
     tool === 'retouch' ||
     tool === 'select-pen' ||
-    tool === 'select-eraser';
+    tool === 'select-eraser' ||
+    (tool === 'fill' && fillSettings?.method === 'paint-unfilled');
 
   return (
     <main
@@ -257,6 +270,8 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
           tool={tool}
           brushSettings={brushSettings}
           onUpdateBrushSettings={onUpdateBrushSettings}
+          fillSettings={fillSettings}
+          onUpdateFillSettings={onUpdateFillSettings}
           liquifySettings={liquifySettings}
           onUpdateLiquifySettings={onUpdateLiquifySettings}
           retouchSettings={retouchSettings}
@@ -317,7 +332,13 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
           height: '100%',
           opacity: brushSettings.opacity ?? 1.0,
           display: 'block',
-          filter: isMonochromeActive && liveZoom >= 0.99 ? 'url(#ink-monochrome-threshold)' : undefined,
+          filter:
+            [
+              isMonochromeActive && liveZoom >= 0.99 ? 'url(#ink-monochrome-threshold)' : '',
+              valueCheckEnabled ? 'grayscale(100%)' : '',
+            ]
+              .filter(Boolean)
+              .join(' ') || undefined,
         }}
       />
 
@@ -347,6 +368,9 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
         totalAngleDeg={totalAngleDeg}
         isCustomTip={isCustomTip}
         isSquare={isSquare}
+        isCursorRotating={isCursorRotating}
+        cursorOrientationOffsetDeg={cursorOrientationOffsetDeg}
+        thicknessRatio={thicknessRatio}
         tipOutline={tipOutline}
         isResizingBrush={isResizingBrush}
         resizePreviewX={resizePreviewX}

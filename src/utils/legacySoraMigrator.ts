@@ -203,6 +203,7 @@ export async function migrateLegacySoraFile(file: File): Promise<LoadedDocument>
       perspectiveRuler: migrated.perspectiveRuler ?? null,
       animationTimeline: migrated.animationTimeline ?? null,
       timelapse: migrated.timelapse ?? null,
+      ...(migrated.timelapseFrames ? { timelapseFrames: migrated.timelapseFrames } : {}),
       workTimeMs: migrated.workTimeMs,
       previewDataUrl: migrated.previewDataUrl,
     };

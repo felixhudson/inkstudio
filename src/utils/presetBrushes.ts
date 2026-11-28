@@ -37,6 +37,32 @@ import {
   getSurfaceTextureDataUrl,
 } from './proceduralBrushTips';
 
+import {
+  DECORATION_BRUSHES,
+  DECORATION_BRUSH_SECTIONS,
+  DEFAULT_DECORATION_PRESET_ID,
+  isDecorationCategory,
+  isDecorationPresetId,
+  resolveStaticBrushAssetUrl,
+} from './decorationBrushes';
+
+export {
+  DECORATION_BRUSHES,
+  DECORATION_BRUSH_SECTIONS,
+  DEFAULT_DECORATION_PRESET_ID,
+  isDecorationCategory,
+  isDecorationPresetId,
+  resolveStaticBrushAssetUrl,
+};
+
+export interface StaticBrushTip {
+  assetPath: string;
+  width: number;
+  height: number;
+  isColor?: boolean;
+  isDualToneTip?: boolean;
+}
+
 export interface BuiltinBrushDefinition {
   id: BrushPresetId;
   category: BrushCategory;
@@ -46,11 +72,12 @@ export interface BuiltinBrushDefinition {
   badgeText: string;
   badgeBorder: string;
   desc: string;
-  icon: 'pen' | 'pencil' | 'paintbrush' | 'droplets' | 'palette';
+  icon: 'pen' | 'pencil' | 'paintbrush' | 'droplets' | 'palette' | 'sparkles';
   settings: Partial<BrushSettings>;
   tipGenerator?: () => string; // Returns Base64 PNG data URL
   subTipGenerators?: Array<() => string>; // Multi-tip procedural generators (e.g., Rough Pen ribbon, Canvas Scumble)
   subTipDimensions?: { width: number; height: number }; // Explicit dimensions for subTips metadata (default 256x256)
+  staticTips?: StaticBrushTip[]; // Pre-extracted static PNG brush tips (e.g., CSP Decoration brushes)
   dualTipGenerator?: () => string; // Optional secondary tip generator for built-in Dual Brushes
   paperTextureGenerator?: () => string; // Returns seamless Base64 PNG data URL
 }
@@ -68,12 +95,18 @@ export const BUILTIN_BRUSH_SECTIONS: BuiltinBrushSection[] = [
   { id: 'natural-paint', label: 'Natural Paint' },
 ];
 
+export const ALL_BUILTIN_BRUSH_SECTIONS: BuiltinBrushSection[] = [
+  ...BUILTIN_BRUSH_SECTIONS,
+  ...DECORATION_BRUSH_SECTIONS,
+];
+
 const preloadedTipImages = new Map<string, HTMLImageElement>();
 export function getPreloadedBuiltinTipImage(dataUrl: string): HTMLImageElement | undefined {
   if (!dataUrl || typeof Image === 'undefined') return undefined;
   const cached = preloadedTipImages.get(dataUrl);
   if (cached) return cached;
   const img = new Image();
+  img.crossOrigin = 'anonymous';
   img.src = dataUrl;
   if (typeof img.decode === 'function') {
     img.decode().catch(() => {});
@@ -2055,7 +2088,21 @@ export const BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
   },
 ];
 
+export const ALL_BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
+  ...BUILTIN_BRUSHES,
+  ...DECORATION_BRUSHES,
+];
+
+const ALL_BUILTIN_BRUSH_MAP = new Map<string, BuiltinBrushDefinition>(
+  ALL_BUILTIN_BRUSHES.map((b) => [b.id, b])
+);
+
+export function findBuiltinBrush(presetId: BrushPresetId): BuiltinBrushDefinition | undefined {
+  return ALL_BUILTIN_BRUSH_MAP.get(presetId);
+}
+
 let _assetsPrewarmed = false;
+let _decorationAssetsPrewarmed = false;
 
 /**
  * Decodes all procedural builtin tip and paper PNG images into browser memory once
@@ -2087,6 +2134,22 @@ export function prewarmBuiltinBrushAssets(): void {
   }
 }
 
+/**
+ * Lazily prewarms static PNG tip assets for the Decoration tool group on first use.
+ */
+export function prewarmDecorationBrushAssets(): void {
+  if (_decorationAssetsPrewarmed || typeof Image === 'undefined') return;
+  _decorationAssetsPrewarmed = true;
+  for (let i = 0; i < DECORATION_BRUSHES.length; i++) {
+    const tips = DECORATION_BRUSHES[i].staticTips;
+    if (!tips) continue;
+    for (let j = 0; j < tips.length; j++) {
+      const url = resolveStaticBrushAssetUrl(tips[j].assetPath);
+      if (url) getPreloadedBuiltinTipImage(url);
+    }
+  }
+}
+
 // Schedule non-blocking prewarm in browser environments after initial paint
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const scheduleWarm =
@@ -2094,14 +2157,17 @@ if (typeof window !== 'undefined' && typeof document !== 'undefined') {
     'function'
       ? (window as unknown as { requestIdleCallback: (cb: () => void) => number }).requestIdleCallback
       : (cb: () => void) => window.setTimeout(cb, 60);
-  scheduleWarm(() => prewarmBuiltinBrushAssets());
+  scheduleWarm(() => {
+    prewarmBuiltinBrushAssets();
+    prewarmDecorationBrushAssets();
+  });
 }
 
 /**
- * Returns the full brush settings for a builtin preset.
+ * Returns the full brush settings for a builtin preset (Brush or Decoration).
  */
 export function getBuiltinBrushConfig(presetId: BrushPresetId): Partial<BrushSettings> | null {
-  const def = BUILTIN_BRUSHES.find((b) => b.id === presetId);
+  const def = ALL_BUILTIN_BRUSH_MAP.get(presetId);
   if (!def) return null;
 
   let tipDataUrl: string | undefined = undefined;
@@ -2115,7 +2181,34 @@ export function getBuiltinBrushConfig(presetId: BrushPresetId): Partial<BrushSet
 
   let subTips: CspSubTip[] | undefined = undefined;
   let subTipImages: HTMLImageElement[] | undefined = undefined;
-  if (def.subTipGenerators && def.subTipGenerators.length > 0) {
+  if (def.staticTips && def.staticTips.length > 0) {
+    const builtSubTips: CspSubTip[] = [];
+    const builtImages: HTMLImageElement[] = [];
+    for (let i = 0; i < def.staticTips.length; i++) {
+      const st = def.staticTips[i];
+      const url = resolveStaticBrushAssetUrl(st.assetPath);
+      if (!url) continue;
+      builtSubTips.push({
+        dataUrl: url,
+        width: st.width,
+        height: st.height,
+        ...(st.isColor ? { isColor: true } : {}),
+        ...(st.isDualToneTip ? { isDualToneTip: true } : {}),
+      });
+      const img = getPreloadedBuiltinTipImage(url);
+      if (img) builtImages.push(img);
+    }
+    if (builtSubTips.length > 0) {
+      tipDataUrl = builtSubTips[0].dataUrl;
+      tipImage = builtImages[0];
+      if (builtSubTips.length > 1) {
+        subTips = builtSubTips;
+        if (builtImages.length > 0) {
+          subTipImages = builtImages;
+        }
+      }
+    }
+  } else if (def.subTipGenerators && def.subTipGenerators.length > 0) {
     const stW = def.subTipDimensions?.width ?? 256;
     const stH = def.subTipDimensions?.height ?? 256;
     const builtSubTips: CspSubTip[] = [];

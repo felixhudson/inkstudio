@@ -28,6 +28,7 @@ export interface DocumentStoreState {
   activeEditTarget: 'layer' | 'mask';
   savedFileInfo: SavedFileInfo | null;
   softProofSettings: SoftProofSettings;
+  valueCheckEnabled: boolean;
   animationTimeline: AnimationTimeline | null;
   perspectiveRuler: PerspectiveRuler | null;
   straightRuler: StraightRuler | null;
@@ -44,6 +45,7 @@ const createInitialDocumentState = (): DocumentStoreState => ({
   activeEditTarget: 'layer',
   savedFileInfo: null,
   softProofSettings: { ...DEFAULT_SOFT_PROOF_SETTINGS },
+  valueCheckEnabled: false,
   animationTimeline: null,
   perspectiveRuler: null,
   straightRuler: null,
@@ -123,6 +125,16 @@ export const documentStoreActions = {
         standard,
       },
     }));
+  },
+
+  toggleValueCheck(): boolean {
+    const next = !useDocumentStore.getState().valueCheckEnabled;
+    useDocumentStore.setState({ valueCheckEnabled: next });
+    return next;
+  },
+
+  setValueCheckEnabled(valueCheckEnabled: boolean): void {
+    useDocumentStore.setState({ valueCheckEnabled });
   },
 
   setAnimationTimeline(animationTimeline: AnimationTimeline | null): void {

@@ -4,6 +4,7 @@
  */
 
 import { isTauriEnvironment } from './tileEngine/scratchDriver';
+import { getActiveNativeWebviewZoom } from './interfaceScale';
 
 export type TabletInputMode = 'auto' | 'wintab' | 'windows-ink' | 'off';
 
@@ -195,6 +196,24 @@ export function subscribeNativeTablet(listener: TabletSampleBatchListener): () =
   };
 }
 
+/**
+ * Converts OS logical client coordinates emitted by `tablet_input.rs` into zoomed WebView CSS
+ * pixel coordinates when native WebView interface scaling is active.
+ */
+export function adjustTabletSamplesForWebviewZoom(
+  samples: NativeTabletSample[],
+  zoomFactor: number = getActiveNativeWebviewZoom()
+): NativeTabletSample[] {
+  if (!Number.isFinite(zoomFactor) || zoomFactor <= 0 || Math.abs(zoomFactor - 1) <= 1e-4) {
+    return samples;
+  }
+  for (let i = 0; i < samples.length; i++) {
+    samples[i].clientX /= zoomFactor;
+    samples[i].clientY /= zoomFactor;
+  }
+  return samples;
+}
+
 export async function startNativeTablet(mode: TabletInputMode = 'auto'): Promise<NativeTabletStatus> {
   if (!isTauriEnvironment()) {
     return activeStatus;
@@ -210,7 +229,7 @@ export async function startNativeTablet(mode: TabletInputMode = 'auto'): Promise
       const { invoke, Channel } = await import('@tauri-apps/api/core');
       const channel = new Channel<ArrayBuffer | Uint8Array | number[]>();
       channel.onmessage = (payload) => {
-        const batch = unpackTabletSampleBatch(payload);
+        const batch = adjustTabletSamplesForWebviewZoom(unpackTabletSampleBatch(payload));
         if (batch.length === 0) return;
         recordNativeTabletBatchForSuppression(batch);
         for (const fn of listeners) {

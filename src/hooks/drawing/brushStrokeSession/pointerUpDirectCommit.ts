@@ -82,8 +82,10 @@ export interface DirectDraftCommitParams {
     expressWhite: boolean;
   };
   selMaskOpts: {
-    mask: NonNullable<CanvasSelection['mask']>;
+    mask: Uint8Array | null;
     bounds: CanvasSelection['bounds'];
+    maskWidth?: number;
+    maskHeight?: number;
   } | null;
   isEraser: boolean;
   isBgEraser: boolean;

@@ -1,5 +1,5 @@
 import React, { useEffect } from 'react';
-import { Paintbrush, Eraser, ArrowLeftRight, Pipette } from 'lucide-react';
+import { Paintbrush, Eraser, ArrowLeftRight, Pipette, Sparkles } from 'lucide-react';
 import { ToolType } from '../types/editor';
 import { LiquifyIcon } from './LiquifyIcon';
 
@@ -69,6 +69,23 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = ({
           {/* Tooltip */}
           <div className="absolute left-12 bg-[#161616] text-[#e5e5e5] text-xs px-2 py-1 rounded border border-[#2c2c2c] opacity-0 pointer-events-none group-hover:opacity-100 transition-opacity whitespace-nowrap z-50">
             Brush (B)
+          </div>
+        </button>
+
+        {/* Decoration Button */}
+        <button
+          type="button"
+          onClick={() => onSelectTool('decoration')}
+          title="Decoration Tool"
+          className={`w-10 h-10 rounded flex items-center justify-center transition-colors relative group cursor-pointer ${
+            currentTool === 'decoration'
+              ? 'bg-[#2c2c2c] border border-[#3a3a3a] text-[#e5e5e5]'
+              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60 border border-transparent'
+          }`}
+        >
+          <Sparkles className="w-5 h-5" />
+          <div className="absolute left-12 bg-[#161616] text-[#e5e5e5] text-xs px-2 py-1 rounded border border-[#2c2c2c] opacity-0 pointer-events-none group-hover:opacity-100 transition-opacity whitespace-nowrap z-50">
+            Decoration
           </div>
         </button>
 

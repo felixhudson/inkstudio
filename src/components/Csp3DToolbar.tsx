@@ -15,13 +15,16 @@ import {
   Layers,
   Undo2,
   Redo2,
+  Shapes,
 } from 'lucide-react';
 import {
   Gizmo3DMode,
   TOOL_3D_BEHAVIOR_RULES,
   Tool3DMode,
 } from '../utils/tool3DRules';
+import { PRIMITIVE_3D_ITEMS, Primitive3DType } from '../utils/primitives3D';
 import { LightSourceWidget } from './LightSourceWidget';
+import { Primitive3DIcon } from './Primitive3DIcon';
 import { store3DActions, use3DStore } from '../stores';
 
 export type Csp3DToolMode = Tool3DMode;
@@ -32,6 +35,7 @@ interface Csp3DToolbarProps {
   onDirectDrag: (mode: Tool3DMode, deltaX: number, deltaY: number, snap: boolean) => void;
   onDirectDragEnd: () => void;
   onTriggerImport: () => void;
+  onCreatePrimitive: (type: Primitive3DType) => void;
   onSnapToGround: () => void;
   onUndo: () => void;
   onRedo: () => void;
@@ -92,6 +96,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
   onDirectDrag,
   onDirectDragEnd,
   onTriggerImport,
+  onCreatePrimitive,
   onSnapToGround,
   onUndo,
   onRedo,
@@ -103,13 +108,15 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
   const activeMode = use3DStore((s) => s.activeMode);
   const gizmoMode = use3DStore((s) => s.gizmoMode);
   const loadedModelName = use3DStore((s) => s.loadedModelName);
+  const modelKind = use3DStore((s) => s.modelKind);
+  const activePrimitiveType = use3DStore((s) => s.activePrimitiveType);
   const isBaking = use3DStore((s) => s.isBaking);
   const canUndo3D = use3DStore((s) => s.canUndo3D);
   const canRedo3D = use3DStore((s) => s.canRedo3D);
   const isReferenceVisible = use3DStore((s) => s.isReferenceVisible);
   const lighting = use3DStore((s) => s.lighting);
 
-  const [openPopover, setOpenPopover] = useState<'light' | 'help' | null>(null);
+  const [openPopover, setOpenPopover] = useState<'primitives' | 'light' | 'help' | null>(null);
   const hasModel = Boolean(loadedModelName);
 
   const dragRef = useRef<{
@@ -241,14 +248,15 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
 
   return (
     <div
+      data-drop-zone="3d-stage"
       className="fixed top-12 left-1/2 -translate-x-1/2 z-50 bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-lg px-2 py-1 shadow-2xl flex items-center gap-1.5 text-xs text-[#e5e5e5] select-none max-w-[calc(100vw-24px)]"
       onPointerDown={(e) => e.stopPropagation()}
     >
-      {/* 1. Import 3D Model */}
+      {/* 1. Import 3D Model & Primitives */}
       <button
         type="button"
         onClick={onTriggerImport}
-        title="Import 3D Model (.glb, .gltf, .obj)"
+        title="Import 3D Model (.glb, .gltf, .obj) — or drag & drop onto canvas"
         className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] border border-white/[0.06] transition-colors cursor-pointer max-w-[110px] truncate ${
           loadedModelName
             ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
@@ -258,6 +266,57 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         <Upload className="w-3 h-3 shrink-0 text-[var(--accent)]" />
         <span className="truncate">{loadedModelName || 'Import 3D'}</span>
       </button>
+
+      <div className="relative">
+        <button
+          type="button"
+          onClick={() => setOpenPopover((p) => (p === 'primitives' ? null : 'primitives'))}
+          title="Create 3D Primitive (Cube, Sphere, Capsule, Cylinder, Pyramid)"
+          data-testid="toolbar-3d-primitives-btn"
+          className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] border border-white/[0.06] transition-colors cursor-pointer ${
+            openPopover === 'primitives' || modelKind === 'primitive'
+              ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border-[var(--accent-border)] font-medium'
+              : 'bg-[#161616] text-[#cccccc] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+          }`}
+        >
+          <Shapes className="w-3 h-3 shrink-0" />
+          <span>Primitives</span>
+        </button>
+
+        {openPopover === 'primitives' && (
+          <div
+            data-testid="toolbar-3d-primitives-popover"
+            className="absolute top-full mt-2 left-0 w-44 bg-[#202020] border border-white/[0.1] rounded-lg p-1.5 shadow-2xl z-50 space-y-0.5"
+          >
+            <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-[#6e6e6e]">
+              Create Primitive
+            </div>
+            {PRIMITIVE_3D_ITEMS.map((item) => {
+              const isSelected = modelKind === 'primitive' && activePrimitiveType === item.type;
+              return (
+                <button
+                  key={item.type}
+                  type="button"
+                  onClick={() => {
+                    onCreatePrimitive(item.type);
+                    setOpenPopover(null);
+                  }}
+                  title={item.description}
+                  data-testid={`toolbar-3d-primitive-${item.type}`}
+                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-[11px] transition-colors cursor-pointer ${
+                    isSelected
+                      ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-medium'
+                      : 'text-[#cccccc] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                  }`}
+                >
+                  <Primitive3DIcon type={item.type} className="w-3.5 h-3.5 shrink-0" />
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
 
       <div className="w-px h-4 bg-white/[0.08]" />
 

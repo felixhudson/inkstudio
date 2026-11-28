@@ -40,12 +40,18 @@ import {
   RetouchTonalRange,
   CloneSampleMode,
   PenToolMode,
+  isBrushLikeTool,
+  isPaintTool,
 } from '../types/editor';
 import { isOpenShape } from '../utils/shapeEngine';
-import { GRADIENT_PRESETS, resolveGradientStops } from '../utils/gradientEngine';
+import {
+  GRADIENT_PRESETS,
+  getSelectedMeshNodeIndices,
+  resolveGradientStops,
+} from '../utils/gradientEngine';
 import { saveCustomBrushDebounced } from '../utils/brushStorage';
 import { resolveBrushTipImage } from '../utils/brushOutline';
-import { BUILTIN_BRUSHES } from '../utils/presetBrushes';
+import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
 import {
   resetBrushSettingsToDefault,
   ERASER_PRESET_ID,
@@ -62,6 +68,7 @@ import {
 } from '../stores';
 import { Tool3DPropertyInspector } from './Tool3DPropertyInspector';
 import { PigmentBlendControl } from './PigmentBlendControl';
+import { resolveBrushCursorRotationSpec } from './canvasArea/types';
 
 interface CompactSliderProps {
   label: string;
@@ -185,6 +192,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     const activePenSelectedAnchor = useToolStore((s) => s.activePenSelectedAnchor);
     const primaryColor = useToolStore((s) => s.primaryColor);
     const secondaryColor = useToolStore((s) => s.secondaryColor);
+    const isTransparentColor = useToolStore((s) => s.isTransparentColor);
     const balloonSettings = useToolStore((s) => s.balloonSettings);
     const vectorEditSettings = useToolStore((s) => s.vectorEditSettings);
     const wandSettings = useToolStore((s) => s.wandSettings);
@@ -194,7 +202,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     const [warningsExpanded, setWarningsExpanded] = useState<boolean>(false);
     const previewCanvasRef = useRef<HTMLCanvasElement>(null);
 
-    const isBrushOrEraser = currentTool === 'brush' || currentTool === 'eraser';
+    const isBrushOrEraser = isBrushLikeTool(currentTool);
 
     useEffect(() => {
       setWarningsExpanded(false);
@@ -338,9 +346,9 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
     }, [isHidden, isBrushOrEraser, width, currentTool, brushSettings, secondaryColor]);
 
     const activePreset: BrushPresetId = brushSettings.preset || DEFAULT_BRUSH_PRESET_ID;
-    const activeBuiltinBrush = BUILTIN_BRUSHES.find((b) => b.id === activePreset);
+    const activeBuiltinBrush = ALL_BUILTIN_BRUSHES.find((b) => b.id === activePreset);
     const isCustomBrushActive =
-      currentTool === 'brush' &&
+      isPaintTool(currentTool) &&
       (activePreset.startsWith('csp-') ||
         (Boolean(brushSettings.customTipDataUrl) && !activeBuiltinBrush));
     const activeCustomBrush = isCustomBrushActive
@@ -371,6 +379,10 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
           sharpCorners: newSettings.sharpCorners ?? activeCustomBrush.sharpCorners,
           angle: newSettings.customTipAngle ?? activeCustomBrush.angle,
           angleDynamics: newSettings.customTipAngleDynamics ?? activeCustomBrush.angleDynamics,
+          rotateCursor:
+            'rotateCursor' in newSettings
+              ? newSettings.rotateCursor
+              : activeCustomBrush.rotateCursor,
           flipH: newSettings.flipH ?? activeCustomBrush.flipH,
           flipV: newSettings.flipV ?? activeCustomBrush.flipV,
           isRibbon: newSettings.isRibbon ?? activeCustomBrush.isRibbon,
@@ -429,16 +441,22 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
       if (currentTool === 'fill') {
         const method = fillSettings.method ?? 'refer-all';
+        const isSmartFill = method === 'enclose-and-fill' || method === 'paint-unfilled';
+        const smartReferMode = fillSettings.smartReferMode ?? 'refer-reference';
+        const encloseTarget = fillSettings.encloseTarget ?? 'all-enclosed';
+        const paintUnfilledSize = Math.max(2, Math.min(300, Math.round(fillSettings.brushSize ?? 24)));
         return (
           <div className="p-2.5 space-y-3 overflow-y-auto flex-1">
             <div className="text-[11px] font-medium text-[#e5e5e5]">Fill</div>
             <div className="space-y-1">
+              <div className="text-[10px] uppercase tracking-wider text-[#6e6e6e] px-1 pb-0.5">
+                Bucket Fill
+              </div>
               {(
                 [
                   { id: 'refer-all', label: 'All Visible' },
                   { id: 'refer-active', label: 'Active Layer' },
                   { id: 'refer-reference', label: 'Reference Layer' },
-                  { id: 'lasso', label: 'Lasso Fill' },
                 ] as const
               ).map((m) => (
                 <button
@@ -454,8 +472,187 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   {m.label}
                 </button>
               ))}
+              <div className="text-[10px] uppercase tracking-wider text-[#6e6e6e] px-1 pt-1.5 pb-0.5">
+                Smart Line Fill
+              </div>
+              {(
+                [
+                  {
+                    id: 'enclose-and-fill',
+                    label: 'Enclose and Fill',
+                    title: 'Draw a lasso around complex line art to fill all closed areas inside without affecting the background',
+                  },
+                  {
+                    id: 'paint-unfilled',
+                    label: 'Paint Unfilled Area',
+                    title: 'Brush over outlines to fill only tiny enclosed unfilled corners and crevices',
+                  },
+                  {
+                    id: 'lasso',
+                    label: 'Lasso Fill',
+                    title: 'Draw a freehand shape to fill directly',
+                  },
+                ] as const
+              ).map((m) => (
+                <button
+                  key={m.id}
+                  type="button"
+                  title={m.title}
+                  onClick={() => toolStoreActions.updateFillSettings({ method: m.id })}
+                  className={`w-full px-2 py-1 rounded text-left text-[11px] transition-colors cursor-pointer ${
+                    method === m.id
+                      ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
+                      : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60'
+                  }`}
+                >
+                  {m.label}
+                </button>
+              ))}
             </div>
-            {method !== 'lasso' && (
+            {method === 'lasso' ? (
+              <div className="space-y-2.5 pt-1 border-t border-[#2c2c2c]">
+                <CompactSlider
+                  label="Opacity"
+                  valueLabel={`${Math.round((fillSettings.opacity ?? 1) * 100)}%`}
+                  min={1}
+                  max={100}
+                  value={Math.round((fillSettings.opacity ?? 1) * 100)}
+                  onChange={(v) => toolStoreActions.updateFillSettings({ opacity: v / 100 })}
+                />
+                <label className="flex items-center justify-between text-[11px] text-[#8a8a8a] cursor-pointer">
+                  <span>Transparent (Erase)</span>
+                  <input
+                    type="checkbox"
+                    checked={isTransparentColor}
+                    onChange={() => toolStoreActions.toggleTransparentColor()}
+                  />
+                </label>
+                <div className="text-[10px] text-[#6e6e6e]">
+                  Draw a closed shape on canvas to fill. Press Esc to cancel.
+                </div>
+              </div>
+            ) : isSmartFill ? (
+              <div className="space-y-2.5 pt-1 border-t border-[#2c2c2c]">
+                {method === 'paint-unfilled' && (
+                  <CompactSlider
+                    label="Brush Size"
+                    valueLabel={`${paintUnfilledSize}px`}
+                    min={2}
+                    max={300}
+                    value={paintUnfilledSize}
+                    onChange={(v) => toolStoreActions.updateFillSettings({ brushSize: v })}
+                  />
+                )}
+                <div className="space-y-1">
+                  <div className="text-[10px] text-[#8a8a8a]">Refer Source</div>
+                  <div className="grid grid-cols-3 gap-0.5 bg-[#161616] p-0.5 rounded">
+                    {(
+                      [
+                        ['refer-reference', 'Reference'],
+                        ['refer-all', 'All'],
+                        ['active', 'Active'],
+                      ] as const
+                    ).map(([id, lbl]) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => toolStoreActions.updateFillSettings({ smartReferMode: id })}
+                        className={`py-1 rounded text-[10px] transition-colors cursor-pointer ${
+                          smartReferMode === id
+                            ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
+                            : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {method === 'enclose-and-fill' && (
+                  <div className="space-y-1">
+                    <div className="text-[10px] text-[#8a8a8a]">Target Area</div>
+                    <div className="grid grid-cols-2 gap-0.5 bg-[#161616] p-0.5 rounded">
+                      {(
+                        [
+                          ['all-enclosed', 'All Enclosed'],
+                          ['unfilled-only', 'Unfilled Only'],
+                        ] as const
+                      ).map(([id, lbl]) => (
+                        <button
+                          key={id}
+                          type="button"
+                          onClick={() => toolStoreActions.updateFillSettings({ encloseTarget: id })}
+                          className={`py-1 rounded text-[10px] transition-colors cursor-pointer ${
+                            encloseTarget === id
+                              ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
+                              : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                          }`}
+                        >
+                          {lbl}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <CompactSlider
+                  label="Opacity"
+                  valueLabel={`${Math.round((fillSettings.opacity ?? 1) * 100)}%`}
+                  min={1}
+                  max={100}
+                  value={Math.round((fillSettings.opacity ?? 1) * 100)}
+                  onChange={(v) => toolStoreActions.updateFillSettings({ opacity: v / 100 })}
+                />
+                <CompactSlider
+                  label="Tolerance"
+                  valueLabel={`${fillSettings.tolerance ?? 32}`}
+                  min={0}
+                  max={100}
+                  value={fillSettings.tolerance ?? 32}
+                  onChange={(v) => toolStoreActions.updateFillSettings({ tolerance: v })}
+                />
+                <CompactSlider
+                  label="Close Gap"
+                  valueLabel={`${fillSettings.smartCloseGap ?? 10}px`}
+                  min={0}
+                  max={40}
+                  value={fillSettings.smartCloseGap ?? 10}
+                  onChange={(v) => toolStoreActions.updateFillSettings({ smartCloseGap: v })}
+                />
+                <CompactSlider
+                  label="Area Scaling"
+                  valueLabel={`${(fillSettings.smartAreaScale ?? 1) > 0 ? '+' : ''}${fillSettings.smartAreaScale ?? 1}px`}
+                  min={-20}
+                  max={20}
+                  value={fillSettings.smartAreaScale ?? 1}
+                  onChange={(v) => toolStoreActions.updateFillSettings({ smartAreaScale: v })}
+                />
+                <label className="flex items-center justify-between text-[11px] text-[#8a8a8a] cursor-pointer">
+                  <span>Anti-Alias</span>
+                  <input
+                    type="checkbox"
+                    checked={fillSettings.antiAlias ?? true}
+                    onChange={(e) =>
+                      toolStoreActions.updateFillSettings({ antiAlias: e.target.checked })
+                    }
+                  />
+                </label>
+                {method === 'enclose-and-fill' && (
+                  <label className="flex items-center justify-between text-[11px] text-[#8a8a8a] cursor-pointer">
+                    <span>Transparent (Erase)</span>
+                    <input
+                      type="checkbox"
+                      checked={isTransparentColor}
+                      onChange={() => toolStoreActions.toggleTransparentColor()}
+                    />
+                  </label>
+                )}
+                <div className="text-[10px] text-[#6e6e6e]">
+                  {method === 'enclose-and-fill'
+                    ? 'Lasso around line art (e.g. hair strands) to fill all closed areas inside without affecting the background. Press Esc to cancel.'
+                    : 'Brush over outlines and tight corners to fill only tiny enclosed unfilled pixels. Press [ / ] to resize, Esc to cancel.'}
+                </div>
+              </div>
+            ) : (
               <>
                 <CompactSlider
                   label="Tolerance"
@@ -506,10 +703,36 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
           })
           .join(', ');
 
+        const selectedMeshIndices = activeGradientMesh
+          ? getSelectedMeshNodeIndices(activeGradientMesh)
+          : [];
+        const primarySelectedMeshIdx =
+          activeGradientMesh &&
+          activeGradientMesh.selectedNodeIndex !== null &&
+          selectedMeshIndices.includes(activeGradientMesh.selectedNodeIndex)
+            ? activeGradientMesh.selectedNodeIndex
+            : selectedMeshIndices.length > 0
+              ? selectedMeshIndices[0]
+              : null;
         const selectedMeshNode =
-          activeGradientMesh && activeGradientMesh.selectedNodeIndex !== null
-            ? activeGradientMesh.nodes[activeGradientMesh.selectedNodeIndex]
+          activeGradientMesh && primarySelectedMeshIdx !== null
+            ? activeGradientMesh.nodes[primarySelectedMeshIdx]
             : null;
+        const meshRotationDeg = Math.round(activeGradientMesh?.rotationDeg ?? 0);
+        const hasMixedMeshNodeColors =
+          Boolean(activeGradientMesh && selectedMeshNode && selectedMeshIndices.length > 1) &&
+          selectedMeshIndices.some(
+            (idx) =>
+              activeGradientMesh!.nodes[idx]?.color.toLowerCase() !==
+              selectedMeshNode!.color.toLowerCase()
+          );
+        const selectedMeshAvgOpacity =
+          activeGradientMesh && selectedMeshIndices.length > 0
+            ? selectedMeshIndices.reduce(
+                (acc, idx) => acc + (activeGradientMesh.nodes[idx]?.opacity ?? 1),
+                0
+              ) / selectedMeshIndices.length
+            : 1;
 
         return (
           <div className="p-2 space-y-3 overflow-y-auto flex-1">
@@ -722,35 +945,117 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                   onChange={(v) => toolStoreActions.updateGradientSettings({ meshRows: v })}
                 />
 
-                {selectedMeshNode && activeGradientMesh?.selectedNodeIndex !== null && (
+                {activeGradientMesh && (
                   <div className="space-y-1.5 p-1.5 rounded bg-[#161616]">
-                    <div className="flex items-center justify-between text-[10px]">
-                      <span className="text-[#8a8a8a]">
-                        Node #{activeGradientMesh!.selectedNodeIndex! + 1}
+                    <CompactSlider
+                      label="Rotate Mesh"
+                      valueLabel={`${meshRotationDeg}°`}
+                      min={-180}
+                      max={180}
+                      value={meshRotationDeg}
+                      onChange={(v) => toolStoreActions.setActiveGradientMeshRotation(v)}
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {(
+                        [
+                          { label: '-45°', onClick: () => toolStoreActions.rotateActiveGradientMesh(-45) },
+                          { label: '+45°', onClick: () => toolStoreActions.rotateActiveGradientMesh(45) },
+                          { label: '+90°', onClick: () => toolStoreActions.rotateActiveGradientMesh(90) },
+                          { label: '0°', onClick: () => toolStoreActions.setActiveGradientMeshRotation(0) },
+                        ] as const
+                      ).map((btn) => (
+                        <button
+                          key={btn.label}
+                          type="button"
+                          onClick={btn.onClick}
+                          className="py-0.5 rounded bg-[#242424] text-[#cccccc] hover:text-[#ffffff] hover:bg-[#333333] text-[10px] font-mono cursor-pointer"
+                        >
+                          {btn.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {activeGradientMesh && (
+                  <div className="space-y-1.5 p-1.5 rounded bg-[#161616]">
+                    <div className="flex items-center justify-between text-[10px] text-[#8a8a8a]">
+                      <span>
+                        Vertices ({selectedMeshIndices.length}/{activeGradientMesh.nodes.length})
                       </span>
-                      <input
-                        type="color"
-                        value={selectedMeshNode.color}
-                        onChange={(e) =>
-                          toolStoreActions.updateActiveGradientMeshNode(
-                            activeGradientMesh!.selectedNodeIndex!,
-                            { color: e.target.value }
-                          )
-                        }
-                        className="w-6 h-5 bg-transparent border-0 cursor-pointer"
-                      />
+                    </div>
+                    <div className="grid grid-cols-3 gap-1">
+                      <button
+                        type="button"
+                        onClick={() => toolStoreActions.selectAllActiveGradientMeshNodes()}
+                        className="py-0.5 rounded bg-[#242424] text-[#cccccc] hover:text-[#ffffff] hover:bg-[#333333] text-[10px] cursor-pointer"
+                      >
+                        Select All
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toolStoreActions.invertActiveGradientMeshSelection()}
+                        className="py-0.5 rounded bg-[#242424] text-[#cccccc] hover:text-[#ffffff] hover:bg-[#333333] text-[10px] cursor-pointer"
+                      >
+                        Invert
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => toolStoreActions.clearActiveGradientMeshSelection()}
+                        className="py-0.5 rounded bg-[#242424] text-[#cccccc] hover:text-[#ffffff] hover:bg-[#333333] text-[10px] cursor-pointer"
+                      >
+                        Clear
+                      </button>
+                    </div>
+                    <div className="text-[9px] text-[#6e6e6e]">
+                      Shift+Click or drag box to multi-select vertices
+                    </div>
+                  </div>
+                )}
+
+                {selectedMeshNode && selectedMeshIndices.length > 0 && (
+                  <div className="space-y-1.5 p-1.5 rounded bg-[#161616]">
+                    <div className="flex items-center justify-between gap-1 text-[10px]">
+                      <span className="text-[#8a8a8a] truncate">
+                        {selectedMeshIndices.length === 1
+                          ? `Node #${selectedMeshIndices[0] + 1}`
+                          : `${selectedMeshIndices.length} Nodes${hasMixedMeshNodeColors ? ' (Mixed)' : ''}`}
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            toolStoreActions.updateActiveGradientMeshNodes(selectedMeshIndices, {
+                              color: primaryColor,
+                            })
+                          }
+                          title="Apply current foreground color to selected vertices"
+                          className="px-1.5 py-0.5 rounded bg-[#242424] text-[#cccccc] hover:text-[#ffffff] hover:bg-[#333333] text-[9px] cursor-pointer"
+                        >
+                          Use FG
+                        </button>
+                        <input
+                          type="color"
+                          value={selectedMeshNode.color}
+                          onChange={(e) =>
+                            toolStoreActions.updateActiveGradientMeshNodes(selectedMeshIndices, {
+                              color: e.target.value,
+                            })
+                          }
+                          className="w-6 h-5 bg-transparent border-0 cursor-pointer"
+                        />
+                      </div>
                     </div>
                     <CompactSlider
-                      label="Node Opacity"
-                      valueLabel={`${Math.round(selectedMeshNode.opacity * 100)}%`}
+                      label={selectedMeshIndices.length > 1 ? 'Nodes Opacity' : 'Node Opacity'}
+                      valueLabel={`${Math.round(selectedMeshAvgOpacity * 100)}%`}
                       min={0}
                       max={100}
-                      value={Math.round(selectedMeshNode.opacity * 100)}
+                      value={Math.round(selectedMeshAvgOpacity * 100)}
                       onChange={(v) =>
-                        toolStoreActions.updateActiveGradientMeshNode(
-                          activeGradientMesh!.selectedNodeIndex!,
-                          { opacity: v / 100 }
-                        )
+                        toolStoreActions.updateActiveGradientMeshNodes(selectedMeshIndices, {
+                          opacity: v / 100,
+                        })
                       }
                     />
                   </div>
@@ -1810,6 +2115,42 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
         );
       }
 
+      if (currentTool === 'transform') {
+        return (
+          <div className="p-2.5 space-y-2.5 overflow-y-auto flex-1">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#e5e5e5]">
+              <Scaling className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <span>Transform &amp; Warp</span>
+            </div>
+            <p className="text-[10px] text-[#8a8a8a] leading-relaxed">
+              Use the floating transform bar on the canvas to switch between{' '}
+              <span className="text-[#cccccc]">Free</span>,{' '}
+              <span className="text-[#cccccc]">Perspective</span>,{' '}
+              <span className="text-[#cccccc]">Mesh</span>,{' '}
+              <span className="text-[#cccccc]">Puppet Warp</span>, and{' '}
+              <span className="text-[#cccccc]">Cage Transform</span>.
+            </p>
+            <div className="space-y-1.5 rounded bg-[#161616] border border-white/[0.06] p-2 text-[10px] text-[#999999]">
+              <div className="text-[#cccccc] font-medium">Puppet Warp Tips</div>
+              <div>• Click artwork to place 5–6 joint pins</div>
+              <div>• Drag pins to bend arms, head, or folds</div>
+              <div>• Drag ring handle or Alt+Drag to tilt/rotate</div>
+              <div>• Right-click or Delete removes a pin</div>
+            </div>
+            <div className="space-y-1.5 rounded bg-[#161616] border border-white/[0.06] p-2 text-[10px] text-[#999999]">
+              <div className="text-[#cccccc] font-medium">Cage Transform Tips</div>
+              <div>• Drag vertices or edges to warp smoothly</div>
+              <div>• Switch to Edit Cage to add/shape points</div>
+              <div>• Click Redraw to outline a specific region</div>
+            </div>
+            <div className="text-[10px] text-[#777777] flex items-center justify-between pt-1 border-t border-white/[0.06]">
+              <span>Apply: Enter</span>
+              <span>Cancel: Esc</span>
+            </div>
+          </div>
+        );
+      }
+
       if (currentTool === 'object') {
         return (
           <div className="p-2.5 space-y-2.5 overflow-y-auto flex-1">
@@ -2079,7 +2420,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
 
     const currentAntiAlias = brushSettings.antiAlias ?? 2;
     const activeImportWarnings =
-      currentTool === 'brush'
+      isPaintTool(currentTool)
         ? activeCustomBrush?.importWarnings?.length
           ? activeCustomBrush.importWarnings
           : brushSettings.importWarnings?.length
@@ -2093,7 +2434,7 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
         <div className="shrink-0 bg-[#1b1b1b] border-t border-[#2a2a2a] px-2 py-1.5 space-y-1.5">
           <div className="flex items-center gap-1">
             <canvas ref={previewCanvasRef} className="flex-1 h-8 rounded bg-[#161616] block min-w-0" />
-            {currentTool === 'brush' && (
+            {isPaintTool(currentTool) && (
               <button
                 type="button"
                 onClick={() => uiStoreActions.setBrushStudioModalOpen(true)}
@@ -2337,18 +2678,33 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
                     onChange={(e) =>
                       handleUpdateBrushSettings({
                         customTipAngleDynamics: e.target.value as CspAngleDynamicsMode,
+                        rotateCursor: undefined,
                       })
                     }
                     className="w-full h-6 bg-[#161616] text-[#e5e5e5] text-[10px] px-1.5 rounded cursor-pointer"
                   >
                     <option value="none">None</option>
                     <option value="direction">Direction of Line</option>
+                    <option value="initial-direction">Initial Direction</option>
                     <option value="tilt">Pen Tilt</option>
                     <option value="twist">Barrel Twist</option>
                     <option value="random">Random</option>
                     <option value="direction-random">Direction + Random</option>
                   </select>
                 </div>
+                <label
+                  className="flex items-center justify-between text-[11px] text-[#8a8a8a] cursor-pointer"
+                  title="Rotate the brush cursor silhouette as you move to track brush direction"
+                >
+                  <span>This brush rotates</span>
+                  <input
+                    type="checkbox"
+                    checked={resolveBrushCursorRotationSpec(brushSettings, currentTool).enabled}
+                    onChange={(e) =>
+                      handleUpdateBrushSettings({ rotateCursor: e.target.checked })
+                    }
+                  />
+                </label>
                 <div className="grid grid-cols-2 gap-1.5">
                   <div className="space-y-0.5">
                     <span className="text-[10px] text-[#8a8a8a]">Flip H</span>

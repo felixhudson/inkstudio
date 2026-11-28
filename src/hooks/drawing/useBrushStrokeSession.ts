@@ -84,6 +84,7 @@ export function useBrushStrokeSession(
     predictedCanvasRef,
     activeTileGridRef,
     onActiveConstraintAxisChangeRef,
+    onQuickShapePreviewChangeRef,
   } = params;
 
   const paramsRef = useRef<UseBrushStrokeSessionParams>(params);
@@ -166,6 +167,22 @@ export function useBrushStrokeSession(
       if (state.drawRafId !== null) {
         cancelAnimationFrame(state.drawRafId);
       }
+      if (state.quickShapeHoldTimer !== null) {
+        clearTimeout(state.quickShapeHoldTimer);
+        state.quickShapeHoldTimer = null;
+      }
+      if (state.quickShapeRafId !== null) {
+        cancelAnimationFrame(state.quickShapeRafId);
+        state.quickShapeRafId = null;
+      }
+      if (state.quickShapeKeyCleanup) {
+        state.quickShapeKeyCleanup();
+        state.quickShapeKeyCleanup = null;
+      }
+      if (state.quickShapeSession) {
+        state.quickShapeSession = null;
+        paramsRef.current.onQuickShapePreviewChangeRef?.current?.(null);
+      }
       recoveryService.setDrawingActive(false);
     };
   }, [viewportRef, disabled, activeSessionId]);
@@ -184,7 +201,13 @@ export function useBrushStrokeSession(
 
   const abortActiveStroke = useCallback(() => {
     abortActiveStrokeSession(
-      { isDrawingRef, effectiveDraftCanvasRef, activeTileGridRef, interactionRef },
+      {
+        isDrawingRef,
+        effectiveDraftCanvasRef,
+        activeTileGridRef,
+        interactionRef,
+        onQuickShapePreviewChangeRef,
+      },
       sessionStateRef.current!,
       clearPredictedCanvas,
       emitConstraintAxisChange
@@ -203,6 +226,7 @@ export function useBrushStrokeSession(
     emitConstraintAxisChange,
     interactionRef,
     isDrawingRef,
+    onQuickShapePreviewChangeRef,
   ]);
 
   const getCanvasPoint = useCallback(

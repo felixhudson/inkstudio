@@ -69,7 +69,7 @@ jobs:
                   published_at: String(r.published_at || ""),
                   prerelease: Boolean(r.prerelease),
                   html_url: String(r.html_url || ""),
-                  body: String(r.body || "").slice(0, 4000),
+                  body: String(r.body || "").slice(0, 16000),
                   assets: (Array.isArray(r.assets) ? r.assets : []).map((a) => ({
                     name: String(a.name || ""),
                     size: Number(a.size || 0),

@@ -54,6 +54,8 @@ export interface GradientMeshState {
   rows: number;
   nodes: GradientMeshNode[]; // row-major length = rows * cols
   selectedNodeIndex: number | null;
+  selectedNodeIndices?: number[];
+  rotationDeg?: number;
 }
 
 export interface GradientSettings {
@@ -376,7 +378,262 @@ export function createDefaultGradientMesh(
     rows: rCount,
     nodes,
     selectedNodeIndex: 0,
+    selectedNodeIndices: [0],
+    rotationDeg: 0,
   };
+}
+
+export function normalizeMeshAngleDeg(deg: number): number {
+  if (!Number.isFinite(deg)) return 0;
+  let a = ((((deg + 180) % 360) + 360) % 360) - 180;
+  if (a <= -180) a = 180;
+  return Math.abs(a) < 1e-9 ? 0 : a;
+}
+
+export function getSelectedMeshNodeIndices(mesh: GradientMeshState): number[] {
+  const n = mesh.nodes.length;
+  if (n === 0) return [];
+  if (Array.isArray(mesh.selectedNodeIndices)) {
+    const seen = new Set<number>();
+    const result: number[] = [];
+    for (const idx of mesh.selectedNodeIndices) {
+      if (Number.isInteger(idx) && idx >= 0 && idx < n && !seen.has(idx)) {
+        seen.add(idx);
+        result.push(idx);
+      }
+    }
+    result.sort((a, b) => a - b);
+    return result;
+  }
+  if (
+    mesh.selectedNodeIndex !== null &&
+    Number.isInteger(mesh.selectedNodeIndex) &&
+    mesh.selectedNodeIndex >= 0 &&
+    mesh.selectedNodeIndex < n
+  ) {
+    return [mesh.selectedNodeIndex];
+  }
+  return [];
+}
+
+export function setGradientMeshSelection(
+  mesh: GradientMeshState,
+  indices: readonly number[],
+  primaryIndex?: number | null
+): GradientMeshState {
+  const n = mesh.nodes.length;
+  const seen = new Set<number>();
+  const unique: number[] = [];
+  for (const idx of indices) {
+    if (Number.isInteger(idx) && idx >= 0 && idx < n && !seen.has(idx)) {
+      seen.add(idx);
+      unique.push(idx);
+    }
+  }
+  unique.sort((a, b) => a - b);
+  const resolvedPrimary =
+    primaryIndex !== undefined && primaryIndex !== null && seen.has(primaryIndex)
+      ? primaryIndex
+      : unique.length > 0
+        ? unique[unique.length - 1]
+        : null;
+  return {
+    ...mesh,
+    selectedNodeIndex: resolvedPrimary,
+    selectedNodeIndices: unique,
+  };
+}
+
+export function toggleGradientMeshNodeSelection(
+  mesh: GradientMeshState,
+  index: number
+): GradientMeshState {
+  if (!Number.isInteger(index) || index < 0 || index >= mesh.nodes.length) return mesh;
+  const current = getSelectedMeshNodeIndices(mesh);
+  const exists = current.includes(index);
+  if (exists) {
+    const next = current.filter((i) => i !== index);
+    return setGradientMeshSelection(mesh, next);
+  }
+  return setGradientMeshSelection(mesh, [...current, index], index);
+}
+
+export function selectAllGradientMeshNodes(mesh: GradientMeshState): GradientMeshState {
+  const all = mesh.nodes.map((_, i) => i);
+  const primary =
+    mesh.selectedNodeIndex !== null &&
+    mesh.selectedNodeIndex >= 0 &&
+    mesh.selectedNodeIndex < mesh.nodes.length
+      ? mesh.selectedNodeIndex
+      : all.length > 0
+        ? 0
+        : null;
+  return setGradientMeshSelection(mesh, all, primary);
+}
+
+export function invertGradientMeshSelection(mesh: GradientMeshState): GradientMeshState {
+  const current = new Set(getSelectedMeshNodeIndices(mesh));
+  const next: number[] = [];
+  for (let i = 0; i < mesh.nodes.length; i++) {
+    if (!current.has(i)) next.push(i);
+  }
+  return setGradientMeshSelection(mesh, next);
+}
+
+export function selectGradientMeshNodesInRect(
+  mesh: GradientMeshState,
+  rect: { x: number; y: number; width: number; height: number },
+  additive = false
+): GradientMeshState {
+  const minX = Math.min(rect.x, rect.x + rect.width);
+  const maxX = Math.max(rect.x, rect.x + rect.width);
+  const minY = Math.min(rect.y, rect.y + rect.height);
+  const maxY = Math.max(rect.y, rect.y + rect.height);
+
+  const hit: number[] = [];
+  for (let i = 0; i < mesh.nodes.length; i++) {
+    const n = mesh.nodes[i];
+    if (n.x >= minX && n.x <= maxX && n.y >= minY && n.y <= maxY) {
+      hit.push(i);
+    }
+  }
+  const combined = additive ? [...getSelectedMeshNodeIndices(mesh), ...hit] : hit;
+  return setGradientMeshSelection(mesh, combined);
+}
+
+export function getGradientMeshCentroid(mesh: GradientMeshState): Point2D {
+  const count = mesh.nodes.length;
+  if (count === 0) return { x: 0, y: 0 };
+  let sx = 0;
+  let sy = 0;
+  for (let i = 0; i < count; i++) {
+    sx += mesh.nodes[i].x;
+    sy += mesh.nodes[i].y;
+  }
+  return { x: sx / count, y: sy / count };
+}
+
+export function getGradientMeshBounds(mesh: GradientMeshState): {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  width: number;
+  height: number;
+} {
+  if (mesh.nodes.length === 0) {
+    return { minX: 0, minY: 0, maxX: 0, maxY: 0, width: 0, height: 0 };
+  }
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  for (const n of mesh.nodes) {
+    if (n.x < minX) minX = n.x;
+    if (n.y < minY) minY = n.y;
+    if (n.x > maxX) maxX = n.x;
+    if (n.y > maxY) maxY = n.y;
+  }
+  return {
+    minX,
+    minY,
+    maxX,
+    maxY,
+    width: maxX - minX,
+    height: maxY - minY,
+  };
+}
+
+export function rotateGradientMeshVertices(
+  mesh: GradientMeshState,
+  deltaDeg: number,
+  pivot?: Point2D
+): GradientMeshState {
+  if (mesh.nodes.length === 0 || !Number.isFinite(deltaDeg)) return mesh;
+  const center = pivot ?? getGradientMeshCentroid(mesh);
+  const rad = (deltaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const nextNodes = mesh.nodes.map((node) => {
+    const dx = node.x - center.x;
+    const dy = node.y - center.y;
+    return {
+      ...node,
+      x: center.x + dx * cos - dy * sin,
+      y: center.y + dx * sin + dy * cos,
+    };
+  });
+  return {
+    ...mesh,
+    nodes: nextNodes,
+    rotationDeg: normalizeMeshAngleDeg((mesh.rotationDeg ?? 0) + deltaDeg),
+  };
+}
+
+export function rotateGradientMeshFromBase(
+  basePositions: readonly Point2D[],
+  baseRotationDeg: number,
+  mesh: GradientMeshState,
+  deltaDeg: number,
+  pivot: Point2D
+): GradientMeshState {
+  if (mesh.nodes.length === 0 || basePositions.length !== mesh.nodes.length || !Number.isFinite(deltaDeg)) {
+    return mesh;
+  }
+  const rad = (deltaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const nextNodes = mesh.nodes.map((node, i) => {
+    const dx = basePositions[i].x - pivot.x;
+    const dy = basePositions[i].y - pivot.y;
+    return {
+      ...node,
+      x: pivot.x + dx * cos - dy * sin,
+      y: pivot.y + dx * sin + dy * cos,
+    };
+  });
+  return {
+    ...mesh,
+    nodes: nextNodes,
+    rotationDeg: normalizeMeshAngleDeg(baseRotationDeg + deltaDeg),
+  };
+}
+
+export function setGradientMeshRotation(
+  mesh: GradientMeshState,
+  targetDeg: number,
+  pivot?: Point2D
+): GradientMeshState {
+  if (!Number.isFinite(targetDeg)) return mesh;
+  const current = mesh.rotationDeg ?? 0;
+  const delta = targetDeg - current;
+  const rotated = rotateGradientMeshVertices(mesh, delta, pivot);
+  return {
+    ...rotated,
+    rotationDeg: normalizeMeshAngleDeg(targetDeg),
+  };
+}
+
+export function updateGradientMeshNodes(
+  mesh: GradientMeshState,
+  indices: readonly number[],
+  patch: { color?: string; opacity?: number }
+): GradientMeshState {
+  if (indices.length === 0 || mesh.nodes.length === 0) return mesh;
+  const targetSet = new Set(indices);
+  let changed = false;
+  const nextNodes = mesh.nodes.map((node, i) => {
+    if (!targetSet.has(i)) return node;
+    const nextColor = patch.color !== undefined ? patch.color : node.color;
+    const nextOpacity =
+      patch.opacity !== undefined
+        ? Math.max(0, Math.min(1, patch.opacity))
+        : node.opacity;
+    if (nextColor === node.color && nextOpacity === node.opacity) return node;
+    changed = true;
+    return { ...node, color: nextColor, opacity: nextOpacity };
+  });
+  return changed ? { ...mesh, nodes: nextNodes } : mesh;
 }
 
 function blendChannel(src: number, dst: number, mode: GradientBlendMode): number {

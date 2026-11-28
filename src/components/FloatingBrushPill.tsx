@@ -1,10 +1,12 @@
 import React, { useState, useRef, useCallback } from 'react';
-import { ToolType, BrushSettings, LiquifySettings, RetouchSettings } from '../types/editor';
+import { ToolType, BrushSettings, FillSettings, LiquifySettings, RetouchSettings } from '../types/editor';
 
 interface FloatingBrushPillProps {
   tool: ToolType;
   brushSettings: BrushSettings;
   onUpdateBrushSettings: (patch: Partial<BrushSettings>) => void;
+  fillSettings?: FillSettings;
+  onUpdateFillSettings?: (patch: Partial<FillSettings>) => void;
   liquifySettings?: LiquifySettings;
   onUpdateLiquifySettings?: (patch: Partial<LiquifySettings>) => void;
   retouchSettings?: RetouchSettings;
@@ -33,6 +35,8 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
   tool,
   brushSettings,
   onUpdateBrushSettings,
+  fillSettings,
+  onUpdateFillSettings,
   liquifySettings,
   onUpdateLiquifySettings,
   retouchSettings,
@@ -48,20 +52,25 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
 
   const isLiquify = tool === 'liquify';
   const isRetouch = tool === 'retouch';
+  const isPaintUnfilled = tool === 'fill' && fillSettings?.method === 'paint-unfilled';
   const usesStrength = isLiquify || isRetouch;
-  const minSize = isLiquify ? 5 : isRetouch ? 2 : MIN_BRUSH_SIZE;
-  const maxSize = isLiquify ? 500 : isRetouch ? 300 : MAX_BRUSH_SIZE;
+  const minSize = isLiquify ? 5 : isRetouch || isPaintUnfilled ? 2 : MIN_BRUSH_SIZE;
+  const maxSize = isLiquify ? 500 : isRetouch || isPaintUnfilled ? 300 : MAX_BRUSH_SIZE;
 
   const currentSize = isLiquify
     ? (liquifySettings?.size ?? 80)
     : isRetouch
       ? (retouchSettings?.size ?? 40)
-      : brushSettings.size;
+      : isPaintUnfilled
+        ? (fillSettings?.brushSize ?? 24)
+        : brushSettings.size;
   const currentOpacity = isLiquify
     ? (liquifySettings?.strength ?? 50) / 100
     : isRetouch
       ? (retouchSettings?.strength ?? 50) / 100
-      : (brushSettings.opacity ?? 1);
+      : isPaintUnfilled
+        ? (fillSettings?.opacity ?? 1)
+        : (brushSettings.opacity ?? 1);
 
   const sizeRatio = sizeToRatio(currentSize, minSize, maxSize);
   const opacityRatio = Math.max(0.01, Math.min(1, currentOpacity));
@@ -77,11 +86,13 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
         onUpdateLiquifySettings?.({ size: nextSize });
       } else if (isRetouch) {
         onUpdateRetouchSettings?.({ size: Math.round(nextSize) });
+      } else if (isPaintUnfilled) {
+        onUpdateFillSettings?.({ brushSize: Math.round(nextSize) });
       } else {
         onUpdateBrushSettings({ size: nextSize });
       }
     },
-    [isLiquify, isRetouch, maxSize, minSize, onUpdateBrushSettings, onUpdateLiquifySettings, onUpdateRetouchSettings]
+    [isLiquify, isRetouch, isPaintUnfilled, maxSize, minSize, onUpdateBrushSettings, onUpdateFillSettings, onUpdateLiquifySettings, onUpdateRetouchSettings]
   );
 
   const updateOpacityFromPointer = useCallback(
@@ -94,11 +105,13 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
         onUpdateLiquifySettings?.({ strength: Math.round(ratio * 100) });
       } else if (isRetouch) {
         onUpdateRetouchSettings?.({ strength: Math.round(ratio * 100) });
+      } else if (isPaintUnfilled) {
+        onUpdateFillSettings?.({ opacity: Math.round(ratio * 100) / 100 });
       } else {
         onUpdateBrushSettings({ opacity: Math.round(ratio * 100) / 100 });
       }
     },
-    [isLiquify, isRetouch, onUpdateBrushSettings, onUpdateLiquifySettings, onUpdateRetouchSettings]
+    [isLiquify, isRetouch, isPaintUnfilled, onUpdateBrushSettings, onUpdateFillSettings, onUpdateLiquifySettings, onUpdateRetouchSettings]
   );
 
   const showSizeHud = activeDrag === 'size' || hoveredTrack === 'size';

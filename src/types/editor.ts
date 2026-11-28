@@ -27,6 +27,7 @@ export type {
 
 export type ToolType =
   | 'brush'
+  | 'decoration'
   | 'eraser'
   | 'pipette'
   | 'transform'
@@ -48,6 +49,14 @@ export type ToolType =
   | 'liquify'
   | '3d';
 
+export function isPaintTool(tool: ToolType): boolean {
+  return tool === 'brush' || tool === 'decoration';
+}
+
+export function isBrushLikeTool(tool: ToolType): boolean {
+  return tool === 'brush' || tool === 'decoration' || tool === 'eraser';
+}
+
 export interface Point {
   x: number;
   y: number;
@@ -60,7 +69,15 @@ export interface Point {
   isCorner?: boolean;
 }
 
-export type BrushCategory = 'pen' | 'sketch' | 'brush' | 'blend' | 'natural-paint';
+export type DecorationCategory = 'deco-background' | 'deco-clothing' | 'deco-effect';
+
+export type BrushCategory =
+  | 'pen'
+  | 'sketch'
+  | 'brush'
+  | 'blend'
+  | 'natural-paint'
+  | DecorationCategory;
 
 export type BrushRenderMode = 'stamp' | 'bristle-ribbon' | 'bristle-hybrid';
 
@@ -425,6 +442,7 @@ export interface CspBrush {
   angle: number;
   angleDynamics?: CspAngleDynamicsMode;
   rotationRandomScale?: number; // 0.0 to 1.0
+  rotateCursor?: boolean; // Optional per-brush override for rotating brush outline cursor
   flipH?: CspTipFlipMode;
   flipV?: CspTipFlipMode;
   antiAlias?: number; // 0: none/binary, 1: low, 2: mid, 3: high
@@ -572,6 +590,7 @@ export interface BrushSettings {
   customTipAngle?: number;
   customTipAngleDynamics?: CspAngleDynamicsMode;
   customTipRotationRandomScale?: number;
+  rotateCursor?: boolean; // Optional per-brush override for rotating brush outline cursor
   isColorTip?: boolean;
   isDualToneTip?: boolean;
   brushName?: string; // Custom display name
@@ -743,7 +762,16 @@ export interface LiquifySettings {
   multiLayer?: boolean;
 }
 
-export type FillMethod = 'refer-all' | 'refer-active' | 'refer-reference' | 'lasso';
+export type FillMethod =
+  | 'refer-all'
+  | 'refer-active'
+  | 'refer-reference'
+  | 'lasso'
+  | 'enclose-and-fill'
+  | 'paint-unfilled';
+
+export type SmartFillReferMode = 'refer-reference' | 'refer-all' | 'active';
+export type SmartFillTargetMode = 'all-enclosed' | 'unfilled-only';
 
 export interface FillSettings {
   method: FillMethod;
@@ -751,6 +779,17 @@ export interface FillSettings {
   closeGap?: number; // 0 - 20 px (CSP Close Gap)
   areaScale?: number; // -20 to +20 px (CSP Area Scaling)
   antiAlias?: boolean; // Anti-aliasing edge smoothing & spill guard
+  opacity?: number; // 0.01 - 1.0 (Lasso Fill / Smart Fill opacity)
+  /** Reference source for Smart Line Fill (Enclose & Fill / Paint Unfilled Area) */
+  smartReferMode?: SmartFillReferMode;
+  /** Target area filter for Enclose & Fill ('all-enclosed' | 'unfilled-only') */
+  encloseTarget?: SmartFillTargetMode;
+  /** Close Gap in px for Smart Line Fill (0 - 40, defaults to 10px for sketchy line art) */
+  smartCloseGap?: number;
+  /** Area Scaling in px for Smart Line Fill (-20 to +20, defaults to +1px) */
+  smartAreaScale?: number;
+  /** Brush diameter in px for Paint Unfilled Area (2 - 300) */
+  brushSize?: number;
 }
 
 export interface TextSettings {
@@ -851,7 +890,76 @@ export interface Point2D {
   y: number;
 }
 
-export type TransformMode = 'affine' | 'perspective' | 'mesh';
+export type TransformMode = 'affine' | 'perspective' | 'mesh' | 'puppet' | 'cage';
+
+export type PuppetRigidityMode = 'rigid' | 'normal' | 'distort';
+export type PuppetMeshDensity = 'coarse' | 'normal' | 'fine';
+
+export interface PuppetPin {
+  id: string;
+  /** Pin rest position in document coordinates (before puppet deformation) */
+  restX: number;
+  restY: number;
+  /** Pin current deformed position in document coordinates */
+  x: number;
+  y: number;
+  /** Optional joint rotation offset in degrees */
+  rotation: number;
+  /** Stacking depth priority for overlapping limbs/folds (higher draws on top) */
+  depth: number;
+}
+
+export interface PuppetMeshData {
+  /** Source canvas dimensions the rest mesh was generated for */
+  sourceWidth: number;
+  sourceHeight: number;
+  /** Rest vertex positions in source-local pixel coords */
+  restLocalX: Float32Array;
+  restLocalY: Float32Array;
+  /** Rest vertex positions in document coordinates */
+  restWorldX: Float32Array;
+  restWorldY: Float32Array;
+  /** Normalized source texture UVs */
+  uvX: Float32Array;
+  uvY: Float32Array;
+  /** Triangle vertex index triplets (length = triangleCount * 3) */
+  triangles: Uint32Array;
+  /** Unique undirected mesh edges as vertex index pairs (length = edgeCount * 2) */
+  edges: Uint32Array;
+  /** Connected component ID per vertex */
+  componentId: Int32Array;
+  componentCount: number;
+  density: PuppetMeshDensity;
+  expansion: number;
+}
+
+export interface PuppetWarpState {
+  pins: PuppetPin[];
+  selectedPinId: string | null;
+  rigidity: PuppetRigidityMode;
+  density: PuppetMeshDensity;
+  expansion: number;
+  showMesh: boolean;
+  mesh?: PuppetMeshData;
+}
+
+export interface CagePoint {
+  id: string;
+  /** Cage vertex rest position in document coordinates */
+  restX: number;
+  restY: number;
+  /** Cage vertex deformed position in document coordinates */
+  x: number;
+  y: number;
+}
+
+export interface CageTransformState {
+  points: CagePoint[];
+  closed: boolean;
+  phase: 'edit' | 'deform';
+  selectedPointId: string | null;
+  showMesh: boolean;
+}
 
 export interface CanvasSelection {
   type: 'rect' | 'lasso' | 'wand' | 'mask';
@@ -878,6 +986,8 @@ export interface TransformSession {
   layerId: string;
   sourceCanvas: HTMLCanvasElement;
   sourcePixels?: { data: Uint8ClampedArray; width: number; height: number };
+  originalSourceCanvas?: HTMLCanvasElement;
+  originalSourcePixels?: { data: Uint8ClampedArray; width: number; height: number };
   beforeImageData?: ImageData;
   beforeTileSnapshot?: Map<string, TileSnapshotEntry>;
   bounds: { x: number; y: number; width: number; height: number };
@@ -894,9 +1004,14 @@ export interface TransformSession {
   meshCols?: number;
   meshRows?: number;
   meshPoints?: Point2D[][];
+  puppet?: PuppetWarpState;
+  cage?: CageTransformState;
   layerIds?: string[];
   layerSourceCanvases?: Map<string, HTMLCanvasElement>;
   layerSourcePixels?: Map<string, { data: Uint8ClampedArray; width: number; height: number }>;
+  originalLayerSourceCanvases?: Map<string, HTMLCanvasElement>;
+  originalLayerSourcePixels?: Map<string, { data: Uint8ClampedArray; width: number; height: number }>;
+  retiredCanvases?: HTMLCanvasElement[];
   layerBeforeImages?: Map<string, ImageData>;
   layerBeforeSnapshots?: Map<string, Map<string, TileSnapshotEntry>>;
 }
@@ -1304,12 +1419,33 @@ export interface NewCanvasOptions {
   defaultFrequency?: number;
 }
 
+export interface InkTimelapseFrameMetadata {
+  index: number;
+  path: string;
+  timestamp: number;
+  width: number;
+  height: number;
+  mimeType: 'image/webp' | 'image/jpeg';
+  bytes: number;
+}
+
+export interface InkTimelapseFrameData {
+  index: number;
+  timestamp: number;
+  width: number;
+  height: number;
+  mimeType: 'image/webp' | 'image/jpeg';
+  bytes: Uint8Array;
+}
+
 export interface InkTimelapseMetadata {
   enabled: boolean;
   frameCount: number;
+  nextIndex?: number;
   fps?: number;
   resolution?: '720p' | '1080p';
   aspectRatio?: 'original' | '16:9' | '9:16' | '1:1';
+  frames?: InkTimelapseFrameMetadata[];
 }
 
 export interface LoadedDocument {
@@ -1322,6 +1458,7 @@ export interface LoadedDocument {
   perspectiveRuler?: PerspectiveRuler | null;
   animationTimeline?: AnimationTimeline | null;
   timelapse?: InkTimelapseMetadata | null;
+  timelapseFrames?: InkTimelapseFrameData[];
   previewDataUrl?: string;
   /** Persisted active work time in milliseconds (restored from .ink, .sora, .psd/.psb). */
   workTimeMs?: number;

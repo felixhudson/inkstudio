@@ -1,5 +1,9 @@
 import { CanvasColorMode } from './editor';
 import { safeLocalStorageSetItem } from '../utils/safeStorage';
+import {
+  DEFAULT_INTERFACE_SCALE,
+  clampInterfaceScale,
+} from '../utils/interfaceScale';
 
 export type AnchorPosition =
   | 'center'
@@ -73,7 +77,7 @@ export function getAccentContrastColor(hex: string): string {
   return luminance > 0.55 ? '#161616' : '#e5e5e5';
 }
 
-export type ShortcutCategory = 'Tools' | 'Menu' | 'Canvas View' | 'Layer' | 'Edit';
+export type ShortcutCategory = 'Tools' | 'Sub Tools' | 'Menu' | 'Canvas View' | 'Layer' | 'Edit';
 
 export type ShortcutOverrides = Record<string, string>;
 
@@ -199,6 +203,7 @@ export interface AppSettings {
   modernAccent: ModernAccentColor;
   modernCustomColor: string;
   uiTone?: 'slate' | 'oled' | 'charcoal';
+  interfaceScale: number;
   showCheckerboard: boolean;
   showCursorCoordinates: boolean;
   showPressureInStatusBar: boolean;
@@ -216,6 +221,7 @@ export interface AppSettings {
   defaultStabilization: number;
   usePressureByDefault: boolean;
   smoothingEnabled: boolean;
+  quickShapeEnabled: boolean;
   maxHistorySteps: number;
 
   // Shortcuts, Modifier Keys & Pen Pressure Calibration
@@ -262,6 +268,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   modernAccent: 'neutral',
   modernCustomColor: DEFAULT_ACCENT_HEX,
   uiTone: 'charcoal',
+  interfaceScale: DEFAULT_INTERFACE_SCALE,
   showCheckerboard: true,
   showCursorCoordinates: true,
   showPressureInStatusBar: true,
@@ -277,6 +284,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   defaultStabilization: 0,
   usePressureByDefault: true,
   smoothingEnabled: true,
+  quickShapeEnabled: false,
   maxHistorySteps: 50,
 
   shortcuts: {},
@@ -462,6 +470,7 @@ export function loadAppSettings(): AppSettings {
       const validTone: 'slate' | 'oled' | 'charcoal' = ['slate', 'oled', 'charcoal'].includes(parsed.uiTone)
         ? parsed.uiTone
         : 'charcoal';
+      const validInterfaceScale: number = clampInterfaceScale(parsed.interfaceScale);
       const validAutoOptimizePerformance: boolean =
         typeof parsed.autoOptimizePerformance === 'boolean'
           ? parsed.autoOptimizePerformance
@@ -482,6 +491,10 @@ export function loadAppSettings(): AppSettings {
         typeof parsed.maxHistorySteps === 'number' && Number.isFinite(parsed.maxHistorySteps)
           ? Math.max(10, Math.min(200, Math.round(parsed.maxHistorySteps)))
           : DEFAULT_APP_SETTINGS.maxHistorySteps;
+      const validQuickShapeEnabled: boolean =
+        typeof parsed.quickShapeEnabled === 'boolean'
+          ? parsed.quickShapeEnabled
+          : DEFAULT_APP_SETTINGS.quickShapeEnabled;
       const validUndoRamSteps: number =
         typeof parsed.undoRamSteps === 'number' && Number.isFinite(parsed.undoRamSteps)
           ? Math.max(4, Math.min(50, Math.round(parsed.undoRamSteps)))
@@ -601,6 +614,8 @@ export function loadAppSettings(): AppSettings {
         modernAccent: validAccent,
         modernCustomColor: validCustomColor,
         uiTone: validTone,
+        interfaceScale: validInterfaceScale,
+        quickShapeEnabled: validQuickShapeEnabled,
         maxHistorySteps: validMaxHistorySteps,
         collabSignalingUrl: validCollabSignalingUrl,
         collabTurnUrl: validCollabTurnUrl,

@@ -21,7 +21,11 @@ import {
   NaturalPaintSettings,
   SurfaceTextureId,
 } from '../types/editor';
-import { getBuiltinBrushConfig } from './presetBrushes';
+import {
+  DEFAULT_DECORATION_PRESET_ID,
+  getBuiltinBrushConfig,
+  isDecorationPresetId,
+} from './presetBrushes';
 import { getPreloadedTipImage, getCachedCustomBrushes } from './brushStorage';
 import { safeLocalStorageSetItem } from './safeStorage';
 
@@ -59,6 +63,7 @@ export function stepBrushSizePreset(currentSize: number, direction: -1 | 1): num
 
 export const STORAGE_KEY_SETTINGS = 'ink_studio_brush_settings_by_id';
 export const STORAGE_KEY_ACTIVE_PRESET = 'ink_studio_active_brush_preset';
+export const STORAGE_KEY_ACTIVE_DECORATION_PRESET = 'ink_studio_active_decoration_preset';
 export const STORAGE_KEY_BOTTOM_TAB = 'ink_studio_left_bottom_tab';
 const STORAGE_KEY_PRESET_SCHEMA = 'ink_studio_brush_preset_schema_v';
 export const BUILTIN_PRESET_SCHEMA_VERSION = 4;
@@ -165,6 +170,7 @@ export interface BrushPersistentSettings {
   customTipAngle?: number;
   customTipAngleDynamics?: CspAngleDynamicsMode;
   customTipRotationRandomScale?: number;
+  rotateCursor?: boolean;
   colorMixing?: boolean;
   perceptualMixing?: boolean;
   amountOfPaint?: number;
@@ -273,6 +279,7 @@ export const NEUTRAL_BRUSH_DEFAULTS: Partial<BrushSettings> = {
   customTipAngle: 0,
   customTipAngleDynamics: 'none',
   customTipRotationRandomScale: 0,
+  rotateCursor: undefined,
   isColorTip: false,
   isDualToneTip: false,
   subTips: undefined,
@@ -468,6 +475,7 @@ const PERSISTENT_KEYS: (keyof BrushPersistentSettings)[] = [
   'customTipAngle',
   'customTipAngleDynamics',
   'customTipRotationRandomScale',
+  'rotateCursor',
   'colorMixing',
   'perceptualMixing',
   'amountOfPaint',
@@ -568,6 +576,8 @@ function mergeIntoMemoryCache(presetId: string, settings: Partial<BrushSettings>
       } else {
         (persistent as Record<string, unknown>)[key] = val;
       }
+    } else if (key === 'rotateCursor' && 'rotateCursor' in settings) {
+      delete persistent.rotateCursor;
     }
   }
 
@@ -637,7 +647,7 @@ export function getActivePresetId(): string {
   try {
     if (typeof localStorage === 'undefined') return DEFAULT_BRUSH_PRESET_ID;
     const saved = localStorage.getItem(STORAGE_KEY_ACTIVE_PRESET);
-    if (!saved) return DEFAULT_BRUSH_PRESET_ID;
+    if (!saved || isDecorationPresetId(saved)) return DEFAULT_BRUSH_PRESET_ID;
     const migrated = migrateLegacyPresetId(saved);
     if (migrated !== saved && getBuiltinBrushConfig(migrated)) {
       safeLocalStorageSetItem(STORAGE_KEY_ACTIVE_PRESET, migrated, 'active brush preset');
@@ -652,7 +662,34 @@ export function getActivePresetId(): string {
 
 export function saveActivePresetId(presetId: string): void {
   if (!presetId || presetId === ERASER_PRESET_ID || presetId === 'eraser') return;
+  if (isDecorationPresetId(presetId)) {
+    saveActiveDecorationPresetId(presetId);
+    return;
+  }
   safeLocalStorageSetItem(STORAGE_KEY_ACTIVE_PRESET, presetId, 'active brush preset');
+}
+
+export function getActiveDecorationPresetId(): string {
+  try {
+    if (typeof localStorage === 'undefined') return DEFAULT_DECORATION_PRESET_ID;
+    const saved = localStorage.getItem(STORAGE_KEY_ACTIVE_DECORATION_PRESET);
+    if (!saved) return DEFAULT_DECORATION_PRESET_ID;
+    if (saved.startsWith('csp-') || saved.startsWith('inkb-') || getBuiltinBrushConfig(saved)) {
+      return saved;
+    }
+    return DEFAULT_DECORATION_PRESET_ID;
+  } catch {
+    return DEFAULT_DECORATION_PRESET_ID;
+  }
+}
+
+export function saveActiveDecorationPresetId(presetId: string): void {
+  if (!presetId || presetId === ERASER_PRESET_ID || presetId === 'eraser') return;
+  safeLocalStorageSetItem(
+    STORAGE_KEY_ACTIVE_DECORATION_PRESET,
+    presetId,
+    'active decoration preset'
+  );
 }
 
 export function getEffectiveBrushSettings(
@@ -758,6 +795,7 @@ export function getEffectiveBrushSettings(
         customTipAngle: cspMatch.angle,
         customTipAngleDynamics: cspMatch.angleDynamics,
         customTipRotationRandomScale: cspMatch.rotationRandomScale,
+        rotateCursor: cspMatch.rotateCursor,
         subTips: cspMatch.subTips,
         subTipOrder: cspMatch.subTipOrder,
         subTipImages,

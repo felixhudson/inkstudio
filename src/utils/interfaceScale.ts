@@ -1,0 +1,91 @@
+import { isTauriEnvironment } from './tileEngine/scratchDriver';
+
+export const MIN_INTERFACE_SCALE = 60;
+export const MAX_INTERFACE_SCALE = 200;
+export const DEFAULT_INTERFACE_SCALE = 100;
+export const INTERFACE_SCALE_STEP = 5;
+export const INTERFACE_SCALE_PRESETS = [60, 80, 100, 125, 150, 200] as const;
+
+let activeNativeWebviewZoom = 1;
+let lastAppliedNativeScale: number | null = null;
+
+/**
+ * Clamps and normalizes an interface scale percentage into the supported [60, 200] range.
+ */
+export function clampInterfaceScale(value: unknown): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_INTERFACE_SCALE;
+  }
+  return Math.max(MIN_INTERFACE_SCALE, Math.min(MAX_INTERFACE_SCALE, Math.round(value)));
+}
+
+/**
+ * Returns the active Tauri native WebView zoom factor (1.0 when running in web mode or at 100%).
+ * Used by native tablet input to convert OS window client coordinates into zoomed CSS pixels.
+ */
+export function getActiveNativeWebviewZoom(): number {
+  return activeNativeWebviewZoom;
+}
+
+/**
+ * Resets internal interface scale tracking state (primarily for unit tests).
+ */
+export function resetInterfaceScaleState(): void {
+  activeNativeWebviewZoom = 1;
+  lastAppliedNativeScale = null;
+}
+
+/**
+ * Applies the user's interface scale (60%–200%) across the application.
+ * - On Tauri desktop, uses the native WebView zoom API (`getCurrentWebview().setZoom`) so all
+ *   DOM coordinates, floating panels, modals, HiDPI canvas backing buffers, and pointer events
+ *   remain 100% geometrically aligned.
+ * - On Web browsers, falls back to root CSS `zoom`.
+ */
+export async function applyInterfaceScale(percent: number): Promise<number> {
+  const clamped = clampInterfaceScale(percent);
+  const factor = clamped / 100;
+
+  if (typeof document !== 'undefined' && document.documentElement) {
+    const root = document.documentElement;
+    if (typeof root.setAttribute === 'function') {
+      root.setAttribute('data-ui-scale', String(clamped));
+    }
+    if (root.style) {
+      if (typeof root.style.setProperty === 'function') {
+        root.style.setProperty('--ui-scale', String(factor));
+      }
+
+      if (!isTauriEnvironment()) {
+        activeNativeWebviewZoom = 1;
+        lastAppliedNativeScale = null;
+        root.style.zoom = clamped === DEFAULT_INTERFACE_SCALE ? '' : String(factor);
+        return clamped;
+      }
+
+      // Clear any web CSS zoom when native WebView zoom is active
+      root.style.zoom = '';
+    } else if (!isTauriEnvironment()) {
+      activeNativeWebviewZoom = 1;
+      lastAppliedNativeScale = null;
+      return clamped;
+    }
+  }
+
+  if (isTauriEnvironment()) {
+    activeNativeWebviewZoom = factor;
+    if (lastAppliedNativeScale !== clamped) {
+      lastAppliedNativeScale = clamped;
+      try {
+        const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+        await getCurrentWebview().setZoom(factor);
+      } catch (err) {
+        console.warn('Failed to apply native WebView interface scale:', err);
+      }
+    }
+  } else {
+    activeNativeWebviewZoom = 1;
+  }
+
+  return clamped;
+}

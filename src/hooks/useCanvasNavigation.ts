@@ -2,7 +2,10 @@ import React, { useState, useRef, useEffect, useCallback, useMemo } from 'react'
 import { CanvasDimensions } from '../types/editor';
 import { toolStoreActions, useToolStore, useUiStore } from '../stores';
 import { stepBrushSizePreset } from '../utils/brushPresetManager';
-import { resolveHeldKeyModifierAction } from '../utils/shortcutManager';
+import {
+  detectShortcutPlatform,
+  resolveHeldKeyModifierAction,
+} from '../utils/shortcutManager';
 
 export const MIN_ZOOM = 0.01; // 1%
 export const MAX_ZOOM = 32.0; // 3200%
@@ -667,6 +670,10 @@ export function useCanvasNavigation({
     zoomToViewportCenter(target);
   }, [zoomToViewportCenter]);
 
+  const resetZoomTo100 = useCallback(() => {
+    setZoomLive(1.0, true);
+  }, [setZoomLive]);
+
   const startPan = useCallback(
     (e: React.PointerEvent | PointerEvent) => {
       e.preventDefault();
@@ -1102,6 +1109,18 @@ export function useCanvasNavigation({
             Math.min(500, Math.round(stepBrushSizePreset(toolState.liquifySettings.size, dir)))
           );
           toolStoreActions.updateLiquifySettings({ size: nextSize });
+        } else if (
+          toolState.tool === 'fill' &&
+          toolState.fillSettings.method === 'paint-unfilled'
+        ) {
+          const nextSize = Math.max(
+            2,
+            Math.min(
+              300,
+              Math.round(stepBrushSizePreset(toolState.fillSettings.brushSize ?? 24, dir))
+            )
+          );
+          toolStoreActions.updateFillSettings({ brushSize: nextSize });
         } else {
           const nextSize = stepBrushSizePreset(toolState.brushSettings.size, dir);
           toolStoreActions.updateBrushSettings({ size: nextSize });
@@ -1175,9 +1194,15 @@ export function useCanvasNavigation({
         return;
       }
 
+      const isMac = detectShortcutPlatform() === 'mac';
       const nextShift = e.key === 'Shift' ? true : Boolean(e.shiftKey);
-      const nextCtrl =
-        e.key === 'Control' || e.key === 'Meta' ? true : Boolean(e.ctrlKey || e.metaKey);
+      const nextCtrl = isMac
+        ? e.key === 'Control' || e.key === 'Meta'
+          ? true
+          : Boolean(e.ctrlKey || e.metaKey)
+        : e.key === 'Control'
+          ? true
+          : Boolean(e.ctrlKey);
       const nextAlt = e.key === 'Alt' ? true : Boolean(e.altKey);
       syncModifierState(nextShift, nextCtrl, nextAlt);
 
@@ -1192,9 +1217,15 @@ export function useCanvasNavigation({
     };
 
     const handleKeyUp = (e: KeyboardEvent) => {
+      const isMac = detectShortcutPlatform() === 'mac';
       const nextShift = e.key === 'Shift' ? false : Boolean(e.shiftKey);
-      const nextCtrl =
-        e.key === 'Control' || e.key === 'Meta' ? false : Boolean(e.ctrlKey || e.metaKey);
+      const nextCtrl = isMac
+        ? e.key === 'Control' || e.key === 'Meta'
+          ? false
+          : Boolean(e.ctrlKey || e.metaKey)
+        : e.key === 'Control'
+          ? false
+          : Boolean(e.ctrlKey);
       const nextAlt = e.key === 'Alt' ? false : Boolean(e.altKey);
       syncModifierState(nextShift, nextCtrl, nextAlt);
 
@@ -1317,6 +1348,7 @@ export function useCanvasNavigation({
     zoomOut,
     zoomToViewportCenter,
     resetZoomAndCenter,
+    resetZoomTo100,
     resetRotation,
     rotateBy,
     toggleFlipHorizontal,

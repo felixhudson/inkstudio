@@ -15,6 +15,7 @@ import {
   PenPathSession,
 } from '../types/editor';
 import type { CloneSourceIndicator } from '../hooks/drawing/useRetouchTool';
+import type { QuickShapePreviewState } from '../utils/quickShapeEngine';
 import { CollabPeer } from '../types/multiplayer';
 import { SparseTileGrid } from '../utils/tileEngine';
 import { RecentDocument } from '../utils/recentDocumentsManager';
@@ -25,10 +26,19 @@ import {
   resolveModernAccentColor,
 } from '../types/settings';
 import { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
-import { TextPlacementSession, FrameDragPreview } from '../hooks/drawing/useShapeAndFillTools';
+import {
+  TextPlacementSession,
+  FrameDragPreview,
+  LassoFillPreview,
+} from '../hooks/drawing/useShapeAndFillTools';
+import type { GradientMeshMarqueeRect } from '../hooks/drawing/useGradientTool';
 import { AutoAction } from '../utils/autoActionEngine';
-import { ExternalFileDropTarget } from '../utils/fileDropImport';
+import {
+  ExternalFileDropPayloadKind,
+  ExternalFileDropTarget,
+} from '../utils/fileDropImport';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
+import { applyInterfaceScale, DEFAULT_INTERFACE_SCALE } from '../utils/interfaceScale';
 import {
   documentStoreActions,
   selectHasOpenDocument,
@@ -124,10 +134,15 @@ interface CanvasAreaContainerProps {
   onDeleteBalloon: () => void;
   frameDragPreview?: FrameDragPreview | null;
   shapeDragPreview?: ShapeDragPreview | null;
+  quickShapePreview?: QuickShapePreviewState | null;
+  lassoFillPreview?: LassoFillPreview | null;
   gradientDragPreview?: GradientDragPreview | null;
   gradientMesh?: GradientMeshState | null;
+  gradientMeshMarqueeRect?: GradientMeshMarqueeRect | null;
+  isRotatingGradientMesh?: boolean;
   onApplyGradientMesh?: () => void;
   onCancelGradientMesh?: () => void;
+  onStartRotateGradientMesh?: (e: React.PointerEvent<HTMLElement>) => void;
   cloneSourceIndicator?: CloneSourceIndicator | null;
   penSession?: PenPathSession | null;
   onCommitPenPath?: () => void;
@@ -139,6 +154,7 @@ interface CanvasAreaContainerProps {
   onDeleteAnimationCel: (frameIndex: number) => void;
   onSelectCelLayer: (layerId: string) => void;
   isExternalFileDropActive?: boolean;
+  externalFileDropKind?: ExternalFileDropPayloadKind;
 }
 
 /**
@@ -148,6 +164,7 @@ interface CanvasAreaContainerProps {
 const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((props) => {
   const tool = useToolStore((s) => s.tool);
   const brushSettings = useToolStore((s) => s.brushSettings);
+  const fillSettings = useToolStore((s) => s.fillSettings);
   const liquifySettings = useToolStore((s) => s.liquifySettings);
   const gradientSettings = useToolStore((s) => s.gradientSettings);
   const retouchSettings = useToolStore((s) => s.retouchSettings);
@@ -162,6 +179,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
   const straightRuler = useDocumentStore((s) => s.straightRuler);
   const activeLockedAxis = useDocumentStore((s) => s.activeLockedAxis);
   const softProofSettings = useDocumentStore((s) => s.softProofSettings);
+  const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
 
   const showCheckerboard = useUiStore((s) => s.appSettings.showCheckerboard);
   const showCursorCoordinates = useUiStore((s) => s.appSettings.showCursorCoordinates);
@@ -266,6 +284,8 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       activePings={props.activePings}
       remoteDraftCanvasesRef={props.remoteDraftCanvasesRef}
       tool={tool}
+      fillSettings={fillSettings}
+      onUpdateFillSettings={toolStoreActions.updateFillSettings}
       liquifySettings={liquifySettings}
       onUpdateLiquifySettings={toolStoreActions.updateLiquifySettings}
       gradientSettings={gradientSettings}
@@ -316,10 +336,15 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       onDeleteBalloon={props.onDeleteBalloon}
       frameDragPreview={props.frameDragPreview}
       shapeDragPreview={props.shapeDragPreview}
+      quickShapePreview={props.quickShapePreview}
+      lassoFillPreview={props.lassoFillPreview}
       gradientDragPreview={props.gradientDragPreview}
       gradientMesh={props.gradientMesh}
+      gradientMeshMarqueeRect={props.gradientMeshMarqueeRect}
+      isRotatingGradientMesh={props.isRotatingGradientMesh}
       onApplyGradientMesh={props.onApplyGradientMesh}
       onCancelGradientMesh={props.onCancelGradientMesh}
+      onStartRotateGradientMesh={props.onStartRotateGradientMesh}
       cloneSourceIndicator={props.cloneSourceIndicator}
       penSession={props.penSession}
       onCommitPenPath={props.onCommitPenPath}
@@ -332,7 +357,9 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       onDeleteAnimationCel={props.onDeleteAnimationCel}
       onSelectCelLayer={props.onSelectCelLayer}
       softProofSettings={softProofSettings}
+      valueCheckEnabled={valueCheckEnabled}
       isExternalFileDropActive={props.isExternalFileDropActive}
+      externalFileDropKind={props.externalFileDropKind}
     />
   );
 });
@@ -342,6 +369,7 @@ interface StatusBarContainerProps {
   zoom: number;
   rotation: number;
   onResetRotation: () => void;
+  onResetZoomTo100?: () => void;
 }
 
 /**
@@ -349,15 +377,20 @@ interface StatusBarContainerProps {
  * re-render StatusBar without re-rendering AppShell, Header, or Layers.
  */
 const StatusBarContainer: React.FC<StatusBarContainerProps> = React.memo(
-  ({ zoom, rotation, onResetRotation }) => {
+  ({ zoom, rotation, onResetRotation, onResetZoomTo100 }) => {
     const tool = useToolStore((s) => s.tool);
     const brushSettings = useToolStore((s) => s.brushSettings);
     const colorMode = useDocumentStore((s) => s.colorMode);
     const hasOpenDocument = useDocumentStore(selectHasOpenDocument);
     const softProofSettings = useDocumentStore((s) => s.softProofSettings);
+    const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
     const showCursorCoordinates = useUiStore((s) => s.appSettings.showCursorCoordinates);
     const showPressureInStatusBar = useUiStore((s) => s.appSettings.showPressureInStatusBar);
     const themePreset = useUiStore((s) => s.appSettings.themePreset);
+
+    const handleToggleValueCheck = useCallback(() => {
+      documentStoreActions.toggleValueCheck();
+    }, []);
 
     return (
       <StatusBar
@@ -366,12 +399,15 @@ const StatusBarContainer: React.FC<StatusBarContainerProps> = React.memo(
         zoom={zoom}
         rotation={rotation}
         onResetRotation={onResetRotation}
+        onResetZoomTo100={onResetZoomTo100}
         colorMode={colorMode}
         showCursorCoordinates={showCursorCoordinates}
         showPressureInStatusBar={showPressureInStatusBar}
         hasOpenDocument={hasOpenDocument}
         themePreset={themePreset}
         softProofSettings={softProofSettings}
+        valueCheckEnabled={valueCheckEnabled}
+        onToggleValueCheck={handleToggleValueCheck}
       />
     );
   }
@@ -394,6 +430,7 @@ export interface AppShellProps {
   zoomIn: () => void;
   zoomOut: () => void;
   resetZoomAndCenter: () => void;
+  resetZoomTo100?: () => void;
   rotation: number;
   resetRotation: () => void;
   flipX: boolean;
@@ -493,6 +530,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     zoomIn,
     zoomOut,
     resetZoomAndCenter,
+    resetZoomTo100,
     rotation,
     resetRotation,
     flipX,
@@ -575,12 +613,16 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     const activeDocumentId = useDocumentStore((s) => s.activeDocumentId);
     const hasOpenDocument = useDocumentStore(selectHasOpenDocument);
     const softProofSettings = useDocumentStore((s) => s.softProofSettings);
+    const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
     const activeEditTarget = useDocumentStore((s) => s.activeEditTarget);
 
     const appView = useUiStore((s) => s.appView);
     const modernAccent = useUiStore((s) => s.appSettings.modernAccent || 'neutral');
     const modernCustomColor = useUiStore((s) => s.appSettings.modernCustomColor);
     const themePreset = useUiStore((s) => s.appSettings.themePreset);
+    const interfaceScale = useUiStore(
+      (s) => s.appSettings.interfaceScale ?? DEFAULT_INTERFACE_SCALE
+    );
     const showCheckerboard = useUiStore((s) => s.appSettings.showCheckerboard);
     const userName = useUiStore((s) => s.appSettings.userName);
     const showStatusBar = useWorkspaceStore((s) => s.showStatusBar);
@@ -605,6 +647,10 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
       root.style.setProperty('--modern-accent-border', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32)`);
       root.style.setProperty('--modern-accent-hover', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.2)`);
     }, [modernAccent, modernCustomColor, themePreset]);
+
+    useEffect(() => {
+      void applyInterfaceScale(interfaceScale);
+    }, [interfaceScale]);
 
     const modernAccentHex = resolveModernAccentColor(modernAccent, modernCustomColor);
     const modernAccentRgb = hexToRgb(modernAccentHex) || { r: 229, g: 229, b: 229 };
@@ -674,6 +720,18 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
       if (activeLayerId) duplicateLayer(activeLayerId);
     }, [activeLayerId, duplicateLayer]);
 
+    const handleZoomActualSize = useCallback(() => {
+      if (resetZoomTo100) {
+        resetZoomTo100();
+      } else {
+        canvasProps.navigation.setZoomLive?.(1.0, true);
+      }
+    }, [resetZoomTo100, canvasProps.navigation]);
+
+    const handleToggleValueCheck = useCallback(() => {
+      documentStoreActions.toggleValueCheck();
+    }, []);
+
     const commandHandlers = useMemo<WorkspaceCommandHandlers>(
       () => ({
         canUndo: hasOpenDocument && canUndo,
@@ -690,7 +748,10 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         onFlipVertical: toggleFlipVertical,
         flipX,
         flipY,
+        onToggleValueCheck: handleToggleValueCheck,
+        valueCheckEnabled,
         onResetZoom: resetZoomAndCenter,
+        onResetZoomTo100: handleZoomActualSize,
         onResetRotation: resetRotation,
         onTransform: canvasProps.onTransformSelection,
         onDeselect: canvasProps.onDeselect,
@@ -714,7 +775,10 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         toggleFlipVertical,
         flipX,
         flipY,
+        handleToggleValueCheck,
+        valueCheckEnabled,
         resetZoomAndCenter,
+        handleZoomActualSize,
         resetRotation,
         canvasProps.onTransformSelection,
         canvasProps.onDeselect,
@@ -722,10 +786,6 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         handleToggleTransparentColor,
       ]
     );
-
-    const handleZoomActualSize = useCallback(() => {
-      canvasProps.navigation.setZoomLive?.(1.0, true);
-    }, [canvasProps.navigation]);
 
     const handleRotateLeft = useCallback(() => {
       canvasProps.navigation.rotateBy?.(-15);
@@ -747,6 +807,8 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         rotation,
         flipX,
         flipY,
+        draftCanvasRef: canvasProps.draftCanvasRef,
+        activeLayerId: canvasProps.activeLayerId,
         onZoomIn: zoomIn,
         onZoomOut: zoomOut,
         onFitToScreen: resetZoomAndCenter,
@@ -762,6 +824,8 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         canvasProps.navigation,
         canvasProps.layers,
         canvasProps.tileGrid,
+        canvasProps.draftCanvasRef,
+        canvasProps.activeLayerId,
         dimensions,
         showCheckerboard,
         zoom,
@@ -936,7 +1000,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
 
     return (
       <div
-        className="flex flex-col w-screen h-screen overflow-hidden bg-[#161616] text-[#e5e5e5] font-sans gap-px app-root-container"
+        className="flex flex-col w-full h-full overflow-hidden bg-[#161616] text-[#e5e5e5] font-sans gap-px app-root-container"
         data-theme={themePreset}
         data-accent={modernAccent}
         style={modernStyleVars}
@@ -981,6 +1045,8 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
           onToggleFlipHorizontal={toggleFlipHorizontal}
           onToggleFlipVertical={toggleFlipVertical}
           onResetViewFlip={resetViewFlip}
+          valueCheckEnabled={valueCheckEnabled}
+          onToggleValueCheck={handleToggleValueCheck}
           dimensions={dimensions}
           colorMode={colorMode}
           menuSections={menuSections}
@@ -1051,7 +1117,16 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
               <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden relative">
                 <CanvasAreaContainer
                   {...canvasProps}
-                  isExternalFileDropActive={externalFileDropTarget?.zone === 'canvas'}
+                  isExternalFileDropActive={
+                    externalFileDropTarget?.zone === 'canvas' ||
+                    externalFileDropTarget?.zone === '3d-stage'
+                  }
+                  externalFileDropKind={
+                    externalFileDropTarget?.zone === 'canvas' ||
+                    externalFileDropTarget?.zone === '3d-stage'
+                      ? externalFileDropTarget.payloadKind
+                      : undefined
+                  }
                 />
               </div>
 
@@ -1060,6 +1135,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
                   zoom={zoom}
                   rotation={rotation}
                   onResetRotation={resetRotation}
+                  onResetZoomTo100={handleZoomActualSize}
                 />
               )}
             </DockWorkspace>

@@ -1,5 +1,6 @@
 pub mod clip_parser;
 mod doc_wire;
+mod os_hotkeys;
 mod psd_parser;
 mod raster_ops;
 mod recovery;
@@ -502,6 +503,19 @@ async fn timelapse_write_frame(request: tauri::ipc::Request<'_>) -> Result<(), S
 }
 
 #[tauri::command]
+async fn timelapse_write_frames_batch(request: tauri::ipc::Request<'_>) -> Result<usize, String> {
+    let session_id = header_str(&request, "x-session-id")?;
+    let body = raw_body(&request)?;
+    let entries = timelapse::unpack_frame_batch(body)?;
+    timelapse::write_frames_batch(&session_id, entries).await
+}
+
+#[tauri::command]
+async fn timelapse_list_frames(session_id: String) -> Result<Vec<(u32, String)>, String> {
+    timelapse::list_frames(&session_id).await
+}
+
+#[tauri::command]
 async fn timelapse_read_frame(
     request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
@@ -846,6 +860,21 @@ fn tablet_get_status() -> tablet_input::TabletStatus {
 }
 
 #[tauri::command]
+fn os_hotkeys_sync(
+    window: tauri::WebviewWindow,
+    bindings: Vec<os_hotkeys::NativeOsHotkeyBinding>,
+    recording: bool,
+    on_event: tauri::ipc::Channel<os_hotkeys::NativeOsHotkeyEvent>,
+) -> Result<os_hotkeys::OsHotkeyStatus, String> {
+    os_hotkeys::sync_os_hotkeys(&window, bindings, recording, on_event)
+}
+
+#[tauri::command]
+fn os_hotkeys_stop() {
+    os_hotkeys::stop_os_hotkeys();
+}
+
+#[tauri::command]
 async fn get_system_hardware_info() -> Result<system_perf::SystemHardwareInfo, String> {
     tokio::task::spawn_blocking(system_perf::collect_system_hardware_info)
         .await
@@ -1015,6 +1044,8 @@ pub fn run() {
             scratch_disk_read_tile,
             scratch_disk_clear,
             timelapse_write_frame,
+            timelapse_write_frames_batch,
+            timelapse_list_frames,
             timelapse_read_frame,
             timelapse_clear,
             timelapse_check_ffmpeg,
@@ -1032,6 +1063,8 @@ pub fn run() {
             tablet_start_input,
             tablet_stop_input,
             tablet_get_status,
+            os_hotkeys_sync,
+            os_hotkeys_stop,
             get_system_hardware_info,
             get_scratch_disk_usage,
             apply_performance_config,
@@ -1042,6 +1075,7 @@ pub fn run() {
 
     app.run(|_app_handle, event| {
         if let tauri::RunEvent::Exit = event {
+            os_hotkeys::stop_os_hotkeys();
             tablet_input::stop_tablet_input();
             server::shutdown_sync();
         }

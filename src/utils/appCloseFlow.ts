@@ -1,6 +1,7 @@
 import { DocumentTab } from '../types/editor';
 import { isTauriEnvironment } from '../hooks/useMultiplayer';
 import { recoveryService } from '../services/recoveryService';
+import { globalTimelapseManager } from './timelapseEngine';
 import {
   AppClosePromptState,
   uiStoreActions,
@@ -103,6 +104,7 @@ export interface FinalizeAppCloseDeps {
   destroyTauriWindow?: () => Promise<void>;
   closeBrowserWindow?: () => void;
   closeRecoverySession?: (docId: string) => Promise<void>;
+  closeTimelapseSession?: (docId: string) => Promise<void>;
   flushBrushSettings?: () => void;
 }
 
@@ -125,6 +127,8 @@ export async function finalizeAppClose(deps: FinalizeAppCloseDeps = {}): Promise
   const flushBrush = deps.flushBrushSettings ?? flushPendingBrushSettingsSave;
   const closeRecovery =
     deps.closeRecoverySession ?? ((id: string) => recoveryService.closeSession(id));
+  const closeTimelapse =
+    deps.closeTimelapseSession ?? ((id: string) => globalTimelapseManager.removeSession(id));
   const checkTauri = deps.isTauri ?? isTauriEnvironment;
 
   try {
@@ -133,7 +137,9 @@ export async function finalizeAppClose(deps: FinalizeAppCloseDeps = {}): Promise
     const openDocIds = useDocumentStore.getState().documents.map((d) => d.id);
     if (openDocIds.length > 0) {
       let timerId: ReturnType<typeof setTimeout> | null = null;
-      const cleanupAll = Promise.allSettled(openDocIds.map((id) => closeRecovery(id)));
+      const cleanupAll = Promise.allSettled(
+        openDocIds.flatMap((id) => [closeRecovery(id), closeTimelapse(id)])
+      );
       const timeout = new Promise<void>((resolve) => {
         timerId = setTimeout(resolve, RECOVERY_CLEANUP_TIMEOUT_MS);
       });

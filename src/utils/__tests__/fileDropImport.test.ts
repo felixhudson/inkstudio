@@ -1,13 +1,20 @@
 import { describe, it, expect } from 'vitest';
 import {
+  MAX_DROPPED_3D_MODEL_BYTES,
   MAX_DROPPED_IMAGE_BYTES,
   MAX_DROPPED_IMAGE_FILES,
   extractFilenameFromPath,
+  filterDropped3DModelFiles,
+  filterDropped3DModelPaths,
   filterDroppedImageFiles,
   filterDroppedImagePaths,
+  get3DModelMimeTypeForFilename,
   getMimeTypeForFilename,
+  inferHtml5DragPayloadKind,
   isExternalFileDrag,
   isSameDropTarget,
+  isSupported3DModelExtension,
+  isSupported3DModelFile,
   isSupportedImageExtension,
   isSupportedImageFile,
   resolveDropZoneFromElement,
@@ -234,5 +241,93 @@ describe('fileDropImport utilities', () => {
         { zone: 'layers', targetLayerId: 'folder-1', position: 'above' }
       )
     ).toBe(false);
+
+    const stage3DEl = makeEl({ dropZone: '3d-stage' });
+    expect(resolveDropZoneFromElement(stage3DEl as unknown as Element, 40)).toEqual({
+      zone: '3d-stage',
+    });
+
+    expect(
+      isSameDropTarget(
+        { zone: 'canvas', payloadKind: '3d-model' },
+        { zone: 'canvas', payloadKind: 'image' }
+      )
+    ).toBe(false);
+  });
+
+  it('validates and filters 3D model files and paths (.glb, .gltf, .obj) for drag-and-drop', () => {
+    for (const valid of [
+      'character.glb',
+      'SCENE.GLTF',
+      'prop.obj',
+      'C:\\Models\\mecha_v2.GLB',
+      '/home/artist/assets/bust.obj',
+    ]) {
+      expect(isSupported3DModelExtension(valid)).toBe(true);
+    }
+
+    for (const bad of ['photo.png', 'model.fbx', 'archive.zip', '.glb', 'noext', '']) {
+      expect(isSupported3DModelExtension(bad)).toBe(false);
+    }
+
+    expect(get3DModelMimeTypeForFilename('hero.glb')).toBe('model/gltf-binary');
+    expect(get3DModelMimeTypeForFilename('hero.gltf')).toBe('model/gltf+json');
+    expect(get3DModelMimeTypeForFilename('hero.obj')).toBe('text/plain');
+
+    const glb = makeFakeFile('hero.glb', 2048, 'model/gltf-binary');
+    const obj = makeFakeFile('cube.obj', 512, '');
+    const empty = makeFakeFile('empty.glb', 0, 'model/gltf-binary');
+    const oversized = makeFakeFile('huge.glb', MAX_DROPPED_3D_MODEL_BYTES + 1, 'model/gltf-binary');
+    const png = makeFakeFile('ref.png', 1024, 'image/png');
+
+    expect(isSupported3DModelFile(glb)).toBe(true);
+    expect(isSupported3DModelFile(obj)).toBe(true);
+    expect(isSupported3DModelFile(png)).toBe(false);
+
+    const res = filterDropped3DModelFiles([glb, obj, empty, oversized, png]);
+    expect(res.accepted.map((f) => f.name)).toEqual(['hero.glb']);
+    expect(res.rejectedCount).toBe(2);
+    expect(res.oversizedCount).toBe(1);
+    expect(res.truncatedCount).toBe(1);
+
+    const pathRes = filterDropped3DModelPaths([
+      'C:\\models\\bad\0.glb',
+      'C:\\models\\ref.png',
+      'C:\\models\\first.glb',
+      'C:\\models\\second.obj',
+    ]);
+    expect(pathRes.accepted).toEqual(['C:\\models\\first.glb']);
+    expect(pathRes.rejectedCount).toBe(2);
+    expect(pathRes.truncatedCount).toBe(1);
+  });
+
+  it('infers HTML5 drag payload kind accurately in 3D mode vs 2D mode', () => {
+    const glbFile = makeFakeFile('mesh.glb', 256, 'model/gltf-binary');
+    const pngFile = makeFakeFile('pic.png', 256, 'image/png');
+
+    expect(
+      inferHtml5DragPayloadKind({ files: [glbFile] } as unknown as DataTransfer, false)
+    ).toBe('3d-model');
+    expect(
+      inferHtml5DragPayloadKind({ files: [pngFile] } as unknown as DataTransfer, true)
+    ).toBe('image');
+    expect(
+      inferHtml5DragPayloadKind(
+        { files: [], items: [{ kind: 'file', type: '' }] } as unknown as DataTransfer,
+        true
+      )
+    ).toBe('any-3d');
+    expect(
+      inferHtml5DragPayloadKind(
+        { files: [], items: [{ kind: 'file', type: 'image/png' }] } as unknown as DataTransfer,
+        true
+      )
+    ).toBe('image');
+    expect(
+      inferHtml5DragPayloadKind(
+        { files: [], items: [{ kind: 'file', type: '' }] } as unknown as DataTransfer,
+        false
+      )
+    ).toBe('image');
   });
 });

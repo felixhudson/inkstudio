@@ -12,7 +12,7 @@ import {
 } from 'lucide-react';
 import type { BrushCategory, BrushSettings, CspBrush } from '../types/editor';
 import { useToolStore, toolStoreActions } from '../stores';
-import { BUILTIN_BRUSHES } from '../utils/presetBrushes';
+import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
 import {
   DEFAULT_BRUSH_PRESET_ID,
   NEUTRAL_BRUSH_DEFAULTS,
@@ -86,7 +86,7 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
 
   useEffect(() => {
     if (!isOpen) return;
-    const builtin = BUILTIN_BRUSHES.find((b) => b.id === activePreset);
+    const builtin = ALL_BUILTIN_BRUSHES.find((b) => b.id === activePreset);
     const custom = getCachedCustomBrushes().find((b) => b.id === activePreset);
     setBrushName(custom?.name || builtin?.name || brushSettings.brushName || 'Custom Brush');
     setCategory(custom?.category || builtin?.category || 'custom');

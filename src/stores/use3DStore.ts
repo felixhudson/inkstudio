@@ -9,6 +9,7 @@ import {
   Tool3DMode,
 } from '../utils/tool3DRules';
 import { PosePresetName } from '../utils/mannequin3D';
+import { Primitive3DType } from '../utils/primitives3D';
 import { LTConversionSettings } from '../types/editor';
 
 export interface Model3DTransformState {
@@ -32,7 +33,8 @@ export interface Scene3DStoreState {
   snapEnabled: boolean;
   isReferenceVisible: boolean;
   loadedModelName: string | null;
-  modelKind: 'none' | 'imported';
+  modelKind: 'none' | 'imported' | 'primitive';
+  activePrimitiveType: Primitive3DType | null;
   isMannequinActive: boolean;
   activeIKHandle: string | null;
   showIKHandles: boolean;
@@ -69,6 +71,7 @@ const createInitial3DState = (): Scene3DStoreState => ({
   isReferenceVisible: true,
   loadedModelName: null,
   modelKind: 'none',
+  activePrimitiveType: null,
   isMannequinActive: false,
   activeIKHandle: null,
   showIKHandles: true,
@@ -122,12 +125,14 @@ export const store3DActions = {
 
   setLoadedModel(
     loadedModelName: string | null,
-    modelKind: 'none' | 'imported',
-    isMannequinActive: boolean
+    modelKind: 'none' | 'imported' | 'primitive',
+    isMannequinActive: boolean,
+    activePrimitiveType: Primitive3DType | null = null
   ): void {
     use3DStore.setState({
       loadedModelName,
       modelKind,
+      activePrimitiveType: modelKind === 'primitive' ? activePrimitiveType : null,
       isMannequinActive,
       activeIKHandle: null,
     });
@@ -226,6 +231,7 @@ export const store3DActions = {
     use3DStore.setState({
       loadedModelName: null,
       modelKind: 'none',
+      activePrimitiveType: null,
       isMannequinActive: false,
       activeIKHandle: null,
       isBaking: false,
@@ -245,6 +251,7 @@ export const store3DActions = {
 export interface Scene3DCommandBridge {
   triggerFilePicker?: () => void;
   loadFile?: (file: File) => void;
+  createPrimitive?: (type: Primitive3DType) => void;
   applyNumericTransform?: (next: Model3DTransformState) => void;
   applyTransformDelta?: (mode: Tool3DMode, dx: number, dy: number, snap?: boolean) => void;
   rotateModelYaw?: (degrees: number) => void;

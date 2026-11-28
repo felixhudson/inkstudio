@@ -39,8 +39,11 @@ export interface CompositeStrokeOptions {
     expressWhite: boolean;
   };
   selectionMask?: {
-    mask: Uint8Array;
+    mask: Uint8Array | null;
     bounds: { x: number; y: number; width: number; height: number };
+    /** When provided, `mask` is a full-document buffer indexed by `docY * maskWidth + docX`. */
+    maskWidth?: number;
+    maskHeight?: number;
   } | null;
   snapshotOut?: Map<string, { format: TileFormat; data: Uint8Array | null }>;
   suppressNotify?: boolean;
@@ -541,12 +544,15 @@ export function compositeStrokeToTiles(
 
   const monoThresh = Math.max(1, Math.min(255, monochrome?.threshold ?? 128));
   const monoExpressBlack = monochrome?.expressBlack !== false;
-  const hasSelMask = Boolean(selectionMask?.mask);
+  const hasSel = Boolean(selectionMask);
   const selMask = selectionMask?.mask ?? null;
   const selBx = selectionMask ? Math.floor(selectionMask.bounds.x) : 0;
   const selBy = selectionMask ? Math.floor(selectionMask.bounds.y) : 0;
   const selBw = selectionMask ? Math.ceil(selectionMask.bounds.width) : 0;
   const selBh = selectionMask ? Math.ceil(selectionMask.bounds.height) : 0;
+  const selMaskW = selectionMask?.maskWidth ?? 0;
+  const selMaskH = selectionMask?.maskHeight ?? 0;
+  const selUsesFullDocMask = Boolean(selMask && selMaskW > 0 && selMaskH > 0);
   const fullOpacity = opacity >= 0.999;
   const memoryManager = host.getMemoryManager();
   const pxOut: [number, number, number, number] = [0, 0, 0, 0];
@@ -644,21 +650,34 @@ export function compositeStrokeToTiles(
           const docY = destY + sy;
           const rowByteBase = tileLocalY << 5;
           let srcOff = (sy * w + srcStartX) << 2;
-          const selRowValid = hasSelMask && docY >= selBy && docY < selBy + selBh;
-          const selRowOff = selRowValid ? (docY - selBy) * selBw : 0;
+          const selRowValid =
+            hasSel &&
+            docY >= selBy &&
+            docY < selBy + selBh &&
+            (!selUsesFullDocMask || (docY >= 0 && docY < selMaskH));
+          const selRowOff =
+            selRowValid && selMask
+              ? selUsesFullDocMask
+                ? docY * selMaskW
+                : (docY - selBy) * selBw
+              : 0;
 
           for (let dx = 0; dx < copyWidth; dx++, srcOff += 4) {
             const sa = srcData[srcOff + 3];
             if (sa === 0) continue;
 
             let effA = fullOpacity ? sa : Math.round(sa * opacity);
-            if (hasSelMask) {
+            if (hasSel) {
               const docX = destX + srcStartX + dx;
               if (!selRowValid || docX < selBx || docX >= selBx + selBw) continue;
-              const ma = selMask![selRowOff + (docX - selBx)];
-              if (ma === 0) continue;
-              if (ma < 255) {
-                effA = Math.round((effA * ma) / 255);
+              if (selMask) {
+                if (selUsesFullDocMask && (docX < 0 || docX >= selMaskW)) continue;
+                const ma =
+                  selMask[selUsesFullDocMask ? selRowOff + docX : selRowOff + (docX - selBx)];
+                if (ma === 0) continue;
+                if (ma < 255) {
+                  effA = Math.round((effA * ma) / 255);
+                }
               }
             }
 
@@ -719,8 +738,17 @@ export function compositeStrokeToTiles(
           const docY = destY + sy;
           let srcOff = (sy * w + srcStartX) << 2;
           let dstOff = (tileLocalY * TILE_SIZE + localStartX) << 2;
-          const selRowValid = hasSelMask && docY >= selBy && docY < selBy + selBh;
-          const selRowOff = selRowValid ? (docY - selBy) * selBw : 0;
+          const selRowValid =
+            hasSel &&
+            docY >= selBy &&
+            docY < selBy + selBh &&
+            (!selUsesFullDocMask || (docY >= 0 && docY < selMaskH));
+          const selRowOff =
+            selRowValid && selMask
+              ? selUsesFullDocMask
+                ? docY * selMaskW
+                : (docY - selBy) * selBw
+              : 0;
 
           for (let dx = 0; dx < copyWidth; dx++, srcOff += 4, dstOff += 4) {
             const sa = srcData[srcOff + 3];
@@ -730,12 +758,16 @@ export function compositeStrokeToTiles(
             if (effA === 0) continue;
 
             let maskFrac = 1.0;
-            if (hasSelMask) {
+            if (hasSel) {
               const docX = destX + srcStartX + dx;
               if (!selRowValid || docX < selBx || docX >= selBx + selBw) continue;
-              const ma = selMask![selRowOff + (docX - selBx)];
-              if (ma === 0) continue;
-              if (ma < 255) maskFrac = ma / 255;
+              if (selMask) {
+                if (selUsesFullDocMask && (docX < 0 || docX >= selMaskW)) continue;
+                const ma =
+                  selMask[selUsesFullDocMask ? selRowOff + docX : selRowOff + (docX - selBx)];
+                if (ma === 0) continue;
+                if (ma < 255) maskFrac = ma / 255;
+              }
             }
 
             const sr = srcData[srcOff];
@@ -866,13 +898,39 @@ export function compositeStrokeToTiles(
         unpack8BitToRGBA(tile.data, tileScratch);
         for (let sy = srcStartY; sy < srcEndY; sy++) {
           const tileLocalY = destY + sy - tileDocY;
+          const docY = destY + sy;
           let srcOff = (sy * w + srcStartX) << 2;
           let dstOff = (tileLocalY * TILE_SIZE + localStartX) << 2;
+          const selRowValid =
+            hasSel &&
+            docY >= selBy &&
+            docY < selBy + selBh &&
+            (!selUsesFullDocMask || (docY >= 0 && docY < selMaskH));
+          const selRowOff =
+            selRowValid && selMask
+              ? selUsesFullDocMask
+                ? docY * selMaskW
+                : (docY - selBy) * selBw
+              : 0;
           for (let dx = 0; dx < copyWidth; dx++, srcOff += 4, dstOff += 4) {
             const sa = srcData[srcOff + 3];
             if (sa === 0) continue;
-            const effA = fullOpacity ? sa : Math.round(sa * opacity);
+            let effA = fullOpacity ? sa : Math.round(sa * opacity);
             if (effA <= 0) continue;
+            if (hasSel) {
+              const docX = destX + srcStartX + dx;
+              if (!selRowValid || docX < selBx || docX >= selBx + selBw) continue;
+              if (selMask) {
+                if (selUsesFullDocMask && (docX < 0 || docX >= selMaskW)) continue;
+                const ma =
+                  selMask[selUsesFullDocMask ? selRowOff + docX : selRowOff + (docX - selBx)];
+                if (ma === 0) continue;
+                if (ma < 255) {
+                  effA = Math.round((effA * ma) / 255);
+                  if (effA <= 0) continue;
+                }
+              }
+            }
             compositeBrushPixelInto(
               tileScratch[dstOff],
               tileScratch[dstOff + 1],

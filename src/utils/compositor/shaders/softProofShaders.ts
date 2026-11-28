@@ -18,6 +18,7 @@ uniform int u_standard; // 0: japan-color-2001, 1: us-web-coated-swop, 2: iso-co
 uniform int u_proofEnabled; // 1 or 0
 uniform int u_gamutWarning; // 1 or 0
 uniform vec3 u_gamutWarningColor;
+uniform int u_valueCheck; // 1 or 0 (Live perceptual B/W tone check)
 
 out vec4 fragColor;
 
@@ -175,27 +176,37 @@ void main() {
 
   // Unpremultiply alpha for true color evaluation
   vec3 rgb = sceneColor.rgb / sceneColor.a;
-
-  // Soft proof simulation
-  vec3 proofRgb = simulateCmyk(rgb, u_standard);
-
-  // Gamut evaluation in CIE Lab space
-  vec3 labOrig = srgbToLab(rgb);
-  vec3 labProof = srgbToLab(proofRgb);
-
-  // Delta-E (CIE76): normalized scale where 100 Lab units = 1.0 (deltaE = norm / 100.0)
-  vec3 dLab = labOrig - labProof;
-  float deltaE = length(dLab) / 100.0;
-
-  bool isOutOfGamut = (deltaE > 0.05);
-
   vec3 outRgb = rgb;
-  if (u_proofEnabled == 1) {
-    outRgb = proofRgb;
+
+  if (u_proofEnabled == 1 || u_gamutWarning == 1) {
+    // Soft proof simulation
+    vec3 proofRgb = simulateCmyk(rgb, u_standard);
+
+    if (u_proofEnabled == 1) {
+      outRgb = proofRgb;
+    }
+
+    if (u_gamutWarning == 1) {
+      // Gamut evaluation in CIE Lab space
+      vec3 labOrig = srgbToLab(rgb);
+      vec3 labProof = srgbToLab(proofRgb);
+
+      // Delta-E (CIE76): normalized scale where 100 Lab units = 1.0 (deltaE = norm / 100.0)
+      vec3 dLab = labOrig - labProof;
+      float deltaE = length(dLab) / 100.0;
+
+      bool isOutOfGamut = (deltaE > 0.05);
+      if (isOutOfGamut) {
+        outRgb = u_gamutWarningColor;
+      }
+    }
   }
 
-  if (u_gamutWarning == 1 && isOutOfGamut) {
-    outRgb = u_gamutWarningColor;
+  // Live 1-Click Value Check: linear-light Rec.709 / CIE Y perceptual luminance
+  if (u_valueCheck == 1) {
+    vec3 linOut = srgbToLinear(clamp(outRgb, 0.0, 1.0));
+    float lumLin = dot(linOut, vec3(0.2126729, 0.7151522, 0.0721750));
+    outRgb = linearToSrgb(vec3(lumLin));
   }
 
   fragColor = vec4(outRgb * sceneColor.a, sceneColor.a);

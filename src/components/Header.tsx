@@ -7,6 +7,7 @@ import {
   RotateCcw,
   FlipHorizontal,
   FlipVertical,
+  Contrast,
 } from 'lucide-react';
 import {
   CanvasDimensions,
@@ -38,6 +39,8 @@ export interface HeaderProps {
   onToggleFlipHorizontal?: () => void;
   onToggleFlipVertical?: () => void;
   onResetViewFlip?: () => void;
+  valueCheckEnabled?: boolean;
+  onToggleValueCheck?: () => void;
   dimensions?: CanvasDimensions;
   colorMode?: CanvasColorMode;
   menuSections?: MenuSection[];
@@ -76,6 +79,8 @@ export const Header: React.FC<HeaderProps> = React.memo(({
   onToggleFlipHorizontal,
   onToggleFlipVertical,
   onResetViewFlip,
+  valueCheckEnabled = false,
+  onToggleValueCheck,
   colorMode = 'color',
   menuSections,
   hasOpenDocument = true,
@@ -103,6 +108,8 @@ export const Header: React.FC<HeaderProps> = React.memo(({
         onFlipVertical: onToggleFlipVertical,
         flipX,
         flipY,
+        onToggleValueCheck,
+        valueCheckEnabled,
         onResetZoom,
         onResetRotation,
         hasOpenDocument,
@@ -117,6 +124,8 @@ export const Header: React.FC<HeaderProps> = React.memo(({
       onToggleFlipVertical,
       flipX,
       flipY,
+      onToggleValueCheck,
+      valueCheckEnabled,
       onResetZoom,
       onResetRotation,
       hasOpenDocument,
@@ -178,6 +187,19 @@ export const Header: React.FC<HeaderProps> = React.memo(({
           </span>
         )}
 
+        {hasOpenDocument && valueCheckEnabled && (
+          <button
+            type="button"
+            onClick={onToggleValueCheck}
+            data-testid="header-value-check-badge"
+            title="Live 1-Click Value Check (B/W Tone Check) is active — display only, layer colors unchanged. Click or press Shift+Y to return to Color."
+            className="h-6 px-1.5 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[10px] font-mono uppercase text-[var(--accent)] border border-[var(--accent)]/40 flex items-center gap-1 transition-colors cursor-pointer"
+          >
+            <Contrast className="w-3 h-3" />
+            <span>Value B/W</span>
+          </button>
+        )}
+
         {hasOpenDocument && (flipX || flipY) && (
           <button
             type="button"
@@ -236,13 +258,30 @@ export const Header: React.FC<HeaderProps> = React.memo(({
           </button>
         </div>
 
-        {/* Non-Destructive View Flip Controls (CSP-style Mirror View) */}
-        {(onToggleFlipHorizontal || onToggleFlipVertical) && (
+        {/* Non-Destructive View Flip & 1-Click Value Check Controls */}
+        {(onToggleFlipHorizontal || onToggleFlipVertical || onToggleValueCheck) && (
           <div
             className={`h-6 flex items-center rounded px-0.5 gap-0.5 bg-[#161616] ${
               !hasOpenDocument ? 'opacity-40 pointer-events-none' : ''
             }`}
           >
+            {onToggleValueCheck && (
+              <button
+                type="button"
+                data-testid="header-value-check-btn"
+                onClick={onToggleValueCheck}
+                aria-label="1-Click Value Check (Live B/W)"
+                aria-pressed={valueCheckEnabled}
+                title="1-Click Value Check (Shift+Y) — Live B/W Tone Check (non-destructive)"
+                className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                  valueCheckEnabled
+                    ? 'bg-[#2c2c2c] text-[var(--accent)]'
+                    : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                }`}
+              >
+                <Contrast className="w-3.5 h-3.5" />
+              </button>
+            )}
             {onToggleFlipHorizontal && (
               <button
                 type="button"

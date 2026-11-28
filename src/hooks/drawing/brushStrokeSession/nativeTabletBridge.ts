@@ -64,7 +64,7 @@ export function processNativeTabletBatch(
   cb: NativeTabletBridgeCallbacks
 ): void {
   const curTool = cb.getTool();
-  const isBrushOrEraser = curTool === 'brush' || curTool === 'eraser';
+  const isBrushOrEraser = curTool === 'brush' || curTool === 'decoration' || curTool === 'eraser';
 
   const startStrokeFromSample = (s: NativeTabletSample): boolean => {
     if (

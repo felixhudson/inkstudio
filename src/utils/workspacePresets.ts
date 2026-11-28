@@ -1,4 +1,7 @@
 import { safeLocalStorageSetItem } from './safeStorage';
+import { migrateLegacyPresetId } from './brushPresetManager';
+import { clampNavigatorSplitRatio, DEFAULT_NAVIGATOR_SPLIT_RATIO } from './valueCheck';
+import { BrushPresetId } from '../types/editor';
 import {
   ALL_DOCK_PANEL_IDS,
   COMMAND_CATALOG,
@@ -10,9 +13,14 @@ import {
   DockSide,
   FloatingPanelLastDock,
   FloatingPanelState,
+  NavigatorPreviewMode,
   PersistedWorkspaceState,
   QuickAccessItem,
   QuickAccessViewMode,
+  QuickBrushPanelOrientation,
+  QuickBrushPanelState,
+  QuickBrushPreviewStyle,
+  QuickBrushTileSize,
   WorkspaceLayout,
   WorkspacePresetId,
 } from '../types/workspace';
@@ -271,7 +279,40 @@ export const DEFAULT_COMMAND_BAR_IDS: CommandActionId[] = [
   'clear-layer',
   'merge-down',
   'toggle-palettes',
+  'toggle-quick-brushes',
 ];
+
+export const DEFAULT_QUICK_BRUSH_IDS: BrushPresetId[] = [
+  'g-pen',
+  'real-g-pen',
+  'pencil-hb-2b',
+  'soft-glaze-airbrush',
+  'oil-flat-alla-prima',
+  'blend-oil-bristle',
+  'blend-velvet-soft',
+  'impasto-bristle-oil',
+  'dry-bristle-rake',
+];
+
+export function createDefaultQuickBrushPanelState(): QuickBrushPanelState {
+  return {
+    visible: true,
+    orientation: 'vertical',
+    position: null,
+    locked: false,
+    keepVisibleWhenPalettesHidden: true,
+    tileSize: 'medium',
+    columns: 1,
+    previewStyle: 'tip',
+    showNames: true,
+    showTitle: true,
+    title: 'Favorites',
+    showCategoryColors: true,
+    opacity: 0.95,
+    showHideUiButton: false,
+    brushIds: [...DEFAULT_QUICK_BRUSH_IDS],
+  };
+}
 
 export const FLOATING_MIN_X = 8;
 export const FLOATING_MIN_Y = 38;
@@ -1289,6 +1330,86 @@ function attachMigratedPanelToLayout(
   return togglePanelInLayout(layout, panelId);
 }
 
+export function sanitizeQuickBrushPanelState(raw: unknown): QuickBrushPanelState {
+  const defaults = createDefaultQuickBrushPanelState();
+  if (!raw || typeof raw !== 'object') return defaults;
+  const r = raw as Record<string, unknown>;
+
+  const orientation: QuickBrushPanelOrientation =
+    r.orientation === 'horizontal' ? 'horizontal' : 'vertical';
+
+  const tileSize: QuickBrushTileSize =
+    r.tileSize === 'compact' || r.tileSize === 'large' ? r.tileSize : 'medium';
+
+  const previewStyle: QuickBrushPreviewStyle = r.previewStyle === 'stroke' ? 'stroke' : 'tip';
+
+  const columns: 1 | 2 = r.columns === 2 ? 2 : 1;
+
+  let position: { x: number; y: number } | null = null;
+  if (r.position && typeof r.position === 'object') {
+    const pos = r.position as Record<string, unknown>;
+    if (
+      typeof pos.x === 'number' &&
+      Number.isFinite(pos.x) &&
+      typeof pos.y === 'number' &&
+      Number.isFinite(pos.y)
+    ) {
+      position = { x: Math.round(pos.x), y: Math.round(pos.y) };
+    }
+  }
+
+  const opacity =
+    typeof r.opacity === 'number' && Number.isFinite(r.opacity)
+      ? Math.max(0.4, Math.min(1, Math.round(r.opacity * 100) / 100))
+      : defaults.opacity;
+
+  const title =
+    typeof r.title === 'string' && r.title.trim().length > 0
+      ? r.title.trim().slice(0, 28)
+      : defaults.title;
+
+  let brushIds: BrushPresetId[] = defaults.brushIds;
+  if (Array.isArray(r.brushIds)) {
+    const seen = new Set<string>();
+    const cleaned: BrushPresetId[] = [];
+    for (const item of r.brushIds) {
+      if (typeof item === 'string' && item.trim()) {
+        const migrated = migrateLegacyPresetId(item.trim());
+        if (!seen.has(migrated)) {
+          seen.add(migrated);
+          cleaned.push(migrated);
+        }
+      }
+    }
+    brushIds = cleaned;
+  }
+
+  return {
+    visible: typeof r.visible === 'boolean' ? r.visible : defaults.visible,
+    orientation,
+    position,
+    locked: typeof r.locked === 'boolean' ? r.locked : defaults.locked,
+    keepVisibleWhenPalettesHidden:
+      typeof r.keepVisibleWhenPalettesHidden === 'boolean'
+        ? r.keepVisibleWhenPalettesHidden
+        : defaults.keepVisibleWhenPalettesHidden,
+    tileSize,
+    columns,
+    previewStyle,
+    showNames: typeof r.showNames === 'boolean' ? r.showNames : defaults.showNames,
+    showTitle: typeof r.showTitle === 'boolean' ? r.showTitle : defaults.showTitle,
+    title,
+    showCategoryColors:
+      typeof r.showCategoryColors === 'boolean'
+        ? r.showCategoryColors
+        : defaults.showCategoryColors,
+    opacity,
+    showHideUiButton:
+      typeof r.showHideUiButton === 'boolean' ? r.showHideUiButton : defaults.showHideUiButton,
+    brushIds,
+  };
+}
+
 export function createDefaultPersistedWorkspace(): PersistedWorkspaceState {
   return {
     version: 1,
@@ -1297,10 +1418,13 @@ export function createDefaultPersistedWorkspace(): PersistedWorkspaceState {
     savedCustomLayout: null,
     quickAccessItems: DEFAULT_QUICK_ACCESS_ITEMS.map((x) => ({ ...x })),
     quickAccessViewMode: 'grid',
+    quickBrushPanel: createDefaultQuickBrushPanelState(),
     commandBarIds: [...DEFAULT_COMMAND_BAR_IDS],
     showStatusBar: true,
     showDocumentTabs: true,
     showCommandBar: true,
+    navigatorPreviewMode: 'color',
+    navigatorSplitRatio: DEFAULT_NAVIGATOR_SPLIT_RATIO,
     migratedPanels: [...AUTO_MIGRATED_PANELS],
   };
 }
@@ -1347,7 +1471,16 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
     const quickAccessItems = sanitizeQuickAccessItems(parsed.quickAccessItems);
     const quickAccessViewMode: QuickAccessViewMode =
       parsed.quickAccessViewMode === 'list' ? 'list' : 'grid';
+    const quickBrushPanel = sanitizeQuickBrushPanelState(parsed.quickBrushPanel);
     const commandBarIds = sanitizeCommandBarIds(parsed.commandBarIds);
+    const navigatorPreviewMode: NavigatorPreviewMode =
+      parsed.navigatorPreviewMode === 'bw' || parsed.navigatorPreviewMode === 'split'
+        ? parsed.navigatorPreviewMode
+        : 'color';
+    const navigatorSplitRatio =
+      typeof parsed.navigatorSplitRatio === 'number'
+        ? clampNavigatorSplitRatio(parsed.navigatorSplitRatio)
+        : DEFAULT_NAVIGATOR_SPLIT_RATIO;
 
     return {
       version: 1,
@@ -1356,10 +1489,13 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
       savedCustomLayout,
       quickAccessItems,
       quickAccessViewMode,
+      quickBrushPanel,
       commandBarIds,
       showStatusBar: typeof parsed.showStatusBar === 'boolean' ? parsed.showStatusBar : true,
       showDocumentTabs: typeof parsed.showDocumentTabs === 'boolean' ? parsed.showDocumentTabs : true,
       showCommandBar: typeof parsed.showCommandBar === 'boolean' ? parsed.showCommandBar : true,
+      navigatorPreviewMode,
+      navigatorSplitRatio,
       migratedPanels: Array.from(existingMigrated),
     };
   } catch {

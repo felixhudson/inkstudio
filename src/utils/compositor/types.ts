@@ -85,6 +85,8 @@ export interface CompositorOptions {
   devicePixelRatio?: number;
   onionSkinFrames?: OnionSkinCompositorFrame[];
   softProof?: SoftProofSettings;
+  /** Non-destructive 1-Click Value Check (Live perceptual B/W luminance display pass) */
+  valueCheck?: boolean;
   // Active layer identifier for Baked Layer Stack Cache partitioning (below / active / above)
   activeLayerId?: string | null;
   // WYSIWYG In-Stack Live Stroke Compositing
@@ -425,6 +427,7 @@ export interface CompositorState {
   uProofEnabledLoc: WebGLUniformLocation | null;
   uProofGamutWarningLoc: WebGLUniformLocation | null;
   uProofGamutWarningColorLoc: WebGLUniformLocation | null;
+  uProofValueCheckLoc: WebGLUniformLocation | null;
 
   // Pre-allocated WebGL2 Texture2D Pool (overflow fallback for TEXTURE_2D_ARRAY)
   textureAccessCounter: number;

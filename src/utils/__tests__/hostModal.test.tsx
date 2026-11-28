@@ -426,4 +426,60 @@ describe('HostModal WebRTC P2P default & hierarchy', () => {
       })
     );
   });
+
+  it('exposes Interface Size (60%–200%) controls in SettingsModal Appearance tab', async () => {
+    const onUpdateSettings = vi.fn();
+    const onShowToast = vi.fn();
+
+    await act(async () => {
+      root.render(
+        <SettingsModal
+          isOpen={true}
+          onClose={vi.fn()}
+          settings={{
+            ...DEFAULT_APP_SETTINGS,
+            interfaceScale: 100,
+          }}
+          onUpdateSettings={onUpdateSettings}
+          onShowToast={onShowToast}
+        />
+      );
+    });
+
+    const section = findByTestId(container, 'settings-interface-size-section');
+    expect(section).toBeDefined();
+
+    const preset60 = findByTestId(container, 'settings-interface-scale-preset-60')!;
+    const preset200 = findByTestId(container, 'settings-interface-scale-preset-200')!;
+    const incBtn = findByTestId(container, 'settings-interface-scale-inc')!;
+    const resetBtn = findByTestId(container, 'settings-interface-scale-reset')!;
+
+    await act(async () => {
+      clickElement(preset200);
+    });
+    expect(onUpdateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ interfaceScale: 200 })
+    );
+
+    await act(async () => {
+      clickElement(preset60);
+    });
+    expect(onUpdateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ interfaceScale: 60 })
+    );
+
+    await act(async () => {
+      clickElement(incBtn);
+    });
+    expect(onUpdateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ interfaceScale: 65 })
+    );
+
+    await act(async () => {
+      clickElement(resetBtn);
+    });
+    expect(onUpdateSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ interfaceScale: 100 })
+    );
+  });
 });

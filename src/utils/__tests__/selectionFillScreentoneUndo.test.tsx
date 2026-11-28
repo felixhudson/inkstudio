@@ -11,7 +11,23 @@ import { createSelectionMask } from '../tonalEngine';
 import { useLayerManager } from '../../hooks/useLayerManager';
 import { useDrawingHistory, PushHistoryStepFn } from '../../hooks/drawing';
 import { isEditableTarget } from '../../components/GlobalShortcutListener';
-import type { CanvasDimensions, CanvasSelection, LayerItem } from '../../types/editor';
+import { SelectionOverlay } from '../../components/SelectionOverlay';
+import { NaturalPaintStrokeSession } from '../../engine/NaturalPaintRenderer';
+import { commitRasterStrokeToTiles } from '../../hooks/drawing/brushStrokeSession/pointerUpRasterCommit';
+import {
+  buildTouchedTileSpansFromSet,
+  markTouchedTilesInRect,
+} from '../../hooks/drawing/brushStrokeSession/strokeHelpers';
+import { createInitialStrokeSessionState } from '../../hooks/drawing/brushStrokeSession/types';
+import {
+  DEFAULT_IMPASTO_SETTINGS,
+  DEFAULT_NATURAL_PAINT_SETTINGS,
+  type BrushSettings,
+  type CanvasDimensions,
+  type CanvasSelection,
+  type LayerItem,
+  type Point,
+} from '../../types/editor';
 
 class ShimNode extends EventTarget {
   nodeType = 1;
@@ -22,13 +38,30 @@ class ShimNode extends EventTarget {
   parentNode: any = null;
   childNodes: any[] = [];
   style: Record<string, string> = {};
+  attributes: Record<string, string> = {};
   isContentEditable = false;
   type = '';
+  textContent = '';
   constructor(tag = 'DIV', doc?: any) {
     super();
     this.nodeName = tag.toUpperCase();
     this.tagName = this.nodeName;
     this.ownerDocument = doc ?? null;
+  }
+  setAttribute(name: string, value: string) {
+    this.attributes[name] = String(value);
+  }
+  getAttribute(name: string) {
+    return this.attributes[name] ?? null;
+  }
+  removeAttribute(name: string) {
+    delete this.attributes[name];
+  }
+  setAttributeNS(_ns: string | null, name: string, value: string) {
+    this.attributes[name] = String(value);
+  }
+  removeAttributeNS(_ns: string | null, name: string) {
+    delete this.attributes[name];
   }
   appendChild(c: any) {
     c.parentNode = this;
@@ -58,6 +91,11 @@ function installDomShim() {
   doc.nodeType = 9;
   doc.activeElement = null;
   doc.createElement = (tag: string) => new ShimNode(tag, doc);
+  doc.createElementNS = (ns: string, tag: string) => {
+    const n = new ShimNode(tag, doc);
+    n.namespaceURI = ns;
+    return n;
+  };
   doc.createTextNode = (txt: string) => {
     const n: any = new ShimNode('#text', doc);
     n.nodeType = 3;
@@ -501,5 +539,345 @@ describe('Selection + Screentone, Fill Tool, LOD Invalidation, and Comprehensive
     const textInput = document.createElement('input');
     (textInput as any).type = 'text';
     expect(isEditableTarget(textInput, ctrlZ)).toBe(true);
+  });
+
+  it('executeLassoFillOnTileGrid supports translucent opacity, partial transparent erase, and undo', () => {
+    const grid = new SparseTileGrid();
+    const quad = [
+      { x: 20, y: 20 },
+      { x: 100, y: 20 },
+      { x: 100, y: 100 },
+      { x: 20, y: 100 },
+    ];
+
+    // 1. Translucent 50% fill on blank layer
+    const resHalf = executeLassoFillOnTileGrid({
+      grid,
+      targetLayerId: 'layer-1',
+      dimensions: DIMS,
+      polygon: quad,
+      fillColorHex: '#ff0000',
+      opacity: 0.5,
+    });
+    expect(resHalf.modified).toBe(true);
+    const pxHalf = readPixel(grid, 'layer-1', 60, 60);
+    expect(pxHalf[0]).toBe(255);
+    expect(pxHalf[1]).toBe(0);
+    expect(pxHalf[2]).toBe(0);
+    expect(pxHalf[3]).toBeGreaterThanOrEqual(126);
+    expect(pxHalf[3]).toBeLessThanOrEqual(129);
+    // Outside polygon stays transparent
+    expect(readPixel(grid, 'layer-1', 5, 5)[3]).toBe(0);
+
+    // Undo restores clean blank layer
+    grid.applyTileDeltas(resHalf.tileDeltas, 'undo');
+    expect(readPixel(grid, 'layer-1', 60, 60)[3]).toBe(0);
+
+    // 2. Translucent 50% erase (transparent ink) over opaque blue rectangle
+    paintSolidRect(grid, 'layer-1', 10, 10, 120, 120, [0, 0, 255, 255]);
+    const resPartialErase = executeLassoFillOnTileGrid({
+      grid,
+      targetLayerId: 'layer-1',
+      dimensions: DIMS,
+      polygon: quad,
+      fillColorHex: 'rgba(0,0,0,0)',
+      opacity: 0.5,
+    });
+    expect(resPartialErase.modified).toBe(true);
+    const pxErasedHalf = readPixel(grid, 'layer-1', 60, 60);
+    expect(pxErasedHalf[3]).toBeGreaterThanOrEqual(126);
+    expect(pxErasedHalf[3]).toBeLessThanOrEqual(129);
+    // Outside lasso stays fully opaque
+    expect(readPixel(grid, 'layer-1', 12, 12)[3]).toBe(255);
+
+    // 3. Full 100% transparent-ink erase clears pixels completely
+    const resFullErase = executeLassoFillOnTileGrid({
+      grid,
+      targetLayerId: 'layer-1',
+      dimensions: DIMS,
+      polygon: quad,
+      fillColorHex: 'rgba(0,0,0,0)',
+      opacity: 1.0,
+    });
+    expect(resFullErase.modified).toBe(true);
+    expect(readPixel(grid, 'layer-1', 60, 60)[3]).toBe(0);
+
+    // 4. Zero opacity is a clean no-op
+    const resZero = executeLassoFillOnTileGrid({
+      grid,
+      targetLayerId: 'layer-1',
+      dimensions: DIMS,
+      polygon: quad,
+      fillColorHex: '#00ff00',
+      opacity: 0,
+    });
+    expect(resZero.modified).toBe(false);
+    expect(resZero.tileDeltas.length).toBe(0);
+  });
+
+  it('SelectionOverlay renders regular lasso selections with transparent interior (no blue fill)', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    act(() => {
+      root!.render(
+        <SelectionOverlay
+          selection={makeTriangleLasso()}
+          dimensions={DIMS}
+          zoom={1}
+          onDeselect={() => {}}
+          onTransformSelection={() => {}}
+          onFillScreentone={() => {}}
+          onFillColor={() => {}}
+          onClearSelection={() => {}}
+          onInvertSelection={() => {}}
+        />
+      );
+    });
+
+    const walk = (node: any, out: any[] = []): any[] => {
+      out.push(node);
+      for (const child of node.childNodes || []) {
+        walk(child, out);
+      }
+      return out;
+    };
+
+    const allNodes = walk(container);
+    const styleNodes = allNodes.filter((n) => n.tagName === 'STYLE');
+    expect(styleNodes.length).toBeGreaterThan(0);
+    const cssText = styleNodes
+      .map(
+        (s) =>
+          (s.textContent || '') +
+          (s.childNodes || [])
+            .map((c: any) => c.nodeValue || '')
+            .join('')
+      )
+      .join('\n');
+    expect(cssText).toContain('fill: none;');
+    expect(cssText).not.toContain('rgba(92, 225, 230');
+
+    const pathNodes = allNodes.filter((n) => n.tagName === 'PATH');
+    expect(pathNodes.length).toBe(2);
+    for (const p of pathNodes) {
+      expect(p.getAttribute('fill')).toBe('none');
+    }
+  });
+
+  it('allows Natural Paint strokes to draw inside a regular lasso selection and clips strictly to the lasso polygon', () => {
+    const grid = new SparseTileGrid();
+    const lasso = makeTriangleLasso(); // triangle vertices: (40,40), (180,40), (110,180)
+
+    const naturalBs: BrushSettings = {
+      preset: 'oil-loaded-impasto',
+      size: 28,
+      opacity: 1,
+      flow: 1,
+      spacing: 0.1,
+      hardness: 0.85,
+      color: '#e11d48',
+      minSizeFactor: 0.4,
+      usePressure: false,
+      smoothing: false,
+      stabilization: 0,
+      renderMode: 'bristle-ribbon',
+      naturalPaint: {
+        ...DEFAULT_NATURAL_PAINT_SETTINGS,
+        enabled: true,
+        paintLoad: 0.95,
+        dryBrush: 0.05,
+        spatialMixing: false,
+      },
+      impasto: {
+        ...DEFAULT_IMPASTO_SETTINGS,
+        enabled: true,
+        depth: 0.5,
+      },
+    };
+
+    const state = createInitialStrokeSessionState();
+    const natSession = new NaturalPaintStrokeSession(naturalBs, '#e11d48', 160, 42);
+    const p0: Point = { x: 80, y: 80, pressure: 1, width: 28 };
+    const p1: Point = { x: 140, y: 80, pressure: 1, width: 28 };
+    const p2: Point = { x: 210, y: 80, pressure: 1, width: 28 };
+    natSession.appendCubicSegment(p0, { ...p0, x: 100 }, { ...p1, x: 120 }, p1);
+    natSession.appendCubicSegment(p1, { ...p1, x: 165 }, { ...p2, x: 190 }, p2);
+    state.naturalPaintSession = natSession;
+
+    const dirtyRect = { x: 40, y: 40, width: 200, height: 100 };
+    markTouchedTilesInRect(DIMS, state.touchedTiles, 40, 40, 240, 140);
+
+    const postWork = commitRasterStrokeToTiles({
+      state,
+      helpers: {
+        markTouchedTiles: (minX, minY, maxX, maxY) =>
+          markTouchedTilesInRect(DIMS, state.touchedTiles, minX, minY, maxX, maxY),
+        resolveLiveAntiAlias: () => 2,
+        buildLiveBrushOptions: (() => ({})) as any,
+        emitLiveSegment: () => {},
+        buildTouchedTileSpans: (sx, sy, dw, dh) =>
+          buildTouchedTileSpansFromSet(state.touchedTiles, sx, sy, dw, dh),
+        resolveEffectiveOpacitySensor: () => undefined,
+      },
+      grid,
+      draftCanvas: null,
+      dirtyRect,
+      dims: DIMS,
+      bs: naturalBs,
+      currentTool: 'brush',
+      currentLayerId: 'layer-nat',
+      activeLayer: {
+        id: 'layer-nat',
+        name: 'Natural',
+        type: 'raster',
+        visible: true,
+        opacity: 1,
+        blendMode: 'normal',
+        locked: false,
+        parentId: null,
+      },
+      activeSelection: lasso,
+      effectiveMode: 'color',
+      targetFormat: 'color-32bit',
+      isEraser: false,
+      isBgEraser: false,
+      isMonochrome: false,
+      hasWetEdge: false,
+      shouldTaper: false,
+      strokeColor: '#e11d48',
+      allPoints: [p0, p1, p2],
+      tailSegments: [],
+      toolForHistory: 'brush',
+      label: 'Natural Paint Stroke',
+      strokeIdForHistory: 'stroke-nat-1',
+      enqueueHistoryTask: (fn) => fn(),
+      pushHistoryStep: () => {},
+    });
+    postWork?.();
+
+    // Inside the regular lasso triangle along the stroke (x=110, y=80): painted!
+    const insidePx = readPixel(grid, 'layer-nat', 110, 80);
+    expect(insidePx[3]).toBeGreaterThan(150);
+    expect(insidePx[0]).toBeGreaterThan(100);
+    expect(insidePx[0]).toBeGreaterThan(insidePx[1] + 40);
+
+    // Outside the regular lasso triangle along the exact same stroke (x=200, y=80): strictly clipped!
+    expect(readPixel(grid, 'layer-nat', 200, 80)[3]).toBe(0);
+    // Also outside triangle diagonal edge (x=50, y=120): untouched
+    expect(readPixel(grid, 'layer-nat', 50, 120)[3]).toBe(0);
+  });
+
+  it('correctly indexes offset full-canvas selection masks away from origin for Natural Paint and standard strokes', () => {
+    const grid = new SparseTileGrid();
+    // Full-canvas mask with selected square at (120..180, 120..180), far from (0, 0)
+    const fullMask = new Uint8Array(DIMS.width * DIMS.height);
+    for (let y = 120; y < 180; y++) {
+      for (let x = 120; x < 180; x++) {
+        fullMask[y * DIMS.width + x] = 255;
+      }
+    }
+    const offsetMaskSelection: CanvasSelection = {
+      type: 'mask',
+      bounds: { x: 120, y: 120, width: 60, height: 60 },
+      mask: fullMask,
+      maskWidth: DIMS.width,
+      maskHeight: DIMS.height,
+    };
+
+    const naturalBs: BrushSettings = {
+      preset: 'oil-loaded-impasto',
+      size: 32,
+      opacity: 1,
+      flow: 1,
+      spacing: 0.1,
+      hardness: 0.85,
+      color: '#2563eb',
+      minSizeFactor: 0.5,
+      usePressure: false,
+      smoothing: false,
+      stabilization: 0,
+      renderMode: 'bristle-ribbon',
+      naturalPaint: {
+        ...DEFAULT_NATURAL_PAINT_SETTINGS,
+        enabled: true,
+        paintLoad: 0.95,
+        dryBrush: 0.05,
+        spatialMixing: false,
+      },
+      impasto: {
+        ...DEFAULT_IMPASTO_SETTINGS,
+        enabled: true,
+        depth: 0.4,
+      },
+    };
+
+    const state = createInitialStrokeSessionState();
+    const natSession = new NaturalPaintStrokeSession(naturalBs, '#2563eb', 140, 99);
+    const p0: Point = { x: 90, y: 150, pressure: 1, width: 32 };
+    const p1: Point = { x: 210, y: 150, pressure: 1, width: 32 };
+    natSession.appendCubicSegment(p0, { ...p0, x: 130 }, { ...p1, x: 170 }, p1);
+    state.naturalPaintSession = natSession;
+
+    const dirtyRect = { x: 70, y: 110, width: 160, height: 80 };
+    markTouchedTilesInRect(DIMS, state.touchedTiles, 70, 110, 230, 190);
+
+    commitRasterStrokeToTiles({
+      state,
+      helpers: {
+        markTouchedTiles: (minX, minY, maxX, maxY) =>
+          markTouchedTilesInRect(DIMS, state.touchedTiles, minX, minY, maxX, maxY),
+        resolveLiveAntiAlias: () => 2,
+        buildLiveBrushOptions: (() => ({})) as any,
+        emitLiveSegment: () => {},
+        buildTouchedTileSpans: (sx, sy, dw, dh) =>
+          buildTouchedTileSpansFromSet(state.touchedTiles, sx, sy, dw, dh),
+        resolveEffectiveOpacitySensor: () => undefined,
+      },
+      grid,
+      draftCanvas: null,
+      dirtyRect,
+      dims: DIMS,
+      bs: naturalBs,
+      currentTool: 'brush',
+      currentLayerId: 'layer-mask-nat',
+      activeLayer: {
+        id: 'layer-mask-nat',
+        name: 'Mask Natural',
+        type: 'raster',
+        visible: true,
+        opacity: 1,
+        blendMode: 'normal',
+        locked: false,
+        parentId: null,
+      },
+      activeSelection: offsetMaskSelection,
+      effectiveMode: 'color',
+      targetFormat: 'color-32bit',
+      isEraser: false,
+      isBgEraser: false,
+      isMonochrome: false,
+      hasWetEdge: false,
+      shouldTaper: false,
+      strokeColor: '#2563eb',
+      allPoints: [p0, p1],
+      tailSegments: [],
+      toolForHistory: 'brush',
+      label: 'Natural Paint Offset Mask',
+      strokeIdForHistory: 'stroke-nat-mask',
+      enqueueHistoryTask: (fn) => fn(),
+      pushHistoryStep: () => {},
+    });
+
+    // Inside offset mask (150, 150): must receive paint (previously failed with 0 alpha!)
+    const insideMaskPx = readPixel(grid, 'layer-mask-nat', 150, 150);
+    expect(insideMaskPx[3]).toBeGreaterThan(150);
+    expect(insideMaskPx[2]).toBeGreaterThan(100);
+    expect(insideMaskPx[2]).toBeGreaterThan(insideMaskPx[0] + 40);
+
+    // Outside offset mask along stroke (95, 150 and 205, 150): must stay empty
+    expect(readPixel(grid, 'layer-mask-nat', 95, 150)[3]).toBe(0);
+    expect(readPixel(grid, 'layer-mask-nat', 205, 150)[3]).toBe(0);
   });
 });

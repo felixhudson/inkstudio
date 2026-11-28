@@ -22,6 +22,8 @@ import {
   ChevronUp,
   Check,
   Sparkles,
+  Star,
+  Contrast,
 } from 'lucide-react';
 import {
   COMMAND_CATALOG,
@@ -47,7 +49,10 @@ export interface WorkspaceCommandHandlers {
   onFlipVertical?: () => void;
   flipX?: boolean;
   flipY?: boolean;
+  onToggleValueCheck?: () => void;
+  valueCheckEnabled?: boolean;
   onResetZoom?: () => void;
+  onResetZoomTo100?: () => void;
   onResetRotation?: () => void;
   onTransform?: () => void;
   onDeselect?: () => void;
@@ -70,6 +75,8 @@ export function renderCommandIcon(id: CommandActionId, palettesHidden = false): 
       return <FlipHorizontal className={cls} />;
     case 'flip-v':
       return <FlipVertical className={cls} />;
+    case 'value-check':
+      return <Contrast className={cls} />;
     case 'clear-layer':
       return <Eraser className={cls} />;
     case 'merge-down':
@@ -84,6 +91,8 @@ export function renderCommandIcon(id: CommandActionId, palettesHidden = false): 
       return <X className={cls} />;
     case 'reset-zoom':
       return <Maximize2 className={cls} />;
+    case 'zoom-100':
+      return <span className="text-[9px] font-mono font-bold leading-none tracking-tighter">1:1</span>;
     case 'reset-rotation':
       return <RotateCcw className={cls} />;
     case 'swap-colors':
@@ -92,6 +101,8 @@ export function renderCommandIcon(id: CommandActionId, palettesHidden = false): 
       return <Sparkles className={cls} />;
     case 'toggle-palettes':
       return palettesHidden ? <Eye className={cls} /> : <EyeOff className={cls} />;
+    case 'toggle-quick-brushes':
+      return <Star className={cls} />;
     default:
       return <Sparkles className={cls} />;
   }
@@ -132,8 +143,14 @@ export function executeWorkspaceCommand(
     case 'flip-v':
       handlers.onFlipVertical?.();
       break;
+    case 'value-check':
+      handlers.onToggleValueCheck?.();
+      break;
     case 'reset-zoom':
       handlers.onResetZoom?.();
+      break;
+    case 'zoom-100':
+      handlers.onResetZoomTo100?.();
       break;
     case 'reset-rotation':
       handlers.onResetRotation?.();
@@ -153,6 +170,9 @@ export function executeWorkspaceCommand(
     case 'toggle-palettes':
       workspaceStoreActions.togglePalettesHidden();
       break;
+    case 'toggle-quick-brushes':
+      workspaceStoreActions.toggleQuickBrushPanelVisible();
+      break;
   }
 }
 
@@ -160,7 +180,14 @@ export function isCommandDisabled(
   id: CommandActionId,
   handlers: WorkspaceCommandHandlers
 ): boolean {
-  if (id === 'toggle-palettes' || id === 'swap-colors' || id === 'transparent-ink') return false;
+  if (
+    id === 'toggle-palettes' ||
+    id === 'toggle-quick-brushes' ||
+    id === 'swap-colors' ||
+    id === 'transparent-ink'
+  ) {
+    return false;
+  }
   if (!handlers.hasOpenDocument) return true;
   if (id === 'undo') return !handlers.canUndo;
   if (id === 'redo') return !handlers.canRedo;
@@ -170,11 +197,16 @@ export function isCommandDisabled(
 export function isCommandActive(
   id: CommandActionId,
   handlers: WorkspaceCommandHandlers,
-  palettesHidden: boolean
+  palettesHidden: boolean,
+  quickBrushPanelVisible?: boolean
 ): boolean {
   if (id === 'flip-h') return Boolean(handlers.flipX);
   if (id === 'flip-v') return Boolean(handlers.flipY);
+  if (id === 'value-check') return Boolean(handlers.valueCheckEnabled);
   if (id === 'toggle-palettes') return palettesHidden;
+  if (id === 'toggle-quick-brushes') {
+    return quickBrushPanelVisible ?? useWorkspaceStore.getState().quickBrushPanel.visible;
+  }
   return false;
 }
 
@@ -191,6 +223,7 @@ export const CommandBar: React.FC<CommandBarProps> = React.memo(({
   const showCommandBar = useWorkspaceStore((s) => s.showCommandBar);
   const activePreset = useWorkspaceStore((s) => s.activePreset);
   const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
+  const quickBrushPanelVisible = useWorkspaceStore((s) => s.quickBrushPanel.visible);
 
   const [isCustomizeOpen, setIsCustomizeOpen] = useState(false);
   const [isPresetMenuOpen, setIsPresetMenuOpen] = useState(false);
@@ -247,7 +280,7 @@ export const CommandBar: React.FC<CommandBarProps> = React.memo(({
             const entry = catalogById.get(cmdId);
             if (!entry) return null;
             const disabled = isCommandDisabled(cmdId, handlers);
-            const active = isCommandActive(cmdId, handlers, palettesHidden);
+            const active = isCommandActive(cmdId, handlers, palettesHidden, quickBrushPanelVisible);
 
             return (
               <button
@@ -449,6 +482,18 @@ export const CommandBar: React.FC<CommandBarProps> = React.memo(({
             >
               <span>{palettesHidden ? 'Show Palettes' : 'Hide Palettes'}</span>
               <span className="text-[10px] font-mono text-[#8a8a8a]">Tab</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                workspaceStoreActions.toggleQuickBrushPanelVisible();
+                setIsPresetMenuOpen(false);
+              }}
+              className="w-full flex items-center justify-between px-2 py-1.5 rounded text-left text-[#cccccc] hover:bg-[#2c2c2c]/60 hover:text-white cursor-pointer"
+            >
+              <span>{quickBrushPanelVisible ? 'Hide Quick Brushes' : 'Show Quick Brushes'}</span>
+              <span className="text-[10px] font-mono text-[#8a8a8a]">Shift+B</span>
             </button>
 
             <button

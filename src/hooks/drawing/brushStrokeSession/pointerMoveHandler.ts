@@ -8,6 +8,10 @@ import {
   StrokeSessionState,
   UseBrushStrokeSessionParams,
 } from './types';
+import {
+  scheduleQuickShapeDragUpdate,
+  updateQuickShapeHoldMonitor,
+} from './quickShapeController';
 
 export function runPointerMove(
   state: StrokeSessionState,
@@ -30,6 +34,31 @@ export function runPointerMove(
   const vRect = helpers.getViewportRect();
   if (!vRect) return;
   const dims = params.dimensionsRef.current;
+
+  // Active QuickShape handle/corner dragging mode (before releasing the pen)
+  if (state.quickShapeSession) {
+    const nativeEvt = e.nativeEvent;
+    screenToCanvasInto(
+      nativeEvt.clientX,
+      nativeEvt.clientY,
+      vRect,
+      params.panRef.current,
+      params.zoomRef.current,
+      params.rotationRef.current,
+      dims,
+      state.scratchDocCoord,
+      params.flipXRef.current,
+      params.flipYRef.current
+    );
+    const qx = state.scratchDocCoord.x;
+    const qy = state.scratchDocCoord.y;
+    const dragInfo = { x: qx, y: qy, shiftKey: e.shiftKey, altKey: e.altKey };
+    state.quickShapeLastPointerPos = dragInfo;
+    scheduleQuickShapeDragUpdate(state, params, helpers, dragInfo);
+    helpers.dispatchPointerStat(qx, qy, state.lastQueuedPressure);
+    params.onCollabCursorMoveRef.current?.(qx, qy, true, helpers.getTool());
+    return;
+  }
 
   const candidateCoalesced: PointerEvent[] | readonly PointerEvent[] | null =
     coalescedEvents ??
@@ -71,6 +100,9 @@ export function runPointerMove(
   let lastQueuedY = 0;
   let lastQueuedPressure = state.lastQueuedPressure;
   let hasQueued = false;
+  let lastSampledDocX = state.lastProcessedPoint.x;
+  let lastSampledDocY = state.lastProcessedPoint.y;
+  let hasSampledDoc = false;
 
   // Ensure monotonic, evenly spaced timestamps across same-timestamp coalesced hardware bursts
   // (common in WebView2 / Chromium getCoalescedEvents and Windows Ink / WinTab bursts).
@@ -160,6 +192,10 @@ export function runPointerMove(
         cEvent.pressure !== undefined ? Math.max(0, Math.min(1.0, cEvent.pressure)) : 0;
     }
 
+    lastSampledDocX = cx;
+    lastSampledDocY = cy;
+    hasSampledDoc = true;
+
     if (
       state.hasLastProcessedPoint &&
       Math.hypot(cx - lastProc.x, cy - lastProc.y) < minStepDoc &&
@@ -206,6 +242,18 @@ export function runPointerMove(
   if (hasQueued) {
     helpers.dispatchPointerStat(lastQueuedX, lastQueuedY, lastQueuedPressure);
     params.onCollabCursorMoveRef.current?.(lastQueuedX, lastQueuedY, true, helpers.getTool());
+  }
+
+  if (hasSampledDoc) {
+    updateQuickShapeHoldMonitor(
+      state,
+      params,
+      helpers,
+      lastSampledDocX,
+      lastSampledDocY,
+      isShiftKey,
+      isAltOverride
+    );
   }
 
   if (

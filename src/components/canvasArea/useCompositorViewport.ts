@@ -17,6 +17,7 @@ import {
   resolveEffectiveDpr,
 } from '../../utils/performanceManager';
 import {
+  computeEffectiveCursorAngleDeg,
   CursorConfig,
   formatArtboardTransform,
   formatCursorRingTransform,
@@ -48,6 +49,7 @@ export interface UseCompositorViewportParams {
   showCheckerboard: boolean;
   hasOpenDocument: boolean;
   softProofSettings?: SoftProofSettings;
+  valueCheckEnabled?: boolean;
   activeLayerId?: string;
   brushOpacity?: number;
   colorMode: CanvasColorMode;
@@ -80,6 +82,7 @@ export function useCompositorViewport({
   showCheckerboard,
   hasOpenDocument,
   softProofSettings,
+  valueCheckEnabled = false,
   activeLayerId,
   brushOpacity,
   colorMode,
@@ -176,6 +179,7 @@ export function useCompositorViewport({
     showCheckerboard,
     onionSkinFrames,
     softProofSettings,
+    valueCheckEnabled,
     activeLayerId,
     brushOpacity: brushOpacity ?? 1.0,
     effectiveDraftCanvasRef,
@@ -191,6 +195,7 @@ export function useCompositorViewport({
     showCheckerboard,
     onionSkinFrames,
     softProofSettings,
+    valueCheckEnabled,
     activeLayerId,
     brushOpacity: brushOpacity ?? 1.0,
     effectiveDraftCanvasRef,
@@ -226,6 +231,7 @@ export function useCompositorViewport({
       devicePixelRatio: dpr,
       onionSkinFrames: rp.onionSkinFrames,
       softProof: rp.softProofSettings,
+      valueCheck: rp.valueCheckEnabled,
       activeLayerId: rp.activeLayerId ?? null,
       activeDraftLayerId: rp.activeLayerId ?? null,
       activeDraftCanvas: draftCanvas,
@@ -290,7 +296,7 @@ export function useCompositorViewport({
             cam.rotation,
             cam.flipX,
             cam.flipY,
-            cfg.tipAngleDeg + (cfg.followDirection ? cfg.dynamicDirDeg ?? 0 : 0)
+            computeEffectiveCursorAngleDeg(cfg)
           );
         }
       }
@@ -475,6 +481,7 @@ export function useCompositorViewport({
     showCheckerboard,
     onionSkinFrames,
     softProofSettings,
+    valueCheckEnabled,
     activeLayerId,
     brushOpacity,
     colorMode,

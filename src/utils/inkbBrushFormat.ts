@@ -114,6 +114,9 @@ const VALID_CATEGORIES = new Set<BrushCategory | 'custom'>([
   'brush',
   'blend',
   'natural-paint',
+  'deco-background',
+  'deco-clothing',
+  'deco-effect',
   'custom',
 ]);
 const VALID_BRUSH_COMBINE_MODES = new Set<CspBrushCombineMode>([
@@ -462,6 +465,33 @@ export function sanitizeBrushFileName(name: string): string {
   return `${safeBase}${INKB_EXTENSION}`;
 }
 
+function imageToPngDataUrl(img?: HTMLImageElement | null): string | undefined {
+  if (!img || !img.complete || typeof document === 'undefined') return undefined;
+  const w = img.naturalWidth || img.width;
+  const h = img.naturalHeight || img.height;
+  if (!w || !h) return undefined;
+  try {
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return undefined;
+    ctx.drawImage(img, 0, 0);
+    return canvas.toDataURL('image/png');
+  } catch {
+    return undefined;
+  }
+}
+
+function resolveExportDataUrl(
+  url?: string,
+  img?: HTMLImageElement | null
+): string | undefined {
+  if (!url) return undefined;
+  if (SAFE_RASTER_DATA_URL_RE.test(url)) return url;
+  return imageToPngDataUrl(img) ?? url;
+}
+
 /**
  * Converts any active or listed brush (built-in or custom) into a self-contained CspBrush
  * suitable for serialization to a `.inkb` file.
@@ -480,6 +510,18 @@ export function buildExportableBrush(
   };
 
   const name = sanitizeBrushName(merged.brushName || existingCustom?.name || presetId);
+  const exportTipDataUrl = resolveExportDataUrl(
+    merged.customTipDataUrl ?? existingCustom?.tipDataUrl,
+    merged.customTipImage
+  );
+  const rawSubTips = merged.subTips ?? existingCustom?.subTips;
+  const exportSubTips = rawSubTips
+    ? rawSubTips.map((st, idx) => ({
+        ...st,
+        dataUrl:
+          resolveExportDataUrl(st.dataUrl, merged.subTipImages?.[idx]) ?? st.dataUrl,
+      }))
+    : undefined;
 
   return {
     id: existingCustom?.id || `inkb-${presetId}`,
@@ -487,13 +529,13 @@ export function buildExportableBrush(
     category: existingCustom?.category,
     badge: 'INKB',
     desc: existingCustom?.desc,
-    tipDataUrl: merged.customTipDataUrl ?? existingCustom?.tipDataUrl,
+    tipDataUrl: exportTipDataUrl,
     tipWidth: existingCustom?.tipWidth,
     tipHeight: existingCustom?.tipHeight,
     secondaryTipDataUrl: merged.dualTipDataUrl ?? existingCustom?.secondaryTipDataUrl,
     secondaryTipWidth: existingCustom?.secondaryTipWidth,
     secondaryTipHeight: existingCustom?.secondaryTipHeight,
-    subTips: merged.subTips ?? existingCustom?.subTips,
+    subTips: exportSubTips,
     subTipOrder: merged.subTipOrder ?? existingCustom?.subTipOrder,
     size: clampNum(merged.size, 0.5, 2000, 12),
     brushSizeUnit: merged.brushSizeUnit,
@@ -509,6 +551,8 @@ export function buildExportableBrush(
     angle: clampNum(merged.customTipAngle ?? existingCustom?.angle, -360, 360, 0),
     angleDynamics: merged.customTipAngleDynamics ?? existingCustom?.angleDynamics,
     rotationRandomScale: merged.customTipRotationRandomScale ?? existingCustom?.rotationRandomScale,
+    rotateCursor:
+      'rotateCursor' in merged ? merged.rotateCursor : existingCustom?.rotateCursor,
     flipH: merged.flipH,
     flipV: merged.flipV,
     antiAlias: merged.antiAlias,
@@ -728,6 +772,7 @@ export function parseInkbFile(buffer: ArrayBuffer, fileName: string = 'Brush.ink
         ? (b.angleDynamics as CspAngleDynamicsMode)
         : undefined,
     rotationRandomScale: optNum(b.rotationRandomScale, 0, 1),
+    rotateCursor: optBool(b.rotateCursor),
     flipH:
       typeof b.flipH === 'string' && VALID_FLIP_MODES.has(b.flipH as CspTipFlipMode)
         ? (b.flipH as CspTipFlipMode)

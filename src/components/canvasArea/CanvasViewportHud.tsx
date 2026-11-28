@@ -22,6 +22,9 @@ export interface CanvasViewportHudProps {
   totalAngleDeg: number;
   isCustomTip: boolean;
   isSquare: boolean;
+  isCursorRotating?: boolean;
+  cursorOrientationOffsetDeg?: number;
+  thicknessRatio?: number;
   tipOutline: TipOutline | null;
   isResizingBrush: boolean;
   resizePreviewX: number;
@@ -44,6 +47,9 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
   totalAngleDeg,
   isCustomTip,
   isSquare,
+  isCursorRotating = false,
+  cursorOrientationOffsetDeg = 0,
+  thicknessRatio = 1.0,
   tipOutline,
   isResizingBrush,
   resizePreviewX,
@@ -61,6 +67,10 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
     onUpdatePerspectiveRuler,
     activeLockedAxis = null,
     isDrawing = false,
+    tool = 'brush',
+    fillSettings,
+    liquifySettings,
+    retouchSettings,
     brushSettings,
     onUpdateBrushSettings,
     onUndo,
@@ -79,7 +89,17 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
     onDeleteAnimationCel,
     onSelectCelLayer,
     isExternalFileDropActive = false,
+    externalFileDropKind,
   } = canvasProps;
+
+  const showCircleDirectionTick =
+    isCursorRotating && !isCustomTip && !isSquare && Math.abs(thicknessRatio - 1) < 0.08;
+  const tickLenSvg = Math.max(4, Math.min(28, (7 / Math.max(8, cursorWidth)) * 100));
+  const tickHalfSvg = Math.max(3, Math.min(22, (5 / Math.max(8, cursorHeight)) * 100));
+  const circleDirectionPath =
+    cursorOrientationOffsetDeg === 90
+      ? `M ${50 - tickHalfSvg} 0.5 L 50 ${0.5 - tickLenSvg} L ${50 + tickHalfSvg} 0.5`
+      : `M 99.5 ${50 - tickHalfSvg} L ${99.5 + tickLenSvg} 50 L 99.5 ${50 + tickHalfSvg}`;
 
   return (
     <>
@@ -122,6 +142,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
       {/* Dynamic Dual-Tone Brush Silhouette Outline Cursor (CSP / Photoshop style) */}
       <div
         ref={cursorRingRef}
+        data-cursor-rotating={isCursorRotating ? 'true' : 'false'}
         className="pointer-events-none absolute top-0 left-0 z-30 select-none"
         style={{
           display: 'none',
@@ -203,6 +224,28 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
                 strokeWidth="1"
                 vectorEffect="non-scaling-stroke"
               />
+              {showCircleDirectionTick && (
+                <>
+                  <path
+                    d={circleDirectionPath}
+                    fill="none"
+                    stroke="rgba(255, 255, 255, 0.9)"
+                    strokeWidth="2.5"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                  <path
+                    d={circleDirectionPath}
+                    fill="none"
+                    stroke="rgba(0, 0, 0, 0.9)"
+                    strokeWidth="1"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    vectorEffect="non-scaling-stroke"
+                  />
+                </>
+              )}
             </>
           )}
         </svg>
@@ -279,9 +322,30 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
             style={{ zIndex: 60 }}
           >
             <div className="flex items-center gap-2 text-[11px] font-mono font-medium text-[#e5e5e5]">
-              <span>Size {brushSettings.size}px</span>
-              <span className="text-[#8a8a8a]">·</span>
-              <span>Hard {Math.round((brushSettings.hardness ?? 1.0) * 100)}%</span>
+              <span>
+                Size{' '}
+                {tool === 'liquify' && liquifySettings
+                  ? liquifySettings.size
+                  : tool === 'retouch' && retouchSettings
+                    ? retouchSettings.size
+                    : tool === 'fill' && fillSettings?.method === 'paint-unfilled'
+                      ? Math.round(fillSettings.brushSize ?? 24)
+                      : brushSettings.size}
+                px
+              </span>
+              {!(tool === 'fill' && fillSettings?.method === 'paint-unfilled') &&
+                tool !== 'liquify' && (
+                  <>
+                    <span className="text-[#8a8a8a]">·</span>
+                    <span>
+                      Hard{' '}
+                      {tool === 'retouch' && retouchSettings
+                        ? retouchSettings.hardness
+                        : Math.round((brushSettings.hardness ?? 1.0) * 100)}
+                      %
+                    </span>
+                  </>
+                )}
             </div>
           </div>
         </div>
@@ -430,7 +494,11 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
           className="pointer-events-none absolute inset-2 z-50 rounded-md border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/8 flex items-center justify-center"
         >
           <div className="px-3.5 py-2 rounded-md bg-[#161616]/95 border border-[var(--accent)]/60 text-xs font-medium text-[#f5f5f5] shadow-xl">
-            Drop image to import as layer
+            {externalFileDropKind === '3d-model'
+              ? 'Drop 3D model (.glb, .gltf, .obj) to load'
+              : externalFileDropKind === 'any-3d'
+                ? 'Drop 3D model (.glb, .gltf, .obj) or image'
+                : 'Drop image to import as layer'}
           </div>
         </div>
       )}

@@ -126,7 +126,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
               .marching-ants-black {
                 stroke: #000000;
                 stroke-width: 1.5;
-                fill: rgba(92, 225, 230, 0.12);
+                fill: none;
               }
               .marching-ants-white {
                 stroke: #ffffff;
@@ -140,7 +140,7 @@ export const SelectionOverlay: React.FC<SelectionOverlayProps> = ({
 
         {pathD && (
           <>
-            <path d={pathD} className="marching-ants-black" />
+            <path d={pathD} className="marching-ants-black" fill="none" />
             <path d={pathD} className="marching-ants-white" fill="none" />
           </>
         )}

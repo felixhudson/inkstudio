@@ -4,6 +4,7 @@ import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/tonalEngine';
 import type { TileSnapshotEntry } from '../utils/tileEngine';
 import { performanceManager } from '../utils/performanceManager';
+import { applyInterfaceScale } from '../utils/interfaceScale';
 import { safeLocalStorageSetItem, setStorageQuotaNotifier } from '../utils/safeStorage';
 import { createStore } from './createStore';
 import { useUpdaterStore } from './useUpdaterStore';
@@ -161,6 +162,7 @@ function readStoredNumber(key: string, fallback: number): number {
 const createInitialUiState = (): UiStoreState => {
   const initialSettings = loadAppSettings();
   performanceManager.applySettings(initialSettings);
+  void applyInterfaceScale(initialSettings.interfaceScale);
   return {
     appView: 'workspace',
     leftPanelWidth: readStoredNumber('ink_left_panel_width_v3', 118),
@@ -261,6 +263,7 @@ export const uiStoreActions = {
 
   updateAppSettings(newSettings: AppSettings): void {
     performanceManager.applySettings(newSettings);
+    void applyInterfaceScale(newSettings.interfaceScale);
     useUiStore.setState({ appSettings: newSettings });
     saveAppSettings(newSettings);
   },

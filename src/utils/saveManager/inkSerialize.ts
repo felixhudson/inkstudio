@@ -1,5 +1,10 @@
 import { Zip, ZipDeflate, ZipPassThrough } from 'fflate';
-import { LayerItem, hasTileBackedLayer } from '../../types/editor';
+import {
+  InkTimelapseFrameMetadata,
+  InkTimelapseMetadata,
+  LayerItem,
+  hasTileBackedLayer,
+} from '../../types/editor';
 import {
   SparseTileGrid,
   TILE_SIZE,
@@ -12,6 +17,8 @@ import { sanitizeWorkTimeMs } from '../artworkTimeTracker';
 import {
   CHUNK_YIELD_INTERVAL,
   InkProjectManifest,
+  MAX_TIMELAPSE_FRAMES,
+  MAX_TIMELAPSE_FRAME_BYTES,
   SaveDocumentData,
   concatUint8Arrays,
   toPngDataUrl,
@@ -31,6 +38,7 @@ import {
  * - `preview.png` (downscaled preview for Recent Documents)
  * - `tiles/<layerKey>/<tx>_<ty>.bin` (native 1-bit/8-bit/32-bit SparseTileGrid buffers)
  * - `masks/<layerKey>.bin` (8-bit mask luminance buffers)
+ * - `timelapse/frame_XXXXXX.{webp|jpg}` (stored time-lapse keyframes when recorded)
  */
 export async function serializeInkProject(
   data: SaveDocumentData,
@@ -139,32 +147,22 @@ export async function serializeInkProject(
   });
   const preview = await generatePreviewPng(data, resolvedGrid);
 
-  const manifest: InkProjectManifest = {
-    format: 'ink-v2',
-    app: 'Ink Studio',
-    version: '2.0',
-    tileSize: TILE_SIZE,
-    name: data.name,
-    dimensions: {
-      width: data.dimensions.width,
-      height: data.dimensions.height,
-      dpi: data.dimensions.dpi ?? 300,
-    },
-    colorMode: data.colorMode,
-    layers: serializableLayers,
-    layerFormats,
-    layerTileKeys,
-    masksMeta,
-    perspectiveRuler: data.perspectiveRuler ?? null,
-    animationTimeline: data.animationTimeline ?? null,
-    timelapse: data.timelapse ?? null,
-    workTimeMs: sanitizeWorkTimeMs(data.workTimeMs),
-    preview: preview ? { path: 'preview.png', width: preview.width, height: preview.height } : null,
-    savedAt: Date.now(),
-  };
+  // Wait for any in-flight timelapse keyframe capture so the latest stroke is included in the save
+  const tlProvider = data.timelapseFrameProvider ?? null;
+  if (tlProvider?.waitForPendingCapture) {
+    await tlProvider.waitForPendingCapture().catch(() => {});
+  }
+  const tlSnapshot = tlProvider ? tlProvider.getSessionSnapshot() : null;
+  const explicitTimelapseFrames = Array.isArray(data.timelapseFrames) ? data.timelapseFrames : null;
+  const timelapseFramesSourceCount = explicitTimelapseFrames
+    ? explicitTimelapseFrames.length
+    : tlSnapshot
+      ? tlSnapshot.frames.length
+      : 0;
+  const hasTimelapseFramesToWrite = timelapseFramesSourceCount > 0;
 
-  const encoder = new TextEncoder();
-  const manifestBytes = encoder.encode(JSON.stringify(manifest));
+  const tilesEndPct = hasTimelapseFramesToWrite ? 70 : 85;
+  const masksEndPct = hasTimelapseFramesToWrite ? 78 : 95;
 
   const chunks: Uint8Array[] = [];
   let zipError: Error | null = null;
@@ -179,11 +177,6 @@ export async function serializeInkProject(
   });
 
   try {
-    const manifestEntry = new ZipDeflate('manifest.json', { level: 6 });
-    zip.add(manifestEntry);
-    manifestEntry.push(manifestBytes, true);
-    if (zipError) throw zipError;
-
     if (preview) {
       const previewEntry = new ZipPassThrough('preview.png');
       zip.add(previewEntry);
@@ -214,12 +207,12 @@ export async function serializeInkProject(
 
       const done = i + 1;
       if (done % CHUNK_YIELD_INTERVAL === 0 || done === totalTiles) {
-        const pct = 10 + Math.round((done / Math.max(1, totalTiles)) * 75);
+        const pct = 10 + Math.round((done / Math.max(1, totalTiles)) * (tilesEndPct - 10));
         onProgress?.({
           phase: 'tiles',
           current: done,
           total: totalTiles,
-          percent: Math.min(85, pct),
+          percent: Math.min(tilesEndPct, pct),
           message: `Saving tiles (${done}/${totalTiles})...`,
         });
         if (done < totalTiles) {
@@ -241,13 +234,164 @@ export async function serializeInkProject(
         phase: 'masks',
         current: done,
         total: totalMasks,
-        percent: 85 + Math.round((done / Math.max(1, totalMasks)) * 10),
+        percent:
+          tilesEndPct + Math.round((done / Math.max(1, totalMasks)) * (masksEndPct - tilesEndPct)),
         message: `Saving layer masks (${done}/${totalMasks})...`,
       });
       if (done % CHUNK_YIELD_INTERVAL === 0 && done < totalMasks) {
         await yieldToMainThread();
       }
     }
+
+    // Stream time-lapse keyframes directly into ZIP with ZipPassThrough (already WebP/JPEG compressed)
+    const savedTimelapseFrames: InkTimelapseFrameMetadata[] = [];
+    const usedTimelapsePaths = new Set<string>();
+    const allocateTimelapsePath = (frameIndex: number, ext: 'webp' | 'jpg'): string => {
+      const baseIndex = Number.isSafeInteger(frameIndex) && frameIndex >= 0 ? frameIndex : 0;
+      let candidate = `timelapse/frame_${String(baseIndex).padStart(6, '0')}.${ext}`;
+      let suffix = 1;
+      while (usedTimelapsePaths.has(candidate)) {
+        candidate = `timelapse/frame_${String(baseIndex).padStart(6, '0')}_${suffix++}.${ext}`;
+      }
+      usedTimelapsePaths.add(candidate);
+      return candidate;
+    };
+
+    const framesLimit = Math.min(timelapseFramesSourceCount, MAX_TIMELAPSE_FRAMES);
+    for (let i = 0; i < framesLimit; i++) {
+      let frameMeta: {
+        index: number;
+        timestamp: number;
+        width: number;
+        height: number;
+        mimeType: 'image/webp' | 'image/jpeg';
+      };
+      let frameBytes: Uint8Array | null = null;
+
+      if (explicitTimelapseFrames) {
+        const src = explicitTimelapseFrames[i];
+        frameMeta = src;
+        frameBytes = src.bytes;
+      } else if (tlSnapshot && tlProvider) {
+        const src = tlSnapshot.frames[i];
+        frameMeta = src;
+        frameBytes = await tlProvider.readFrameBytes(src.index);
+      } else {
+        break;
+      }
+
+      if (
+        frameBytes &&
+        frameBytes.byteLength > 0 &&
+        frameBytes.byteLength <= MAX_TIMELAPSE_FRAME_BYTES
+      ) {
+        const mimeType: 'image/webp' | 'image/jpeg' =
+          frameMeta.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+        const ext: 'webp' | 'jpg' = mimeType === 'image/jpeg' ? 'jpg' : 'webp';
+        const safeIndex =
+          Number.isSafeInteger(frameMeta.index) && frameMeta.index >= 0 ? frameMeta.index : i;
+        const framePath = allocateTimelapsePath(safeIndex, ext);
+
+        const tlEntry = new ZipPassThrough(framePath);
+        zip.add(tlEntry);
+        tlEntry.push(frameBytes, true);
+        if (zipError) throw zipError;
+
+        savedTimelapseFrames.push({
+          index: safeIndex,
+          path: framePath,
+          timestamp: Number.isFinite(frameMeta.timestamp) ? frameMeta.timestamp : 0,
+          width: Math.max(2, Math.round(frameMeta.width) || 2),
+          height: Math.max(2, Math.round(frameMeta.height) || 2),
+          mimeType,
+          bytes: frameBytes.byteLength,
+        });
+      }
+
+      const done = i + 1;
+      if (done % CHUNK_YIELD_INTERVAL === 0 || done === framesLimit) {
+        const pct =
+          masksEndPct + Math.round((done / Math.max(1, framesLimit)) * (95 - masksEndPct));
+        onProgress?.({
+          phase: 'timelapse',
+          current: done,
+          total: framesLimit,
+          percent: Math.min(95, pct),
+          message: `Saving time-lapse frames (${done}/${framesLimit})...`,
+        });
+        if (done < framesLimit) {
+          await yieldToMainThread();
+        }
+      }
+    }
+
+    let manifestTimelapse: InkTimelapseMetadata | null;
+    if (explicitTimelapseFrames !== null || tlProvider !== null) {
+      const enabled = tlSnapshot
+        ? Boolean(tlSnapshot.enabled)
+        : Boolean(data.timelapse?.enabled);
+      if (enabled || savedTimelapseFrames.length > 0) {
+        const maxSavedNextIndex = savedTimelapseFrames.reduce(
+          (max, f) => Math.max(max, f.index + 1),
+          0
+        );
+        const nextIndex = Math.max(
+          tlSnapshot?.nextIndex ?? 0,
+          data.timelapse?.nextIndex ?? 0,
+          maxSavedNextIndex
+        );
+        manifestTimelapse = {
+          ...(data.timelapse?.fps !== undefined ? { fps: data.timelapse.fps } : {}),
+          ...(data.timelapse?.resolution !== undefined
+            ? { resolution: data.timelapse.resolution }
+            : {}),
+          ...(data.timelapse?.aspectRatio !== undefined
+            ? { aspectRatio: data.timelapse.aspectRatio }
+            : {}),
+          enabled,
+          frameCount: savedTimelapseFrames.length,
+          nextIndex,
+          ...(savedTimelapseFrames.length > 0 ? { frames: savedTimelapseFrames } : {}),
+        };
+      } else {
+        manifestTimelapse = null;
+      }
+    } else {
+      manifestTimelapse = data.timelapse ?? null;
+    }
+
+    const manifest: InkProjectManifest = {
+      format: 'ink-v2',
+      app: 'Ink Studio',
+      version: '2.0',
+      tileSize: TILE_SIZE,
+      name: data.name,
+      dimensions: {
+        width: data.dimensions.width,
+        height: data.dimensions.height,
+        dpi: data.dimensions.dpi ?? 300,
+      },
+      colorMode: data.colorMode,
+      layers: serializableLayers,
+      layerFormats,
+      layerTileKeys,
+      masksMeta,
+      perspectiveRuler: data.perspectiveRuler ?? null,
+      animationTimeline: data.animationTimeline ?? null,
+      timelapse: manifestTimelapse,
+      workTimeMs: sanitizeWorkTimeMs(data.workTimeMs),
+      preview: preview
+        ? { path: 'preview.png', width: preview.width, height: preview.height }
+        : null,
+      savedAt: Date.now(),
+    };
+
+    const encoder = new TextEncoder();
+    const manifestBytes = encoder.encode(JSON.stringify(manifest));
+    const manifestEntry = new ZipDeflate('manifest.json', { level: 6 });
+    zip.add(manifestEntry);
+    manifestEntry.push(manifestBytes, true);
+    if (zipError) throw zipError;
 
     onProgress?.({
       phase: 'finalizing',
