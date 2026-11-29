@@ -88,7 +88,7 @@
         os: 'windows',
         priority: 1,
         label: 'Windows Installer (NSIS)',
-        badge: 'Recommended · .exe',
+        badge: 'Recommended (.exe)',
         recommended: true,
         name,
         url,
@@ -101,7 +101,7 @@
         os: 'windows',
         priority: 2,
         label: 'Windows Installer (MSI)',
-        badge: 'MSI · x64',
+        badge: 'MSI (x64)',
         recommended: false,
         name,
         url,
@@ -117,7 +117,7 @@
         os: 'macos',
         priority: isArm ? 1 : 2,
         label: `macOS Disk Image (${arch})`,
-        badge: `${arch} · .dmg`,
+        badge: `${arch} (.dmg)`,
         recommended: isArm || (!isArm && !isIntel),
         name,
         url,
@@ -130,7 +130,7 @@
         os: 'linux',
         priority: 1,
         label: 'Linux AppImage',
-        badge: 'Portable · .AppImage',
+        badge: 'Portable (.AppImage)',
         recommended: true,
         name,
         url,
@@ -277,14 +277,14 @@
       if (heroPill) heroPill.textContent = 'GPL-3.0';
       if (primaryBtn) primaryBtn.href = RELEASES_PAGE_URL;
       if (primaryLabel) primaryLabel.textContent = 'View GitHub Releases';
-      if (primaryMeta) primaryMeta.textContent = 'Windows x64 installer · macOS & Linux from source · Opens .psd, .clip & .sut';
+      if (primaryMeta) primaryMeta.textContent = 'Windows installer ready, macOS and Linux build from source, opens .psd, .clip, and .sut';
       if (syncStatus) syncStatus.textContent = 'Waiting for first published release';
       return;
     }
 
-    if (heroPill) heroPill.textContent = `${latest.tag} (${formatDate(latest.publishedAt) || 'Latest'})`;
+    if (heroPill) heroPill.textContent = latest.tag;
     if (syncStatus) {
-      syncStatus.textContent = `Latest: ${latest.tag} · ${formatDate(latest.publishedAt)}`;
+      syncStatus.textContent = `Latest release: ${latest.tag}, ${formatDate(latest.publishedAt)}`;
     }
 
     const visitorOs = detectVisitorOS();
@@ -298,12 +298,12 @@
       primaryLabel.textContent = `Download for ${osName} (${latest.tag})`;
       const parts = [preferred.name];
       if (preferred.size) parts.push(formatBytes(preferred.size));
-      parts.push('Auto-updates built in');
-      primaryMeta.textContent = parts.join(' · ');
+      parts.push('automatic updates included');
+      primaryMeta.textContent = parts.join(', ');
     } else if (primaryBtn && primaryLabel && primaryMeta) {
       primaryBtn.href = latest.url;
       primaryLabel.textContent = `Download ${latest.tag}`;
-      primaryMeta.textContent = `Published ${formatDate(latest.publishedAt)} · GitHub Releases`;
+      primaryMeta.textContent = `Published ${formatDate(latest.publishedAt)} on GitHub Releases`;
     }
   }
 
@@ -357,7 +357,7 @@
           'No published release artifacts found yet. Once a GitHub Release is published, installers appear here automatically.'
         )
       );
-      const link = el('a', 'btn btn-secondary btn-sm', 'Open GitHub Releases');
+      const link = el('a', 'btn btn-subtle btn-sm', 'Open GitHub Releases');
       link.href = RELEASES_PAGE_URL;
       link.target = '_blank';
       link.rel = 'noopener noreferrer';
@@ -395,12 +395,12 @@
       if (asset.size) metaParts.push(formatBytes(asset.size));
       if (asset.downloads > 0) metaParts.push(`${asset.downloads.toLocaleString()} dl`);
       if (metaParts.length) {
-        actions.appendChild(el('span', 'asset-size mono', metaParts.join(' · ')));
+        actions.appendChild(el('span', 'asset-size mono', metaParts.join(', ')));
       }
 
       const btn = el(
         'a',
-        `btn ${asset.recommended ? 'btn-primary' : 'btn-secondary'} btn-sm`,
+        `btn ${asset.recommended ? 'btn-accent' : 'btn-subtle'} btn-sm`,
         'Download'
       );
       btn.href = asset.url;
@@ -582,396 +582,7 @@
   }
 
   /* --------------------------------------------------------------------------
-   * Interactive Studio Canvas (Clean Empty Manga Manuscript + Blank Sheet)
-   * -------------------------------------------------------------------------- */
-  function initStudioCanvas() {
-    const paperCanvas = document.getElementById('canvas-paper');
-    const guidesCanvas = document.getElementById('canvas-guides');
-    const panelsCanvas = document.getElementById('canvas-panels');
-    const userCanvas = document.getElementById('canvas-user');
-    if (!paperCanvas || !guidesCanvas || !panelsCanvas || !userCanvas) return;
-
-    const W = userCanvas.width;
-    const H = userCanvas.height;
-
-    const layerMap = {
-      paper: paperCanvas,
-      guides: guidesCanvas,
-      panels: panelsCanvas,
-      user: userCanvas,
-    };
-
-    // 1. Clean manuscript paper base
-    const pCtx = paperCanvas.getContext('2d');
-    if (pCtx) {
-      pCtx.fillStyle = '#fafaf8';
-      pCtx.fillRect(0, 0, W, H);
-    }
-
-    // 2. Authentic manga manuscript print guides (non-photo blue bleed/trim + tombo crop marks)
-    const gCtx = guidesCanvas.getContext('2d');
-    if (gCtx) {
-      // Subtle non-photo blue trim rectangle
-      gCtx.strokeStyle = 'rgba(59, 130, 246, 0.22)';
-      gCtx.lineWidth = 1;
-      gCtx.strokeRect(30.5, 24.5, W - 61, H - 49);
-
-      // Subtle inner safe-area frame (matches outer panel bounds)
-      gCtx.strokeStyle = 'rgba(59, 130, 246, 0.14)';
-      gCtx.setLineDash([4, 4]);
-      gCtx.strokeRect(56.5, 48.5, W - 113, H - 97);
-      gCtx.setLineDash([]);
-
-      // Japanese-style manga corner registration marks (tombo)
-      gCtx.strokeStyle = 'rgba(20, 20, 20, 0.24)';
-      gCtx.lineWidth = 1;
-      const mx = 22;
-      const my = 18;
-      const len = 10;
-      const corners = [
-        [mx, my, 1, 1],
-        [W - mx, my, -1, 1],
-        [mx, H - my, 1, -1],
-        [W - mx, H - my, -1, -1],
-      ];
-      for (const [cx, cy, dx, dy] of corners) {
-        gCtx.beginPath();
-        gCtx.moveTo(cx + 0.5, cy + dy * len + 0.5);
-        gCtx.lineTo(cx + 0.5, cy + 0.5);
-        gCtx.lineTo(cx + dx * len + 0.5, cy + 0.5);
-        gCtx.stroke();
-      }
-
-      // Subtle center-edge crop ticks
-      gCtx.beginPath();
-      gCtx.moveTo(W / 2 + 0.5, 10);
-      gCtx.lineTo(W / 2 + 0.5, 20);
-      gCtx.moveTo(W / 2 + 0.5, H - 20);
-      gCtx.lineTo(W / 2 + 0.5, H - 10);
-      gCtx.moveTo(12, H / 2 + 0.5);
-      gCtx.lineTo(22, H / 2 + 0.5);
-      gCtx.moveTo(W - 22, H / 2 + 0.5);
-      gCtx.lineTo(W - 12, H / 2 + 0.5);
-      gCtx.stroke();
-    }
-
-    // 3. Clean, completely empty manga panel frames
-    const bCtx = panelsCanvas.getContext('2d');
-    if (bCtx) {
-      bCtx.strokeStyle = '#141414';
-      bCtx.lineWidth = 2.5;
-      bCtx.lineJoin = 'miter';
-
-      // Balanced 4-panel manga page layout (empty frames ready to draw in)
-      // Live area: x = 56..904 (848px), y = 48..552 (504px)
-      const frames = [
-        [56, 48, 498, 240],   // Top-left wide panel
-        [56, 312, 240, 240],  // Bottom-left panel
-        [314, 312, 240, 240], // Bottom-middle panel
-        [572, 48, 332, 504],  // Right tall panel
-      ];
-
-      for (const [x, y, w, h] of frames) {
-        bCtx.strokeRect(x, y, w, h);
-      }
-    }
-
-    // 4. Interactive User Drawing Layer (smooth quadratic ink strokes)
-    const ctx = userCanvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return;
-
-    const state = {
-      tool: 'brush',
-      color: '#141414',
-      size: 5,
-      smooth: 0.5,
-      opacity: 1,
-      drawing: false,
-      lastX: 0,
-      lastY: 0,
-      midX: 0,
-      midY: 0,
-      smoothX: 0,
-      smoothY: 0,
-      lastPressure: 0.5,
-      history: [],
-    };
-
-    const statusTool = document.getElementById('status-tool');
-    const statusSmooth = document.getElementById('status-smoothing');
-    const statusCoords = document.getElementById('status-coords');
-    const pressureFill = document.getElementById('pressure-fill');
-    const pressureVal = document.getElementById('pressure-val');
-    const sizeSlider = document.getElementById('brush-size');
-    const smoothSlider = document.getElementById('brush-smooth');
-    const opacitySlider = document.getElementById('brush-opacity');
-    const sizeReadout = document.getElementById('size-readout');
-    const smoothReadout = document.getElementById('smooth-readout');
-    const opacityReadout = document.getElementById('opacity-readout');
-    const swatchIndicator = document.getElementById('active-swatch-indicator');
-    const panelsEyeBtn = document.querySelector('.layer-eye[data-layer="panels"]');
-    const templateBtns = document.querySelectorAll('.template-btn[data-template]');
-
-    function syncTemplateButtons() {
-      const panelsVisible = panelsCanvas.style.visibility !== 'hidden';
-      templateBtns.forEach((btn) => {
-        const isActive =
-          (btn.dataset.template === 'manga' && panelsVisible) ||
-          (btn.dataset.template === 'blank' && !panelsVisible);
-        btn.classList.toggle('active', isActive);
-        btn.setAttribute('aria-pressed', String(isActive));
-      });
-    }
-
-    function setPanelsVisible(visible) {
-      panelsCanvas.style.visibility = visible ? 'visible' : 'hidden';
-      if (panelsEyeBtn) {
-        panelsEyeBtn.classList.toggle('active', visible);
-      }
-      syncTemplateButtons();
-    }
-
-    templateBtns.forEach((btn) => {
-      btn.addEventListener('click', () => {
-        setPanelsVisible(btn.dataset.template === 'manga');
-      });
-    });
-
-    function pushHistory() {
-      if (state.history.length >= 30) state.history.shift();
-      state.history.push(ctx.getImageData(0, 0, W, H));
-    }
-
-    function undoStroke() {
-      const prev = state.history.pop();
-      if (prev) {
-        ctx.putImageData(prev, 0, 0);
-      } else {
-        ctx.clearRect(0, 0, W, H);
-      }
-    }
-
-    function setTool(tool) {
-      state.tool = tool;
-      document.querySelectorAll('.tool-btn[data-tool]').forEach((b) => {
-        b.classList.toggle('active', b.dataset.tool === tool);
-      });
-      if (statusTool) statusTool.textContent = tool === 'eraser' ? 'Eraser' : 'Brush';
-    }
-
-    function setColor(hex) {
-      state.color = hex;
-      if (swatchIndicator) swatchIndicator.style.background = hex;
-      document.querySelectorAll('.swatch').forEach((s) => {
-        s.classList.toggle('active', s.dataset.color === hex);
-      });
-      if (state.tool === 'eraser') setTool('brush');
-    }
-
-    function getCanvasPoint(e) {
-      const rect = userCanvas.getBoundingClientRect();
-      return {
-        x: ((e.clientX - rect.left) / rect.width) * W,
-        y: ((e.clientY - rect.top) / rect.height) * H,
-      };
-    }
-
-    let rafId = 0;
-    let pendingStatus = null;
-    function scheduleStatus(x, y, pressure) {
-      pendingStatus = { x, y, pressure };
-      if (rafId) return;
-      rafId = window.requestAnimationFrame(() => {
-        rafId = 0;
-        if (!pendingStatus) return;
-        if (statusCoords) {
-          statusCoords.textContent =
-            pendingStatus.x !== null
-              ? `${Math.round(pendingStatus.x)}, ${Math.round(pendingStatus.y)} px`
-              : '— , —';
-        }
-        const pct = Math.round((pendingStatus.pressure || 0) * 100);
-        if (pressureFill) pressureFill.style.width = `${pct}%`;
-        if (pressureVal) pressureVal.textContent = `${pct}%`;
-      });
-    }
-
-    function strokeCurve(x0, y0, cx, cy, x1, y1, pressure) {
-      ctx.save();
-      ctx.lineCap = 'round';
-      ctx.lineJoin = 'round';
-      const widthScale = 0.35 + pressure * 0.9;
-      ctx.lineWidth = Math.max(0.8, state.size * widthScale);
-
-      if (state.tool === 'eraser') {
-        ctx.globalCompositeOperation = 'destination-out';
-        ctx.strokeStyle = 'rgba(0,0,0,1)';
-        ctx.globalAlpha = 1;
-      } else {
-        ctx.globalCompositeOperation = 'source-over';
-        ctx.strokeStyle = state.color;
-        ctx.globalAlpha = state.opacity;
-      }
-
-      ctx.beginPath();
-      ctx.moveTo(x0, y0);
-      ctx.quadraticCurveTo(cx, cy, x1, y1);
-      ctx.stroke();
-      ctx.restore();
-    }
-
-    userCanvas.addEventListener('pointerdown', (e) => {
-      if (e.button !== 0 && e.pointerType === 'mouse') return;
-      userCanvas.setPointerCapture(e.pointerId);
-      pushHistory();
-      const pt = getCanvasPoint(e);
-      const pressure = e.pointerType === 'pen' && e.pressure > 0 ? e.pressure : 0.65;
-      state.drawing = true;
-      state.lastX = pt.x;
-      state.lastY = pt.y;
-      state.midX = pt.x;
-      state.midY = pt.y;
-      state.smoothX = pt.x;
-      state.smoothY = pt.y;
-      state.lastPressure = pressure;
-      strokeCurve(pt.x, pt.y, pt.x, pt.y, pt.x + 0.05, pt.y + 0.05, pressure);
-      scheduleStatus(pt.x, pt.y, pressure);
-    });
-
-    userCanvas.addEventListener('pointermove', (e) => {
-      const pt = getCanvasPoint(e);
-      const rawPressure =
-        e.pointerType === 'pen' && e.pressure > 0
-          ? e.pressure
-          : state.drawing
-            ? 0.65
-            : 0;
-
-      if (!state.drawing) {
-        scheduleStatus(pt.x, pt.y, 0);
-        return;
-      }
-
-      const alpha = 1 - state.smooth * 0.82;
-      const nextX = state.smoothX + (pt.x - state.smoothX) * alpha;
-      const nextY = state.smoothY + (pt.y - state.smoothY) * alpha;
-      const nextMidX = (state.lastX + nextX) * 0.5;
-      const nextMidY = (state.lastY + nextY) * 0.5;
-      const pressure = state.lastPressure * 0.6 + rawPressure * 0.4;
-
-      strokeCurve(state.midX, state.midY, state.lastX, state.lastY, nextMidX, nextMidY, pressure);
-      state.midX = nextMidX;
-      state.midY = nextMidY;
-      state.lastX = nextX;
-      state.lastY = nextY;
-      state.smoothX = nextX;
-      state.smoothY = nextY;
-      state.lastPressure = pressure;
-      scheduleStatus(nextX, nextY, pressure);
-    });
-
-    const endStroke = () => {
-      if (!state.drawing) return;
-      strokeCurve(
-        state.midX,
-        state.midY,
-        state.lastX,
-        state.lastY,
-        state.lastX,
-        state.lastY,
-        state.lastPressure
-      );
-      state.drawing = false;
-      scheduleStatus(state.lastX, state.lastY, 0);
-    };
-    userCanvas.addEventListener('pointerup', endStroke);
-    userCanvas.addEventListener('pointercancel', endStroke);
-    userCanvas.addEventListener('pointerleave', () => {
-      if (!state.drawing) scheduleStatus(null, null, 0);
-    });
-
-    // Controls wiring
-    document.querySelectorAll('.tool-btn[data-tool]').forEach((btn) => {
-      btn.addEventListener('click', () => setTool(btn.dataset.tool));
-    });
-
-    const undoBtn = document.getElementById('canvas-undo');
-    if (undoBtn) undoBtn.addEventListener('click', undoStroke);
-
-    const clearBtn = document.getElementById('canvas-clear');
-    if (clearBtn) {
-      clearBtn.addEventListener('click', () => {
-        pushHistory();
-        ctx.clearRect(0, 0, W, H);
-      });
-    }
-
-    document.querySelectorAll('.swatch').forEach((btn) => {
-      btn.addEventListener('click', () => setColor(btn.dataset.color));
-    });
-
-    if (sizeSlider) {
-      sizeSlider.addEventListener('input', () => {
-        state.size = Number(sizeSlider.value);
-        if (sizeReadout) sizeReadout.textContent = `${state.size} px`;
-      });
-    }
-
-    if (smoothSlider) {
-      smoothSlider.addEventListener('input', () => {
-        const val = Number(smoothSlider.value);
-        state.smooth = val / 100;
-        if (smoothReadout) smoothReadout.textContent = `${val}%`;
-        if (statusSmooth) statusSmooth.textContent = val > 0 ? 'Stabilized' : 'Direct';
-      });
-    }
-
-    if (opacitySlider) {
-      opacitySlider.addEventListener('input', () => {
-        const val = Number(opacitySlider.value);
-        state.opacity = val / 100;
-        if (opacityReadout) opacityReadout.textContent = `${val}%`;
-      });
-    }
-
-    document.querySelectorAll('.layer-eye').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        const key = btn.dataset.layer;
-        const target = layerMap[key];
-        if (!target) return;
-        const visible = btn.classList.toggle('active');
-        target.style.visibility = visible ? 'visible' : 'hidden';
-        if (key === 'panels') syncTemplateButtons();
-      });
-    });
-
-    // Keyboard shortcuts (ignored when typing in inputs)
-    window.addEventListener('keydown', (e) => {
-      const tag = document.activeElement && document.activeElement.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
-
-      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
-        e.preventDefault();
-        undoStroke();
-        return;
-      }
-      if (e.ctrlKey || e.metaKey || e.altKey) return;
-
-      const key = e.key.toLowerCase();
-      if (key === 'b') setTool('brush');
-      else if (key === 'e') setTool('eraser');
-      else if (key === '[' && sizeSlider) {
-        sizeSlider.value = String(Math.max(1, state.size - 2));
-        sizeSlider.dispatchEvent(new Event('input'));
-      } else if (key === ']' && sizeSlider) {
-        sizeSlider.value = String(Math.min(36, state.size + 2));
-        sizeSlider.dispatchEvent(new Event('input'));
-      }
-    });
-  }
-
-  /* --------------------------------------------------------------------------
-   * Hero Gallery Plate Switcher & Lightbox Inspection
+   * Workspace Tour, Mini Feature Switchers & Lightbox Inspection
    * -------------------------------------------------------------------------- */
   function initGalleryAndLightbox() {
     const dialog = document.getElementById('art-lightbox');
@@ -1010,23 +621,23 @@
       });
     }
 
-    // Hero plate switcher
-    const heroImg = document.getElementById('hero-plate-img');
-    const heroCaption = document.getElementById('hero-plate-caption');
-    const heroZoomBtn = document.getElementById('hero-plate-zoom');
-    const plateTabs = document.querySelectorAll('.plate-tab');
+    // Main Workspace Tour Switcher
+    const tourImg = document.getElementById('tour-img');
+    const tourCaption = document.getElementById('tour-caption');
+    const tourZoomBtn = document.getElementById('tour-zoom-btn');
+    const tourTabs = document.querySelectorAll('.tour-tab');
 
-    plateTabs.forEach((tab) => {
+    tourTabs.forEach((tab) => {
       tab.addEventListener('click', () => {
         const src = tab.dataset.src;
         const alt = tab.dataset.alt || '';
         const caption = tab.dataset.caption || '';
-        if (heroImg && src) {
-          heroImg.src = src;
-          heroImg.alt = alt;
+        if (tourImg && src) {
+          tourImg.src = src;
+          tourImg.alt = alt;
         }
-        if (heroCaption) heroCaption.textContent = caption;
-        plateTabs.forEach((t) => {
+        if (tourCaption) tourCaption.textContent = caption;
+        tourTabs.forEach((t) => {
           const active = t === tab;
           t.classList.toggle('active', active);
           t.setAttribute('aria-selected', String(active));
@@ -1034,15 +645,43 @@
       });
     });
 
-    if (heroZoomBtn && heroImg) {
-      heroZoomBtn.addEventListener('click', () => {
+    if (tourZoomBtn && tourImg) {
+      tourZoomBtn.addEventListener('click', () => {
         openLightbox(
-          heroImg.getAttribute('src'),
-          heroImg.alt,
-          heroCaption ? heroCaption.textContent : heroImg.alt
+          tourImg.getAttribute('src'),
+          tourImg.alt,
+          tourCaption ? tourCaption.textContent : tourImg.alt
         );
       });
     }
+
+    // Inline Mini Feature Switchers (Color tools & Comic/Perspective tools)
+    document.querySelectorAll('[data-switcher]').forEach((group) => {
+      const img = group.querySelector('[data-switcher-img]');
+      const zoomBtn = group.querySelector('[data-switcher-zoom]');
+      const pills = group.querySelectorAll('.mini-pill');
+
+      pills.forEach((pill) => {
+        pill.addEventListener('click', () => {
+          const src = pill.dataset.src;
+          const alt = pill.dataset.alt || '';
+          const caption = pill.dataset.caption || '';
+          if (img && src) {
+            img.src = src;
+            img.alt = alt;
+          }
+          if (zoomBtn && src) {
+            zoomBtn.dataset.lightboxSrc = src;
+            zoomBtn.dataset.lightboxCaption = caption;
+          }
+          pills.forEach((p) => {
+            const active = p === pill;
+            p.classList.toggle('active', active);
+            p.setAttribute('aria-selected', String(active));
+          });
+        });
+      });
+    });
 
     // Any zoomable gallery or feature frame
     document.querySelectorAll('[data-lightbox-src]').forEach((btn) => {
@@ -1059,7 +698,6 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     initGalleryAndLightbox();
-    initStudioCanvas();
     void initReleases();
   });
 })();
