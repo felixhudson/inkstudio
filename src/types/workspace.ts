@@ -144,6 +144,7 @@ export interface PersistedWorkspaceState {
   navigatorPreviewMode?: NavigatorPreviewMode;
   navigatorSplitRatio?: number;
   migratedPanels?: DockPanelId[];
+  migratedQuickBrushDefaults?: boolean;
 }
 
 export interface DockPanelMeta {

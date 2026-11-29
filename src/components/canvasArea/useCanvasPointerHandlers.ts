@@ -242,8 +242,9 @@ export function useCanvasPointerHandlers({
     }
   };
 
-  // Viewport background pointer down (clicking gray area to pan, rotate, zoom, resize, or quick palette)
+  // Viewport background pointer down (fallback if an unstopped event bubbles past interaction surface)
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.defaultPrevented) return;
     releaseExternalFocus();
     if (quickPalettePos) setQuickPalettePos(null);
 
@@ -266,6 +267,7 @@ export function useCanvasPointerHandlers({
   };
 
   // Canvas pointer down: resolve Modifier Key Settings first, otherwise dispatch drawing/tool stroke
+  // Works uniformly across both the paper area and the surrounding viewport pasteboard (CSP-style).
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     releaseExternalFocus();
     if (quickPalettePos) setQuickPalettePos(null);
@@ -292,6 +294,7 @@ export function useCanvasPointerHandlers({
 
     if (e.button === 0) {
       e.preventDefault();
+      e.stopPropagation();
     } else {
       return;
     }
@@ -303,6 +306,14 @@ export function useCanvasPointerHandlers({
       shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
     ) {
       return;
+    }
+
+    // Capture pointer uniformly on the full-viewport interaction surface so dragging past any
+    // canvas edge (or even outside the window) never cuts off frames, strokes, selections, or shapes.
+    try {
+      (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+    } catch {
+      // Ignore synthetic pointer capture errors
     }
 
     const coalesced = extractCoalescedEvents(e);
@@ -340,6 +351,14 @@ export function useCanvasPointerHandlers({
       )
     ) {
       onPointerUp(e);
+    }
+    try {
+      const target = e.currentTarget as HTMLElement | null;
+      if (target?.hasPointerCapture?.(e.pointerId)) {
+        target.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // Ignore synthetic capture release errors
     }
     if (tempEraserPrevToolRef.current !== null) {
       const prev = tempEraserPrevToolRef.current;

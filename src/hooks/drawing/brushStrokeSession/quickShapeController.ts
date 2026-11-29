@@ -1,5 +1,5 @@
 import { BrushSettings, isPaintTool } from '../../../types/editor';
-import { get2DContext } from '../../../utils/canvasUtils';
+import { getGpu2DContext } from '../../../utils/canvasUtils';
 import {
   buildSecondaryBrushSettings,
   renderCompleteStroke,
@@ -126,7 +126,7 @@ export function renderQuickShapeToDraftCanvas(
     | null
     | undefined;
   if (!draftCanvas) return;
-  const draftCtx = get2DContext(draftCanvas);
+  const draftCtx = getGpu2DContext(draftCanvas);
   if (!draftCtx) return;
 
   if (draftCanvas.__clipSaved) {

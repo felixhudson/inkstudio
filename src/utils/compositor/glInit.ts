@@ -239,10 +239,17 @@ export function resetGLStateOnContextLost(state: CompositorState): void {
   state.folderPingPongs = [];
   state.belowActiveCacheFbo = null;
   state.aboveActiveCacheFbo = null;
+  state.folderBelowCacheFbo = null;
+  state.folderAboveCacheFbo = null;
+  state.folderCacheBelowSig = null;
+  state.folderCacheAboveSig = null;
+  state.lastCameraSig = null;
   state.layerStylesOutFbo = null;
   state.layerFbo = null;
   state.layerTexture = null;
+  state.activeLayerFboSig = null;
   state.lutTexture = null;
+  state.lutCacheByLayer.clear();
   state.draftTexture = null;
   state.draftTexWidth = 0;
   state.draftTexHeight = 0;
@@ -289,6 +296,9 @@ export function initGL(state: CompositorState): boolean {
       }
     }
     state.activeRendererName = rendererName;
+    const rawMaxTex = Number(gl.getParameter(gl.MAX_TEXTURE_SIZE));
+    state.maxTextureSize =
+      Number.isFinite(rawMaxTex) && rawMaxTex >= 1024 ? rawMaxTex : 4096;
 
     // Compile vertex shader
     const vs = compileShader(gl, gl.VERTEX_SHADER, COMPOSITOR_VERTEX_SHADER);

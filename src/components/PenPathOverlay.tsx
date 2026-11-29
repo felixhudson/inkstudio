@@ -176,7 +176,7 @@ export const PenPathOverlay: React.FC<PenPathOverlayProps> = React.memo(
         {/* Floating Bézier Path Action Bar */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute z-40 flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
+          className="absolute z-40 pointer-events-auto flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
           style={{
             left: `${barX}px`,
             top: `${barY}px`,

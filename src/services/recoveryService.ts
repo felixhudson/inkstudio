@@ -406,6 +406,10 @@ class RecoveryService {
    * Notifies the recovery service when the user starts or stops an active stroke
    * so background checkpoints never contend with interactive drawing.
    */
+  public getIsDrawingActive(): boolean {
+    return this.isDrawingActive;
+  }
+
   public setDrawingActive(active: boolean): void {
     this.isDrawingActive = active;
     artworkTimeTracker.setDrawingActive(active);

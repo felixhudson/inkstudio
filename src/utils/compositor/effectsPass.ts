@@ -11,8 +11,18 @@ import { restoreStandardProgram, unbindSceneTextureUnits } from './layerUniforms
 import { getMaskTexture } from './tileTexturePool';
 import { BLEND_MODE_MAP, CompositorState, PingPongTarget, ViewportTransform } from './types';
 
+const adjLutKeyCache = new WeakMap<object, string>();
+function getCachedAdjLutKey(adj: object): string {
+  let k = adjLutKeyCache.get(adj);
+  if (k === undefined) {
+    k = JSON.stringify(adj);
+    adjLutKeyCache.set(adj, k);
+  }
+  return k;
+}
+
 /**
- * Evaluates non-destructive adjustment layers via Ping-Pong FBO backdrop and version-cached LUT evaluation.
+ * Evaluates non-destructive adjustment layers via Ping-Pong FBO backdrop and per-layer version-cached LUTs.
  */
 export function renderAdjustmentLayer(
   state: CompositorState,
@@ -39,15 +49,18 @@ export function renderAdjustmentLayer(
     preserveStencil
   );
 
-  // 2. Prepare 256x1 LUT (Cached by AdjustmentLayerData signature)
-  if (!state.lutTexture) {
-    state.lutTexture = gl.createTexture();
-    state.lastLutKey = '';
-  }
+  // 2. Prepare 256x1 LUT (Cached per adjustment layer so 2+ adjustment layers never thrash!)
   const adj = layer.adjustmentData;
-  const lutKey = JSON.stringify(adj);
+  const lutKey = getCachedAdjLutKey(adj);
+  let lutEntry = state.lutCacheByLayer.get(layer.id);
+  if (!lutEntry) {
+    const tex = gl.createTexture();
+    if (!tex) return;
+    lutEntry = { texture: tex, key: '', adjMode: 0 };
+    state.lutCacheByLayer.set(layer.id, lutEntry);
+  }
 
-  if (lutKey !== state.lastLutKey) {
+  if (lutKey !== lutEntry.key) {
     let lutData: Uint8Array;
     let adjMode = 0; // 0 = per-channel, 1 = gradient map
 
@@ -95,7 +108,7 @@ export function renderAdjustmentLayer(
     }
 
     gl.activeTexture(gl.TEXTURE3);
-    gl.bindTexture(gl.TEXTURE_2D, state.lutTexture);
+    gl.bindTexture(gl.TEXTURE_2D, lutEntry.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -103,6 +116,8 @@ export function renderAdjustmentLayer(
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 256, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, lutData);
 
+    lutEntry.key = lutKey;
+    lutEntry.adjMode = adjMode;
     state.lastLutKey = lutKey;
     state.lastLutAdjMode = adjMode;
   }
@@ -132,10 +147,10 @@ export function renderAdjustmentLayer(
   gl.uniform1i(state.uAdjSnapshotLoc, 2);
 
   gl.activeTexture(gl.TEXTURE3);
-  gl.bindTexture(gl.TEXTURE_2D, state.lutTexture);
+  gl.bindTexture(gl.TEXTURE_2D, lutEntry.texture);
   gl.uniform1i(state.uAdjLutLoc, 3);
 
-  gl.uniform1i(state.uAdjModeLoc, state.lastLutAdjMode);
+  gl.uniform1i(state.uAdjModeLoc, lutEntry.adjMode);
   gl.uniform1f(state.uAdjOpacityLoc, layer.opacity * opacityMultiplier);
 
   const hasMask = Boolean(layer.maskCanvas && layer.maskEnabled !== false);
@@ -329,10 +344,11 @@ export function presentTextureToScreen(
     return;
   }
 
-  gl.clearColor(0.0, 0.0, 0.0, 0.0);
-  gl.clear(gl.COLOR_BUFFER_BIT);
-
-  if (!state.blitProgram) return;
+  if (!state.blitProgram) {
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    return;
+  }
   gl.disable(gl.BLEND);
   gl.useProgram(state.blitProgram);
   gl.bindBuffer(gl.ARRAY_BUFFER, state.stylesQuadBuffer || state.quadBuffer);

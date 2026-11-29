@@ -229,6 +229,9 @@ export interface MaskTextureCacheEntry {
   version: number;
   width: number;
   height: number;
+  texWidth: number;
+  texHeight: number;
+  filter?: number;
 }
 
 export interface FrameState {
@@ -362,6 +365,7 @@ export interface CompositorState {
   lutTexture: WebGLTexture | null;
   lastLutKey: string;
   lastLutAdjMode: number;
+  lutCacheByLayer: Map<string, { texture: WebGLTexture; key: string; adjMode: number }>;
 
   // Layer Styles program, FBO & uniforms
   stylesProgram: WebGLProgram | null;
@@ -370,6 +374,7 @@ export interface CompositorState {
   layerTexture: WebGLTexture | null;
   layerFboWidth: number;
   layerFboHeight: number;
+  activeLayerFboSig: string | null;
   layerStylesOutFbo: FboSurface | null;
 
   uStylesLayerTextureLoc: WebGLUniformLocation | null;
@@ -417,6 +422,13 @@ export interface CompositorState {
   // Baked Layer Stack Cache FBOs
   belowActiveCacheFbo: FboSurface | null;
   aboveActiveCacheFbo: FboSurface | null;
+  folderBelowCacheFbo: FboSurface | null;
+  folderAboveCacheFbo: FboSurface | null;
+  folderCacheBelowSig: string | null;
+  folderCacheAboveSig: string | null;
+  folderCacheStats: { belowRebuilds: number; aboveRebuilds: number; cacheHits: number };
+  lastCameraSig: string | null;
+  isCameraMoving: boolean;
   stackCache: LayerStackCacheTrackerLike;
   stackCacheStats: { belowRebuilds: number; aboveRebuilds: number; cacheHits: number };
 
@@ -438,6 +450,9 @@ export interface CompositorState {
   fallbackIsoCanvas: HTMLCanvasElement | null;
   fallbackDraftCanvas: HTMLCanvasElement | null;
   draftUploadCanvas: HTMLCanvasElement | null;
+  maskDownscaleCanvas: HTMLCanvasElement | null;
+  maxTextureSize: number;
+  progressiveMipmapRafId: number | null;
   lastRenderedGrid: SparseTileGrid | null;
 
   // Performance & Renderer Configuration

@@ -1,10 +1,17 @@
-import { AppSettings, loadAppSettings, saveAppSettings } from '../types/settings';
+import {
+  AppSettings,
+  loadAppSettings,
+  reconcileAppearanceSettings,
+  saveAppSettings,
+} from '../types/settings';
+import { AppearanceConfig, sanitizeAppearanceConfig } from '../types/appearance';
 import { FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/tonalEngine';
 import type { TileSnapshotEntry } from '../utils/tileEngine';
 import { performanceManager } from '../utils/performanceManager';
 import { applyInterfaceScale } from '../utils/interfaceScale';
+import { applyAppearanceToDocument } from '../utils/themeEngine';
 import { safeLocalStorageSetItem, setStorageQuotaNotifier } from '../utils/safeStorage';
 import { createStore } from './createStore';
 import { useUpdaterStore } from './useUpdaterStore';
@@ -163,6 +170,10 @@ const createInitialUiState = (): UiStoreState => {
   const initialSettings = loadAppSettings();
   performanceManager.applySettings(initialSettings);
   void applyInterfaceScale(initialSettings.interfaceScale);
+  applyAppearanceToDocument(initialSettings.appearance, {
+    themePreset: initialSettings.themePreset,
+    legacyAccent: initialSettings.modernAccent,
+  });
   return {
     appView: 'workspace',
     leftPanelWidth: readStoredNumber('ink_left_panel_width_v3', 118),
@@ -262,10 +273,38 @@ export const uiStoreActions = {
   },
 
   updateAppSettings(newSettings: AppSettings): void {
-    performanceManager.applySettings(newSettings);
-    void applyInterfaceScale(newSettings.interfaceScale);
-    useUiStore.setState({ appSettings: newSettings });
-    saveAppSettings(newSettings);
+    const prevSettings = useUiStore.getState().appSettings;
+    const reconciled = reconcileAppearanceSettings(prevSettings, newSettings);
+    performanceManager.applySettings(reconciled);
+    void applyInterfaceScale(reconciled.interfaceScale);
+    applyAppearanceToDocument(reconciled.appearance, {
+      themePreset: reconciled.themePreset,
+      legacyAccent: reconciled.modernAccent,
+    });
+    useUiStore.setState({ appSettings: reconciled });
+    saveAppSettings(reconciled);
+  },
+
+  updateAppearance(patch: Partial<AppearanceConfig>): void {
+    const prevSettings = useUiStore.getState().appSettings;
+    const nextAppearance = sanitizeAppearanceConfig({
+      ...prevSettings.appearance,
+      ...patch,
+    });
+    const nextSettings: AppSettings = {
+      ...prevSettings,
+      appearance: nextAppearance,
+      modernCustomColor:
+        nextAppearance.accent === 'custom'
+          ? nextAppearance.customAccentHex
+          : prevSettings.modernCustomColor,
+    };
+    applyAppearanceToDocument(nextAppearance, {
+      themePreset: nextSettings.themePreset,
+      legacyAccent: nextSettings.modernAccent,
+    });
+    useUiStore.setState({ appSettings: nextSettings });
+    saveAppSettings(nextSettings);
   },
 
   setNewCanvasModalOpen(open: boolean): void {

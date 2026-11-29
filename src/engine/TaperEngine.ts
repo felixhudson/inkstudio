@@ -47,9 +47,11 @@ export class TaperEngine {
   private pConfig: PressureConfig = { ...DEFAULT_PRESSURE_CONFIG };
   private fConfig: FlickConfig = { ...DEFAULT_FLICK_CONFIG };
 
-  // Arc-length pressure smoothing ring buffer
+  // Arc-length / time-calibrated pressure smoothing state
   private pressureHistory: Float32Array = new Float32Array(8);
   private pressureHistoryCount: number = 0;
+  private emaPressure: number = 0;
+  private hasEmaPressure: boolean = false;
 
   // Pre-allocated array of extrapolated flick points to avoid GC allocation
   private flickPointPool: ExtrapolatedPoint[] = Array.from({ length: 16 }, () => ({
@@ -68,6 +70,8 @@ export class TaperEngine {
 
   public reset(): void {
     this.pressureHistoryCount = 0;
+    this.emaPressure = 0;
+    this.hasEmaPressure = false;
   }
 
   /**
@@ -117,10 +121,32 @@ export class TaperEngine {
   }
 
   /**
-   * Smooths pressure along arc length independently of coordinate filtering
-   * to eliminate bumpy / sausage-like stroke artifacts.
+   * Smooths pressure independently of coordinate filtering to eliminate bumpy stroke artifacts.
+   * When `dtMs` is supplied, uses time-calibrated & stabilization-scaled exponential smoothing
+   * so pressure feel is crisp and identical across 60Hz, 120Hz, and 266Hz tablets (no 8-sample lag
+   * at stabilization=0!).
    */
-  public smoothPressure(currentMappedPressure: number): number {
+  public smoothPressure(
+    currentMappedPressure: number,
+    dtMs?: number,
+    stabilizerLevel?: number
+  ): number {
+    if (dtMs !== undefined) {
+      if (!this.hasEmaPressure) {
+        this.emaPressure = currentMappedPressure;
+        this.hasEmaPressure = true;
+        return currentMappedPressure;
+      }
+      const level = Math.max(0, Math.min(50, stabilizerLevel ?? 0));
+      // At stabilization 0: crisp 2.5ms micro-jitter guard (instant CSP pen feel).
+      // At stabilization 15..50: smooth 8..20ms time constant independent of tablet polling rate.
+      const tauMs = level <= 0 ? 2.5 : 5.0 + (level / 50.0) * 15.0;
+      const safeDt = Math.max(0.5, Math.min(50.0, dtMs));
+      const alpha = 1.0 - Math.exp(-safeDt / tauMs);
+      this.emaPressure += alpha * (currentMappedPressure - this.emaPressure);
+      return this.emaPressure;
+    }
+
     const len = this.pressureHistory.length;
     const idx = this.pressureHistoryCount % len;
     this.pressureHistory[idx] = currentMappedPressure;

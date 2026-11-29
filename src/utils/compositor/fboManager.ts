@@ -239,8 +239,7 @@ export function ensureLayerFbo(
     state.layerTexture = gl.createTexture();
   }
 
-  state.layerFboWidth = width;
-  state.layerFboHeight = height;
+  state.activeLayerFboSig = null;
 
   gl.bindTexture(gl.TEXTURE_2D, state.layerTexture);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -257,9 +256,13 @@ export function ensureLayerFbo(
   gl.bindFramebuffer(gl.FRAMEBUFFER, prevFbo);
 
   if (status !== gl.FRAMEBUFFER_COMPLETE) {
+    state.layerFboWidth = 0;
+    state.layerFboHeight = 0;
     console.error('Layer FBO incomplete:', status);
     return false;
   }
 
+  state.layerFboWidth = width;
+  state.layerFboHeight = height;
   return true;
 }

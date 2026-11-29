@@ -357,10 +357,25 @@ export function generateLodTile(
   let c01 = host.getTile(layerId, cX0, cY0 + 1, childLod);
   let c11 = host.getTile(layerId, cX0 + 1, cY0 + 1, childLod);
 
-  if (childLod > 0) {
+  let hasPagedOutChild = false;
+  if (childLod === 0) {
+    // If LOD 0 children were paged out to scratch disk, trigger transparent page-in instead of
+    // deleting the LOD tile and making zoomed-out manga artwork permanently vanish!
+    const rawChildren = [c00, c10, c01, c11];
+    for (let i = 0; i < 4; i++) {
+      const ch = rawChildren[i];
+      if (ch && ch.data === null && ch.isPagedToDisk) {
+        hasPagedOutChild = true;
+        void memoryManager?.requestTileData(ch);
+      }
+    }
+  } else {
     if (host.hasPopulatedLodTile(layerId, cX0, cY0, childLod)) {
       if (!c00 || c00.data === null || isLodTileDirty(host, layerId, cX0, cY0, childLod)) {
         c00 = generateLodTile(host, layerId, cX0, cY0, childLod);
+      }
+      if (!c00 || isLodTileDirty(host, layerId, cX0, cY0, childLod)) {
+        hasPagedOutChild = true;
       }
     } else {
       c00 = null;
@@ -369,6 +384,9 @@ export function generateLodTile(
       if (!c10 || c10.data === null || isLodTileDirty(host, layerId, cX0 + 1, cY0, childLod)) {
         c10 = generateLodTile(host, layerId, cX0 + 1, cY0, childLod);
       }
+      if (!c10 || isLodTileDirty(host, layerId, cX0 + 1, cY0, childLod)) {
+        hasPagedOutChild = true;
+      }
     } else {
       c10 = null;
     }
@@ -376,12 +394,18 @@ export function generateLodTile(
       if (!c01 || c01.data === null || isLodTileDirty(host, layerId, cX0, cY0 + 1, childLod)) {
         c01 = generateLodTile(host, layerId, cX0, cY0 + 1, childLod);
       }
+      if (!c01 || isLodTileDirty(host, layerId, cX0, cY0 + 1, childLod)) {
+        hasPagedOutChild = true;
+      }
     } else {
       c01 = null;
     }
     if (host.hasPopulatedLodTile(layerId, cX0 + 1, cY0 + 1, childLod)) {
       if (!c11 || c11.data === null || isLodTileDirty(host, layerId, cX0 + 1, cY0 + 1, childLod)) {
         c11 = generateLodTile(host, layerId, cX0 + 1, cY0 + 1, childLod);
+      }
+      if (!c11 || isLodTileDirty(host, layerId, cX0 + 1, cY0 + 1, childLod)) {
+        hasPagedOutChild = true;
       }
     } else {
       c11 = null;
@@ -396,6 +420,11 @@ export function generateLodTile(
 
   let tile = host.tiles.get(key);
   if (!firstChild) {
+    if (hasPagedOutChild) {
+      // Keep dirty flag & existing cached LOD tile while LOD 0 children page in from scratch disk
+      host.dirtyLodTiles.add(key);
+      return tile && tile.data !== null ? tile : null;
+    }
     if (tile) {
       memoryManager?.notifyTileFreed(tile);
       host.tiles.delete(key);
@@ -440,7 +469,11 @@ export function generateLodTile(
   }
   tile.dirty = true;
   tile.version = allocateTileVersion();
-  host.dirtyLodTiles.delete(key);
+  if (hasPagedOutChild) {
+    host.dirtyLodTiles.add(key);
+  } else {
+    host.dirtyLodTiles.delete(key);
+  }
   return tile;
 }
 

@@ -19,12 +19,8 @@ import type { QuickShapePreviewState } from '../utils/quickShapeEngine';
 import { CollabPeer } from '../types/multiplayer';
 import { SparseTileGrid } from '../utils/tileEngine';
 import { RecentDocument } from '../utils/recentDocumentsManager';
-import {
-  getAccentContrastColor,
-  hexToRgb,
-  ModifierAction,
-  resolveModernAccentColor,
-} from '../types/settings';
+import { ModifierAction } from '../types/settings';
+import { applyAppearanceTokens } from '../utils/themeEngine';
 import { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
 import {
   TextPlacementSession,
@@ -58,6 +54,7 @@ import { DocumentTabBar } from './DocumentTabBar';
 import { StatusBar } from './StatusBar';
 import { DockWorkspace } from './DockWorkspace';
 import { WorkspaceCommandHandlers } from './CommandBar';
+import { CollabRoomOverlay, CollabRoomOverlayProps } from './CollabRoomOverlay';
 
 interface CanvasAreaContainerProps {
   viewportRef: React.RefObject<HTMLDivElement | null>;
@@ -450,6 +447,7 @@ export interface AppShellProps {
   isCollabReconnecting?: boolean;
   collabPeerCount: number;
   onOpenCollabModal: () => void;
+  collabRoomOverlayProps?: Omit<CollabRoomOverlayProps, 'isWebtoonMode'>;
   // Welcome props
   handleTriggerOpenFile: () => void;
   handleSelectWelcomeDocument: (doc: RecentDocument) => void;
@@ -550,6 +548,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     isCollabReconnecting,
     collabPeerCount,
     onOpenCollabModal,
+    collabRoomOverlayProps,
     handleTriggerOpenFile,
     handleSelectWelcomeDocument,
     showToast,
@@ -618,66 +617,27 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
 
     const appView = useUiStore((s) => s.appView);
     const modernAccent = useUiStore((s) => s.appSettings.modernAccent || 'neutral');
-    const modernCustomColor = useUiStore((s) => s.appSettings.modernCustomColor);
     const themePreset = useUiStore((s) => s.appSettings.themePreset);
+    const appearance = useUiStore((s) => s.appSettings.appearance);
     const interfaceScale = useUiStore(
       (s) => s.appSettings.interfaceScale ?? DEFAULT_INTERFACE_SCALE
     );
     const showCheckerboard = useUiStore((s) => s.appSettings.showCheckerboard);
     const userName = useUiStore((s) => s.appSettings.userName);
+    const isWebtoonMode = useUiStore((s) => s.isWebtoonMode);
     const showStatusBar = useWorkspaceStore((s) => s.showStatusBar);
     const showDocumentTabs = useWorkspaceStore((s) => s.showDocumentTabs);
 
     useEffect(() => {
-      const hex = resolveModernAccentColor(modernAccent, modernCustomColor);
-      const rgb = hexToRgb(hex) || { r: 229, g: 229, b: 229 };
-      const contrast = getAccentContrastColor(hex);
-
-      const root = document.documentElement;
-      root.setAttribute('data-theme', themePreset);
-      root.setAttribute('data-accent', modernAccent);
-      root.style.setProperty('--accent', hex);
-      root.style.setProperty('--accent-rgb', `${rgb.r}, ${rgb.g}, ${rgb.b}`);
-      root.style.setProperty('--accent-contrast', contrast);
-      root.style.setProperty('--accent-subtle', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.14)`);
-      root.style.setProperty('--accent-border', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32)`);
-      root.style.setProperty('--modern-accent', hex);
-      root.style.setProperty('--modern-accent-rgb', `${rgb.r}, ${rgb.g}, ${rgb.b}`);
-      root.style.setProperty('--modern-accent-subtle', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.14)`);
-      root.style.setProperty('--modern-accent-border', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.32)`);
-      root.style.setProperty('--modern-accent-hover', `rgba(${rgb.r}, ${rgb.g}, ${rgb.b}, 0.2)`);
-    }, [modernAccent, modernCustomColor, themePreset]);
+      applyAppearanceTokens(document.documentElement, appearance, {
+        themePreset,
+        legacyAccent: modernAccent,
+      });
+    }, [appearance, themePreset, modernAccent]);
 
     useEffect(() => {
       void applyInterfaceScale(interfaceScale);
     }, [interfaceScale]);
-
-    const modernAccentHex = resolveModernAccentColor(modernAccent, modernCustomColor);
-    const modernAccentRgb = hexToRgb(modernAccentHex) || { r: 229, g: 229, b: 229 };
-    const modernAccentContrast = getAccentContrastColor(modernAccentHex);
-
-    const modernStyleVars = useMemo(
-      () =>
-        ({
-          '--accent': modernAccentHex,
-          '--accent-rgb': `${modernAccentRgb.r}, ${modernAccentRgb.g}, ${modernAccentRgb.b}`,
-          '--accent-contrast': modernAccentContrast,
-          '--accent-subtle': `rgba(${modernAccentRgb.r}, ${modernAccentRgb.g}, ${modernAccentRgb.b}, 0.14)`,
-          '--accent-border': `rgba(${modernAccentRgb.r}, ${modernAccentRgb.g}, ${modernAccentRgb.b}, 0.32)`,
-          '--modern-accent': modernAccentHex,
-          '--modern-accent-rgb': `${modernAccentRgb.r}, ${modernAccentRgb.g}, ${modernAccentRgb.b}`,
-          '--modern-accent-subtle': `rgba(${modernAccentRgb.r}, ${modernAccentRgb.g}, ${modernAccentRgb.b}, 0.14)`,
-          '--modern-accent-border': `rgba(${modernAccentRgb.r}, ${modernAccentRgb.g}, ${modernAccentRgb.b}, 0.32)`,
-          '--modern-accent-hover': `rgba(${modernAccentRgb.r}, ${modernAccentRgb.g}, ${modernAccentRgb.b}, 0.2)`,
-        }) as React.CSSProperties,
-      [
-        modernAccentHex,
-        modernAccentRgb.r,
-        modernAccentRgb.g,
-        modernAccentRgb.b,
-        modernAccentContrast,
-      ]
-    );
 
     const handleOpenNewCanvas = useCallback(() => {
       uiStoreActions.setNewCanvasModalOpen(true);
@@ -1000,10 +960,9 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
 
     return (
       <div
-        className="flex flex-col w-full h-full overflow-hidden bg-[#161616] text-[#e5e5e5] font-sans gap-px app-root-container"
+        className="flex flex-col w-full h-full overflow-hidden bg-ui-void text-ui-primary font-ui-sans gap-px app-root-container"
         data-theme={themePreset}
         data-accent={modernAccent}
-        style={modernStyleVars}
       >
         {/* Hidden File Inputs */}
         <input
@@ -1070,7 +1029,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         />
 
         {/* Main Workspace */}
-        <div className="flex flex-1 min-h-0 overflow-hidden relative gap-px bg-[#161616]">
+        <div className="flex flex-1 min-h-0 overflow-hidden relative gap-px bg-ui-void">
           {!hasOpenDocument || appView === 'home' ? (
             <WelcomeScreen
               userName={userName}
@@ -1128,6 +1087,12 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
                       : undefined
                   }
                 />
+                {collabRoomOverlayProps && (
+                  <CollabRoomOverlay
+                    {...collabRoomOverlayProps}
+                    isWebtoonMode={isWebtoonMode}
+                  />
+                )}
               </div>
 
               {showStatusBar && (

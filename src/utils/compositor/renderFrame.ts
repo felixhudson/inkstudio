@@ -101,6 +101,20 @@ export function renderFrame(
   const scenePP = ensurePingPongTarget(gl, state.scenePingPong, viewportW, viewportH);
   state.scenePingPong = scenePP;
 
+  const hasActiveDraft = Boolean(
+    optDraft &&
+      optDraft.width > 0 &&
+      optDraft.height > 0 &&
+      (optDraft as any).__draftHasContent !== false
+  );
+  const cameraSig = `${transform.pan.x},${transform.pan.y},${transform.zoom},${transform.rotation},${transform.flipX ? 1 : 0},${transform.flipY ? 1 : 0}`;
+  // Skip wasteful full-viewport stack-cache FBO copies while actively panning/zooming/rotating
+  // (when no draft stroke is active); caches automatically repopulate once camera settles.
+  const isCameraMoving =
+    state.lastCameraSig !== null && state.lastCameraSig !== cameraSig && !hasActiveDraft;
+  state.lastCameraSig = cameraSig;
+  state.isCameraMoving = isCameraMoving;
+
   const bypassStackCache = Boolean(_options.bypassStackCache);
   let belowCacheReady = false;
   let aboveCacheReady = false;
@@ -115,6 +129,20 @@ export function renderFrame(
       state.aboveActiveCacheFbo = null;
       state.stackCache.invalidateAll();
     }
+    if (state.folderBelowCacheFbo) {
+      disposeFboSurface(gl, state.folderBelowCacheFbo);
+      state.folderBelowCacheFbo = null;
+      state.folderCacheBelowSig = null;
+    }
+    if (state.folderAboveCacheFbo) {
+      disposeFboSurface(gl, state.folderAboveCacheFbo);
+      state.folderAboveCacheFbo = null;
+      state.folderCacheAboveSig = null;
+    }
+  } else if (isCameraMoving) {
+    state.stackCache.invalidateAll();
+    state.folderCacheBelowSig = null;
+    state.folderCacheAboveSig = null;
   } else if (scenePP) {
     if (!state.belowActiveCacheFbo) {
       state.belowActiveCacheFbo = createFboSurface(gl, false);
@@ -130,7 +158,7 @@ export function renderFrame(
     }
   }
 
-  if (bypassStackCache && scenePP) {
+  if ((bypassStackCache || isCameraMoving) && scenePP) {
     restoreStandardProgram(state, gl);
     syncFrameUniforms(state, gl, state.stdLocs);
     gl.uniform1i(state.uTileTextureLoc, 0);
@@ -410,7 +438,7 @@ export function renderFrame(
     );
   }
 
-  // Prune mask textures belonging to deleted layers
+  // Prune mask & adjustment LUT textures belonging to deleted layers
   if (state.maskTextureCache.size > layers.length) {
     for (const cachedLayerId of Array.from(state.maskTextureCache.keys())) {
       if (!layerVis.has(cachedLayerId)) {
@@ -418,6 +446,15 @@ export function renderFrame(
         if (entry) gl.deleteTexture(entry.texture);
         state.maskTextureCache.delete(cachedLayerId);
         state.maskInvalidationEpochs.delete(cachedLayerId);
+      }
+    }
+  }
+  if (state.lutCacheByLayer.size > layers.length) {
+    for (const cachedLayerId of Array.from(state.lutCacheByLayer.keys())) {
+      if (!layerVis.has(cachedLayerId)) {
+        const entry = state.lutCacheByLayer.get(cachedLayerId);
+        if (entry) gl.deleteTexture(entry.texture);
+        state.lutCacheByLayer.delete(cachedLayerId);
       }
     }
   }

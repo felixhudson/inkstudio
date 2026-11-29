@@ -281,4 +281,29 @@ describe('3D LT Conversion Service', () => {
     expect(prevBlack).toBeGreaterThan(0);
     expect(prevEmptyInDeepRegion).toBeGreaterThan(0);
   });
+
+  it('excludes inverted-hull is3DOutline preview meshes from LT normal/diffuse passes and restores visibility', async () => {
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 100);
+    const mesh = new THREE.Mesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshStandardMaterial());
+    const outlineMat = new THREE.MeshBasicMaterial({ color: 0x0f172a, side: THREE.BackSide });
+    const outlineMesh = new THREE.Mesh(mesh.geometry, outlineMat);
+    outlineMesh.scale.setScalar(1.022);
+    outlineMesh.userData.is3DOutline = true;
+    mesh.add(outlineMesh);
+    scene.add(mesh);
+
+    await bake3DToLineAndTone({
+      scene,
+      camera,
+      dimensions: { width: 64, height: 64 },
+      modelName: 'OutlinedCube',
+      toneCount: 1,
+      disposeOnComplete: false,
+    });
+
+    // Outline mesh must retain its original BackSide material and restored visibility
+    expect(outlineMesh.visible).toBe(true);
+    expect(outlineMesh.material).toBe(outlineMat);
+  });
 });

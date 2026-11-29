@@ -42,6 +42,9 @@ export function invalidateTileTextures(state: CompositorState): void {
     state.freeArraySlots.push(slot);
   }
   state.arrayPoolByKey.clear();
+  state.activeLayerFboSig = null;
+  state.folderCacheBelowSig = null;
+  state.folderCacheAboveSig = null;
   state.stackCache.invalidateAll();
 }
 
@@ -256,7 +259,8 @@ export function getTileTexture(
 }
 
 /**
- * Get or upload a WebGLTexture for a layer's mask canvas with dirty-version caching.
+ * Get or upload a WebGLTexture for a layer's mask canvas with dirty-version caching,
+ * MAX_TEXTURE_SIZE clamping (for huge 8000x12000 / 50,000px webtoons), and dirty-rect texSubImage2D.
  */
 export function getMaskTexture(state: CompositorState, layer: LayerItem): WebGLTexture | null {
   if (!state.gl || !layer.maskCanvas) return null;
@@ -265,41 +269,129 @@ export function getMaskTexture(state: CompositorState, layer: LayerItem): WebGLT
   const currentVersion = layer.maskVersion ?? 0;
   const maskW = layer.maskCanvas.width;
   const maskH = layer.maskCanvas.height;
+  if (maskW <= 0 || maskH <= 0) return null;
   const useNearest =
     (Boolean(layer.toneEnabled) || layer.expressionColor === 'monochrome') && state.currentZoom >= 0.99;
 
   if (!cached) {
     const tex = gl.createTexture();
     if (!tex) return null;
-    cached = { texture: tex, version: -1, width: 0, height: 0 };
+    cached = { texture: tex, version: -1, width: 0, height: 0, texWidth: 0, texHeight: 0, filter: -1 };
     state.maskTextureCache.set(layer.id, cached);
   }
 
   const maskFilter = useNearest ? gl.NEAREST : gl.LINEAR;
   if (cached.version !== currentVersion || cached.width !== maskW || cached.height !== maskH) {
+    const maxTex = Math.max(1024, state.maxTextureSize || 4096);
+    const needsDownscale = maskW > maxTex || maskH > maxTex;
+    const scale = needsDownscale ? Math.min(maxTex / maskW, maxTex / maskH) : 1.0;
+    const targetW = needsDownscale ? Math.max(1, Math.floor(maskW * scale)) : maskW;
+    const targetH = needsDownscale ? Math.max(1, Math.floor(maskH * scale)) : maskH;
+    const dirtyRect = (layer.maskCanvas as any).__maskDirtyRect as
+      | { x: number; y: number; width: number; height: number }
+      | null
+      | undefined;
+    if (dirtyRect !== undefined) {
+      (layer.maskCanvas as any).__maskDirtyRect = null;
+    }
+
     gl.bindTexture(gl.TEXTURE_2D, cached.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, maskFilter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, maskFilter);
-
     gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-    gl.texImage2D(
-      gl.TEXTURE_2D,
-      0,
-      gl.RGBA,
-      gl.RGBA,
-      gl.UNSIGNED_BYTE,
-      layer.maskCanvas
-    );
+
+    const canSubRectUpload =
+      !needsDownscale &&
+      cached.version !== -1 &&
+      cached.texWidth === targetW &&
+      cached.texHeight === targetH &&
+      Boolean(dirtyRect) &&
+      dirtyRect!.width > 0 &&
+      dirtyRect!.height > 0 &&
+      dirtyRect!.width * dirtyRect!.height < maskW * maskH * 0.5 &&
+      typeof gl.texSubImage2D === 'function' &&
+      typeof gl.UNPACK_ROW_LENGTH === 'number' &&
+      typeof gl.UNPACK_SKIP_PIXELS === 'number' &&
+      typeof gl.UNPACK_SKIP_ROWS === 'number' &&
+      typeof HTMLCanvasElement !== 'undefined' &&
+      layer.maskCanvas instanceof HTMLCanvasElement;
+
+    let uploadedPartial = false;
+    if (canSubRectUpload && dirtyRect) {
+      const dx = Math.max(0, Math.min(maskW - 1, dirtyRect.x | 0));
+      const dy = Math.max(0, Math.min(maskH - 1, dirtyRect.y | 0));
+      const dw = Math.max(1, Math.min(maskW - dx, Math.ceil(dirtyRect.width)));
+      const dh = Math.max(1, Math.min(maskH - dy, Math.ceil(dirtyRect.height)));
+      try {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, maskW);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, dx);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, dy);
+        gl.texSubImage2D(
+          gl.TEXTURE_2D,
+          0,
+          dx,
+          dy,
+          dw,
+          dh,
+          gl.RGBA,
+          gl.UNSIGNED_BYTE,
+          layer.maskCanvas
+        );
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+        uploadedPartial = true;
+      } catch {
+        gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+        gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+        uploadedPartial = false;
+      }
+    }
+
+    if (!uploadedPartial) {
+      let uploadSource: HTMLCanvasElement = layer.maskCanvas;
+      if (needsDownscale && typeof document !== 'undefined') {
+        if (!state.maskDownscaleCanvas) {
+          state.maskDownscaleCanvas = document.createElement('canvas');
+        }
+        if (
+          state.maskDownscaleCanvas.width !== targetW ||
+          state.maskDownscaleCanvas.height !== targetH
+        ) {
+          state.maskDownscaleCanvas.width = targetW;
+          state.maskDownscaleCanvas.height = targetH;
+        }
+        const dsCtx = state.maskDownscaleCanvas.getContext('2d', { willReadFrequently: false });
+        if (dsCtx && typeof dsCtx.drawImage === 'function') {
+          dsCtx.clearRect(0, 0, targetW, targetH);
+          dsCtx.drawImage(layer.maskCanvas, 0, 0, maskW, maskH, 0, 0, targetW, targetH);
+          uploadSource = state.maskDownscaleCanvas;
+        }
+      }
+      gl.texImage2D(
+        gl.TEXTURE_2D,
+        0,
+        gl.RGBA,
+        gl.RGBA,
+        gl.UNSIGNED_BYTE,
+        uploadSource
+      );
+    }
 
     cached.version = currentVersion;
     cached.width = maskW;
     cached.height = maskH;
-  } else {
+    cached.texWidth = targetW;
+    cached.texHeight = targetH;
+    cached.filter = maskFilter;
+  } else if (cached.filter !== maskFilter) {
     gl.bindTexture(gl.TEXTURE_2D, cached.texture);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, maskFilter);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, maskFilter);
+    cached.filter = maskFilter;
   }
 
   return cached.texture;

@@ -44,8 +44,10 @@ const CODE_STROKE_START = 0x01;
 const CODE_STROKE_FINISH = 0x03;
 const CODE_TILE_DELTA = 0x04;
 const CODE_CURSOR_MOVE = 0x05;
+const CODE_BRUSH_ASSET_DATA = 0x07;
 const CODE_BRUSH_ASSET_REQUEST = 0x08;
 const CODE_LAYER_MASK_DATA = 0x09;
+const CODE_CAMERA_SYNC = 0x0a;
 
 const DISCONNECTED_GRACE_MS = 5_000;
 const sharedTextDecoder = new TextDecoder();
@@ -61,8 +63,12 @@ const VIEWER_ALLOWED_JSON_TYPES = new Set<string>([
   'JOIN_REQUEST',
   'DOC_SYNC_REQUEST',
   'CURSOR_MOVE',
+  'CAMERA_SYNC_REQUEST',
+  'CHAT_MESSAGE',
   'CANVAS_PING',
   'BRUSH_ASSET_REQUEST',
+  'BRUSH_REQUEST',
+  'BRUSH_SHARE',
   'PEER_LEFT',
 ]);
 
@@ -80,6 +86,9 @@ const UNICAST_FROM_HOST_TYPES = new Set<string>([
   'DOC_SYNC_RESPONSE',
   'ACCESS_DENIED',
   'BRUSH_ASSET_REQUEST',
+  'CAMERA_SYNC_REQUEST',
+  'BRUSH_REQUEST',
+  'BRUSH_SHARE',
 ]);
 
 interface GuestConnection {
@@ -815,14 +824,19 @@ export class WebRtcHostHub implements ICollabTransport {
     }
 
     const opcode = bytes[2];
-    const isReadOnlyBinary = opcode === CODE_CURSOR_MOVE || opcode === CODE_BRUSH_ASSET_REQUEST;
+    const isPreJoinAllowedBinary =
+      opcode === CODE_CURSOR_MOVE || opcode === CODE_BRUSH_ASSET_REQUEST;
+    const isViewerAllowedBinary =
+      isPreJoinAllowedBinary ||
+      opcode === CODE_CAMERA_SYNC ||
+      opcode === CODE_BRUSH_ASSET_DATA;
 
-    if (!guest.joined && !isReadOnlyBinary) {
+    if (!guest.joined && !isPreJoinAllowedBinary) {
       this.sendAccessDeniedToGuest(guest, 'FORBIDDEN', 'Must join room before drawing');
       return;
     }
 
-    if (guest.role === 'viewer' && !isReadOnlyBinary) {
+    if (guest.role === 'viewer' && !isViewerAllowedBinary) {
       this.sendAccessDeniedToGuest(guest, 'VIEWER_READONLY', 'Viewers have read-only access');
       return;
     }

@@ -107,6 +107,10 @@ export interface ModalHostProps {
   onKickPeer?: (peerId: string | number) => void;
   onBanPeer?: (peerId: string | number) => void;
   onUnbanPeer?: (peerId: string | number) => void;
+  followingPeerId?: string | number | null;
+  onToggleFollowPeer?: (peerId: string | number) => void;
+  grabbingPeerId?: string | number | null;
+  onGrabPeerBrush?: (peerId: string | number) => void;
   clipboardInvite: InviteLinkPayload | null;
   setClipboardInvite: (invite: InviteLinkPayload | null) => void;
   webLandingInvite: InviteLinkPayload | null;
@@ -167,6 +171,10 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     onKickPeer,
     onBanPeer,
     onUnbanPeer,
+    followingPeerId,
+    onToggleFollowPeer,
+    grabbingPeerId,
+    onGrabPeerBrush,
     clipboardInvite,
     setClipboardInvite,
     webLandingInvite,
@@ -357,6 +365,10 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
           onKickPeer={onKickPeer}
           onBanPeer={onBanPeer}
           onUnbanPeer={onUnbanPeer}
+          followingPeerId={followingPeerId}
+          onToggleFollowPeer={onToggleFollowPeer}
+          grabbingPeerId={grabbingPeerId}
+          onGrabPeerBrush={onGrabPeerBrush}
           showToast={showToast}
         />
 

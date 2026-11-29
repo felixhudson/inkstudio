@@ -24,7 +24,13 @@ export interface CameraTransformState {
   flipY: boolean;
 }
 
-export type CameraSubscriber = (camera: CameraTransformState) => void;
+export type CameraChangeSource = 'user' | 'resize' | 'programmatic';
+
+export interface CameraChangeMeta {
+  source: CameraChangeSource;
+}
+
+export type CameraSubscriber = (camera: CameraTransformState, meta?: CameraChangeMeta) => void;
 
 export interface CanvasNavigationHandle {
   zoomRef: React.MutableRefObject<number>;
@@ -36,6 +42,11 @@ export interface CanvasNavigationHandle {
   subscribeCamera: (listener: CameraSubscriber) => () => void;
   setPanLive?: (pan: { x: number; y: number }, commit?: boolean) => void;
   setZoomLive?: (targetZoom: number, commit?: boolean) => void;
+  setCameraLive?: (
+    camera: Partial<CameraTransformState>,
+    commit?: boolean,
+    source?: CameraChangeSource
+  ) => void;
   rotateBy?: (deltaDeg: number) => void;
   commitCameraState?: () => void;
 }
@@ -221,6 +232,7 @@ export function useCanvasNavigation({
 
   const cameraSubscribersRef = useRef<Set<CameraSubscriber>>(new Set());
   const cameraBroadcastRafRef = useRef<number | null>(null);
+  const pendingCameraSourceRef = useRef<CameraChangeSource>('user');
   const navCommitTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const activeDragCleanupRef = useRef<(() => void) | null>(null);
 
@@ -247,32 +259,55 @@ export function useCanvasNavigation({
     };
   }, []);
 
-  const emitCameraToSubscribers = useCallback(() => {
-    const camera = getCameraState();
-    cameraSubscribersRef.current.forEach((listener) => {
-      listener(camera);
-    });
-    if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
-      window.dispatchEvent(new CustomEvent<CameraTransformState>(CAMERA_CHANGE_EVENT, { detail: camera }));
-    }
-  }, [getCameraState]);
+  const emitCameraToSubscribers = useCallback(
+    (source: CameraChangeSource = 'user') => {
+      const camera = getCameraState();
+      const meta: CameraChangeMeta = { source };
+      cameraSubscribersRef.current.forEach((listener) => {
+        listener(camera, meta);
+      });
+      if (typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+        window.dispatchEvent(
+          new CustomEvent<CameraTransformState>(CAMERA_CHANGE_EVENT, { detail: camera })
+        );
+      }
+    },
+    [getCameraState]
+  );
 
   // Direct rAF-coalesced camera broadcast to CanvasArea DOM & ViewportCompositor (ZERO React setState calls)
-  const scheduleCameraBroadcast = useCallback(() => {
-    if (cameraBroadcastRafRef.current !== null) return;
-    cameraBroadcastRafRef.current = requestAnimationFrame(() => {
-      cameraBroadcastRafRef.current = null;
-      emitCameraToSubscribers();
-    });
-  }, [emitCameraToSubscribers]);
+  const scheduleCameraBroadcast = useCallback(
+    (source: CameraChangeSource = 'user') => {
+      // Preserve higher-priority user intent if multiple updates coalesce into the same frame
+      if (cameraBroadcastRafRef.current === null) {
+        pendingCameraSourceRef.current = source;
+      } else if (source === 'user') {
+        pendingCameraSourceRef.current = 'user';
+      } else if (source === 'resize' && pendingCameraSourceRef.current === 'programmatic') {
+        pendingCameraSourceRef.current = 'resize';
+      }
+      if (cameraBroadcastRafRef.current !== null) return;
+      cameraBroadcastRafRef.current = requestAnimationFrame(() => {
+        cameraBroadcastRafRef.current = null;
+        const emitSource = pendingCameraSourceRef.current;
+        pendingCameraSourceRef.current = 'user';
+        emitCameraToSubscribers(emitSource);
+      });
+    },
+    [emitCameraToSubscribers]
+  );
 
-  const broadcastCameraImmediate = useCallback(() => {
-    if (cameraBroadcastRafRef.current !== null) {
-      cancelAnimationFrame(cameraBroadcastRafRef.current);
-      cameraBroadcastRafRef.current = null;
-    }
-    emitCameraToSubscribers();
-  }, [emitCameraToSubscribers]);
+  const broadcastCameraImmediate = useCallback(
+    (source: CameraChangeSource = 'user') => {
+      if (cameraBroadcastRafRef.current !== null) {
+        cancelAnimationFrame(cameraBroadcastRafRef.current);
+        cameraBroadcastRafRef.current = null;
+      }
+      pendingCameraSourceRef.current = 'user';
+      emitCameraToSubscribers(source);
+    },
+    [emitCameraToSubscribers]
+  );
 
   const commitNavStateImmediate = useCallback(() => {
     if (navCommitTimerRef.current !== null) {
@@ -391,6 +426,42 @@ export function useCanvasNavigation({
       }
     },
     [broadcastCameraImmediate, commitNavStateImmediate, scheduleCameraBroadcast]
+  );
+
+  /**
+   * Atomically updates pan/zoom/rotation/flip in a single zero-rerender live pass
+   * (used by collaborative Follow Camera for silky 60fps real-time tracking).
+   */
+  const setCameraLive = useCallback(
+    (
+      next: Partial<CameraTransformState>,
+      commit = false,
+      source: CameraChangeSource = 'programmatic'
+    ) => {
+      if (next.pan && Number.isFinite(next.pan.x) && Number.isFinite(next.pan.y)) {
+        panRef.current = { x: next.pan.x, y: next.pan.y };
+      }
+      if (typeof next.zoom === 'number' && Number.isFinite(next.zoom)) {
+        zoomRef.current = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next.zoom));
+      }
+      if (typeof next.rotation === 'number' && Number.isFinite(next.rotation)) {
+        rotationRef.current = next.rotation;
+      }
+      if (typeof next.flipX === 'boolean') {
+        flipXRef.current = next.flipX;
+      }
+      if (typeof next.flipY === 'boolean') {
+        flipYRef.current = next.flipY;
+      }
+      if (commit) {
+        broadcastCameraImmediate(source);
+        commitNavStateImmediate();
+      } else {
+        broadcastCameraImmediate(source);
+        scheduleNavStateCommit();
+      }
+    },
+    [broadcastCameraImmediate, commitNavStateImmediate, scheduleNavStateCommit]
   );
 
   const setRotation = useCallback(
@@ -1065,7 +1136,7 @@ export function useCanvasNavigation({
           const dy = (height - prevHeight) / 2;
           if (dx !== 0 || dy !== 0) {
             panRef.current = { x: panRef.current.x + dx, y: panRef.current.y + dy };
-            scheduleCameraBroadcast();
+            scheduleCameraBroadcast('resize');
             scheduleNavStateCommit();
           }
         }
@@ -1084,10 +1155,18 @@ export function useCanvasNavigation({
     const viewport = viewportRef.current;
     if (!viewport) return;
 
+    let cachedWheelRect: DOMRect | null = viewport.getBoundingClientRect();
+    const refreshWheelRect = () => {
+      cachedWheelRect = viewport.getBoundingClientRect();
+    };
+    const wheelRo = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(refreshWheelRect) : null;
+    wheelRo?.observe(viewport);
+    window.addEventListener('resize', refreshWheelRect);
+
     const handleWheel = (e: WheelEvent) => {
       e.preventDefault();
 
-      const viewportRect = viewport.getBoundingClientRect();
+      const viewportRect = cachedWheelRect || viewport.getBoundingClientRect();
       const mouseX = e.clientX - viewportRect.left;
       const mouseY = e.clientY - viewportRect.top;
 
@@ -1161,6 +1240,8 @@ export function useCanvasNavigation({
 
     viewport.addEventListener('wheel', handleWheel, { passive: false });
     return () => {
+      wheelRo?.disconnect();
+      window.removeEventListener('resize', refreshWheelRect);
       viewport.removeEventListener('wheel', handleWheel);
     };
   }, [activeDocumentId, scheduleCameraBroadcast, scheduleNavStateCommit]);
@@ -1305,10 +1386,19 @@ export function useCanvasNavigation({
       subscribeCamera,
       setPanLive,
       setZoomLive,
+      setCameraLive,
       rotateBy,
       commitCameraState: commitNavStateImmediate,
     }),
-    [getCameraState, subscribeCamera, setPanLive, setZoomLive, rotateBy, commitNavStateImmediate]
+    [
+      getCameraState,
+      subscribeCamera,
+      setPanLive,
+      setZoomLive,
+      setCameraLive,
+      rotateBy,
+      commitNavStateImmediate,
+    ]
   );
 
   const activeHeldModifierAction = resolveHeldKeyModifierAction(
@@ -1358,6 +1448,7 @@ export function useCanvasNavigation({
     setPan,
     setPanLive,
     setZoomLive,
+    setCameraLive,
     commitCameraState: commitNavStateImmediate,
     setRotation,
     centerCanvas,

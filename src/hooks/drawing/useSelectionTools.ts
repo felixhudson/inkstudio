@@ -2038,6 +2038,11 @@ export function useSelectionTools({
               origBoundsY: selection.bounds.y,
             };
           }
+          try {
+            (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+          } catch {
+            // Ignore capture errors in synthetic events
+          }
           return true;
         }
 
@@ -2262,6 +2267,7 @@ export function useSelectionTools({
       }
 
       if (selectionDragRef.current?.isDragging) {
+        releaseCapture();
         selectionDragRef.current = null;
         return true;
       }
@@ -2293,11 +2299,20 @@ export function useSelectionTools({
           setSelection(null);
         } else {
           const b = computePolygonBounds(lassoPointsRef.current);
-          setSelection({
-            type: 'lasso',
-            bounds: b,
-            polygon: [...lassoPointsRef.current],
-          });
+          const overlapsCanvas =
+            b.x + b.width > 0 &&
+            b.y + b.height > 0 &&
+            b.x < dimensions.width &&
+            b.y < dimensions.height;
+          if (!overlapsCanvas || b.width < 2 || b.height < 2) {
+            setSelection(null);
+          } else {
+            setSelection({
+              type: 'lasso',
+              bounds: b,
+              polygon: [...lassoPointsRef.current],
+            });
+          }
         }
         lassoPointsRef.current = [];
         return true;

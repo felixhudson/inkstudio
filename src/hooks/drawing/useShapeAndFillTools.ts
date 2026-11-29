@@ -249,13 +249,19 @@ export function useShapeAndFillTools({
     };
   }, [shapeDragPreview]);
 
-  // Cancel active Lasso / Smart Line Fill drag on Escape or when switching tool/method
+  // Cancel active Lasso / Smart Line Fill or Frame drag on Escape or when switching tool/method
   useEffect(() => {
     const cancelLassoFill = () => {
       if (lassoFillPointsRef.current.length > 0 || activeSmartFillModeRef.current !== null) {
         lassoFillPointsRef.current = [];
         activeSmartFillModeRef.current = null;
         setLassoFillPreview(null);
+      }
+    };
+    const cancelFrameDrag = () => {
+      if (frameStartRef.current !== null) {
+        frameStartRef.current = null;
+        setFrameDragPreview(null);
       }
     };
     const unsub = useToolStore.subscribe(() => {
@@ -270,11 +276,20 @@ export function useShapeAndFillTools({
       ) {
         cancelLassoFill();
       }
+      if (s.tool !== 'frame') {
+        cancelFrameDrag();
+      }
     });
     const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === 'Escape' && lassoFillPointsRef.current.length > 0) {
-        ev.preventDefault();
-        cancelLassoFill();
+      if (ev.key === 'Escape') {
+        if (lassoFillPointsRef.current.length > 0) {
+          ev.preventDefault();
+          cancelLassoFill();
+        }
+        if (frameStartRef.current !== null) {
+          ev.preventDefault();
+          cancelFrameDrag();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -803,6 +818,11 @@ export function useShapeAndFillTools({
 
       if (tool === 'frame') {
         e.preventDefault();
+        try {
+          (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore capture errors in synthetic events
+        }
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
         frameStartRef.current = pt;
         setFrameDragPreview({ mode, start: pt, end: pt });
@@ -1313,6 +1333,13 @@ export function useShapeAndFillTools({
       }
 
       if (tool === 'frame' && frameStartRef.current) {
+        try {
+          if ((e.currentTarget as HTMLElement)?.hasPointerCapture?.(e.pointerId)) {
+            (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore release errors
+        }
         const s = frameStartRef.current;
         frameStartRef.current = null;
         setFrameDragPreview(null);
@@ -1374,13 +1401,17 @@ export function useShapeAndFillTools({
           return true;
         }
 
-        // Create Frame Border Folder mode
+        // Create Frame Border Folder mode (preserves off-canvas bleed / tachikiri coordinates)
         const minX = Math.floor(Math.min(s.x, pt.x));
         const minY = Math.floor(Math.min(s.y, pt.y));
-        const w = Math.ceil(Math.abs(pt.x - s.x));
-        const h = Math.ceil(Math.abs(pt.y - s.y));
+        const maxX = Math.ceil(Math.max(s.x, pt.x));
+        const maxY = Math.ceil(Math.max(s.y, pt.y));
+        const w = maxX - minX;
+        const h = maxY - minY;
+        const overlapsCanvas =
+          maxX > 0 && maxY > 0 && minX < dimensions.width && minY < dimensions.height;
 
-        if (w >= 8 && h >= 8) {
+        if (w >= 8 && h >= 8 && overlapsCanvas) {
           flushPendingHistoryTasks?.();
           const rectFrame = createRectFrame('', minX, minY, w, h, {
             dpi,

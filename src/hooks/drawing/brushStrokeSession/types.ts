@@ -58,7 +58,9 @@ export interface UseBrushStrokeSessionParams {
     ((preview: QuickShapePreviewState | null) => void) | undefined
   >;
   onUpdateLayerThumbnail: (layerId: string) => void;
-  onUpdateMaskThumbnailRef: React.MutableRefObject<((layerId: string) => void) | undefined>;
+  onUpdateMaskThumbnailRef: React.MutableRefObject<
+    ((layerId: string, immediate?: boolean, skipVersionBump?: boolean) => void) | undefined
+  >;
   onCollabStrokeStartRef: React.MutableRefObject<
     | ((
         strokeId: string,
@@ -135,6 +137,7 @@ export interface StrokeSessionState {
   currentStrokeId: string | null;
   activePointerId: number | null;
   isPredictedCanvasDirty: boolean;
+  predictedDirtyBounds: { x: number; y: number; width: number; height: number } | null;
   latestPredicted: PredictedFrameData | null;
   snapSession: PerspectiveSnapSession;
   straightSnapSession: StraightRulerSnapSession;
@@ -211,6 +214,7 @@ export function createInitialStrokeSessionState(): StrokeSessionState {
     currentStrokeId: null,
     activePointerId: null,
     isPredictedCanvasDirty: false,
+    predictedDirtyBounds: null,
     latestPredicted: null,
     snapSession: new PerspectiveSnapSession(),
     straightSnapSession: new StraightRulerSnapSession(),

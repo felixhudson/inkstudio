@@ -13,7 +13,12 @@ import {
   TILE_SIZE,
   TileFormat,
 } from '../../../utils/tileEngine';
-import { get2DContext, getReusableBakeCanvas } from '../../../utils/canvasUtils';
+import {
+  get2DContext,
+  getGpu2DContext,
+  getReusableBakeCanvas,
+  trimOversizedBakeCanvas,
+} from '../../../utils/canvasUtils';
 import { CubicBezierSegment } from '../../../engine/SplineGenerator';
 import {
   applyCspWatercolorEdge,
@@ -114,7 +119,7 @@ export function commitRasterStrokeToTiles(
   } = opts;
 
   const { x: sx, y: sy, width: dw, height: dh } = dirtyRect;
-  const draftCtx = draftCanvas ? get2DContext(draftCanvas) : null;
+  const draftCtx = draftCanvas ? getGpu2DContext(draftCanvas) : null;
   const draftScale = draftCanvas?.__draftScale ?? 0;
   const draftDocRect = draftCanvas?.__draftDocRect;
   const effectiveBrushCombineMode =
@@ -238,7 +243,9 @@ export function commitRasterStrokeToTiles(
 
     natSession.finishAndDispose();
 
-    return createRasterPostPresentWork(
+    trimOversizedBakeCanvas();
+
+  return createRasterPostPresentWork(
       grid,
       beforeSnapshot,
       currentLayerId,
@@ -379,6 +386,8 @@ export function commitRasterStrokeToTiles(
       suppressNotify: true,
     });
   }
+
+  trimOversizedBakeCanvas();
 
   return createRasterPostPresentWork(
     grid,

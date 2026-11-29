@@ -25,7 +25,10 @@ import {
   UserX,
   RefreshCw,
   Radio,
+  Eye,
+  Paintbrush,
 } from 'lucide-react';
+import { peerIdEquals } from '../utils/collabPermissions';
 
 interface HostModalProps {
   isOpen: boolean;
@@ -64,6 +67,10 @@ interface HostModalProps {
   onKickPeer?: (peerId: string | number) => void;
   onBanPeer?: (peerId: string | number) => void;
   onUnbanPeer?: (peerId: string | number) => void;
+  followingPeerId?: string | number | null;
+  onToggleFollowPeer?: (peerId: string | number) => void;
+  grabbingPeerId?: string | number | null;
+  onGrabPeerBrush?: (peerId: string | number) => void;
   showToast: (msg: string) => void;
 }
 
@@ -94,6 +101,10 @@ export const HostModal: React.FC<HostModalProps> = ({
   onKickPeer,
   onBanPeer,
   onUnbanPeer,
+  followingPeerId = null,
+  onToggleFollowPeer,
+  grabbingPeerId = null,
+  onGrabPeerBrush,
   showToast,
 }) => {
   const [activeTab, setActiveTab] = useState<'host' | 'join'>('host');
@@ -516,19 +527,69 @@ export const HostModal: React.FC<HostModalProps> = ({
 
                   {peers.map((peer) => {
                     const peerRole = peer.role === 'viewer' ? 'viewer' : 'editor';
+                    const isFollowing =
+                      followingPeerId !== null && peerIdEquals(followingPeerId, peer.id);
+                    const isGrabbing =
+                      grabbingPeerId !== null && peerIdEquals(grabbingPeerId, peer.id);
                     return (
                       <div
                         key={peer.id}
-                        className="flex items-center justify-between gap-2 px-3 py-2 text-xs"
+                        className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
+                          isFollowing ? 'bg-[var(--accent-subtle)]' : ''
+                        }`}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
+                        <button
+                          type="button"
+                          data-testid={`host-modal-follow-peer-${peer.id}`}
+                          onClick={() => {
+                            if (!onToggleFollowPeer) return;
+                            onToggleFollowPeer(peer.id);
+                            if (!isFollowing) onClose();
+                          }}
+                          title={
+                            isFollowing
+                              ? `Stop following ${peer.name}'s camera`
+                              : `Follow ${peer.name}'s camera`
+                          }
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left rounded py-0.5 px-1 -ml-1 hover:bg-white/5 transition-colors cursor-pointer"
+                        >
                           <div
                             className="w-2.5 h-2.5 rounded-full shrink-0"
                             style={{ backgroundColor: peer.color }}
                           />
-                          <span className="text-[#d4d4d4] truncate">{peer.name}</span>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[#d4d4d4] truncate">{peer.name}</span>
+                              {isFollowing && (
+                                <Eye className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                              )}
+                            </div>
+                            {peer.activeBrushName && (
+                              <div className="text-[10px] text-[#7a7a7a] truncate">
+                                {peer.activeBrushName}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {onGrabPeerBrush && (
+                            <button
+                              type="button"
+                              data-testid={`host-modal-grab-brush-${peer.id}`}
+                              onClick={() => onGrabPeerBrush(peer.id)}
+                              disabled={isGrabbing}
+                              title={`Try ${peer.name}'s Brush`}
+                              aria-label={`Try ${peer.name}'s Brush`}
+                              className="flex items-center gap-1 rounded border border-[#2c2c2c] bg-[#202020] hover:bg-[#2a2a2a] hover:border-[var(--accent-border)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[#d4d4d4] hover:text-white transition-colors cursor-pointer"
+                            >
+                              {isGrabbing ? (
+                                <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                              ) : (
+                                <Paintbrush className="w-3 h-3 text-[var(--accent)]" />
+                              )}
+                              <span>Try Brush</span>
+                            </button>
+                          )}
                           {onSetPeerRole ? (
                             <select
                               aria-label={`Role for ${peer.name}`}
@@ -674,23 +735,77 @@ export const HostModal: React.FC<HostModalProps> = ({
                       {myRole}
                     </span>
                   </div>
-                  {peers.map((peer) => (
-                    <div
-                      key={peer.id}
-                      className="flex items-center justify-between px-3 py-2 text-xs"
-                    >
-                      <div className="flex items-center gap-2">
-                        <div
-                          className="w-2.5 h-2.5 rounded-full shrink-0"
-                          style={{ backgroundColor: peer.color }}
-                        />
-                        <span className="text-[#d4d4d4]">{peer.name}</span>
+                  {peers.map((peer) => {
+                    const isFollowing =
+                      followingPeerId !== null && peerIdEquals(followingPeerId, peer.id);
+                    const isGrabbing =
+                      grabbingPeerId !== null && peerIdEquals(grabbingPeerId, peer.id);
+                    return (
+                      <div
+                        key={peer.id}
+                        className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
+                          isFollowing ? 'bg-[var(--accent-subtle)]' : ''
+                        }`}
+                      >
+                        <button
+                          type="button"
+                          data-testid={`host-modal-follow-peer-${peer.id}`}
+                          onClick={() => {
+                            if (!onToggleFollowPeer) return;
+                            onToggleFollowPeer(peer.id);
+                            if (!isFollowing) onClose();
+                          }}
+                          title={
+                            isFollowing
+                              ? `Stop following ${peer.name}'s camera`
+                              : `Follow ${peer.name}'s camera`
+                          }
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left rounded py-0.5 px-1 -ml-1 hover:bg-white/5 transition-colors cursor-pointer"
+                        >
+                          <div
+                            className="w-2.5 h-2.5 rounded-full shrink-0"
+                            style={{ backgroundColor: peer.color }}
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[#d4d4d4] truncate">{peer.name}</span>
+                              {isFollowing && (
+                                <Eye className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                              )}
+                            </div>
+                            {peer.activeBrushName && (
+                              <div className="text-[10px] text-[#7a7a7a] truncate">
+                                {peer.activeBrushName}
+                              </div>
+                            )}
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {onGrabPeerBrush && (
+                            <button
+                              type="button"
+                              data-testid={`host-modal-grab-brush-${peer.id}`}
+                              onClick={() => onGrabPeerBrush(peer.id)}
+                              disabled={isGrabbing}
+                              title={`Try ${peer.name}'s Brush`}
+                              aria-label={`Try ${peer.name}'s Brush`}
+                              className="flex items-center gap-1 rounded border border-[#2c2c2c] bg-[#202020] hover:bg-[#2a2a2a] hover:border-[var(--accent-border)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[#d4d4d4] hover:text-white transition-colors cursor-pointer"
+                            >
+                              {isGrabbing ? (
+                                <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                              ) : (
+                                <Paintbrush className="w-3 h-3 text-[var(--accent)]" />
+                              )}
+                              <span>Try Brush</span>
+                            </button>
+                          )}
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#8a8a8a] capitalize">
+                            {peer.isHost ? 'Host' : peer.role || 'Editor'}
+                          </span>
+                        </div>
                       </div>
-                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#8a8a8a] capitalize">
-                        {peer.isHost ? 'Host' : peer.role || 'Editor'}
-                      </span>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               </div>
 

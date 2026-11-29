@@ -4,12 +4,17 @@ import {
   DEFAULT_ACCENT_HEX,
   loadAppSettings,
   saveAppSettings,
+  reconcileAppearanceSettings,
   resolveModernAccentColor,
   getAccentContrastColor,
   hexToRgb,
   MODERN_ACCENTS,
   NICKNAME_STORAGE_KEY,
 } from '../../types/settings';
+import {
+  DEFAULT_APPEARANCE_CONFIG,
+  createAppearanceFromPreset,
+} from '../../types/appearance';
 
 describe('settings theme & accent system', () => {
   beforeEach(() => {
@@ -174,5 +179,121 @@ describe('settings theme & accent system', () => {
     const sanitized = loadAppSettings();
     expect(sanitized.collabSignalingUrl).toBe('');
     expect(sanitized.collabTurnUrl).toBe('');
+  });
+
+  it('seamlessly migrates legacy localStorage settings into semantic AppearanceConfig', () => {
+    const legacyAccentCases: Array<[string, string]> = [
+      ['neutral', 'neutral'],
+      ['blue', 'prussian'],
+      ['green', 'matcha'],
+      ['orange', 'ochre'],
+      ['purple', 'plum'],
+      ['burgundy', 'vermilion'],
+    ];
+
+    for (const [legacyAccent, expectedPigment] of legacyAccentCases) {
+      localStorage.setItem(
+        'ink_studio_app_settings',
+        JSON.stringify({
+          themePreset: 'modern',
+          modernAccent: legacyAccent,
+          uiTone: 'oled',
+          defaultWidth: 2400,
+        })
+      );
+
+      const migrated = loadAppSettings();
+      expect(migrated.modernAccent).toBe(legacyAccent);
+      expect(migrated.uiTone).toBe('oled');
+      expect(migrated.defaultWidth).toBe(2400);
+      expect(migrated.appearance.lookPreset).toBe('obsidian-oled');
+      expect(migrated.appearance.accent).toBe(expectedPigment);
+    }
+
+    // Legacy custom hex + slate uiTone migration
+    localStorage.setItem(
+      'ink_studio_app_settings',
+      JSON.stringify({
+        themePreset: 'modern',
+        modernAccent: 'custom',
+        modernCustomColor: '#4A7C59',
+        uiTone: 'slate',
+      })
+    );
+    const slateCustom = loadAppSettings();
+    expect(slateCustom.appearance.accent).toBe('custom');
+    expect(slateCustom.appearance.customAccentHex).toBe('#4a7c59');
+    expect(slateCustom.appearance.surfaceWarmth).toBe(-24);
+  });
+
+  it('persists, clamps, and sanitizes AppearanceConfig in AppSettings without data loss', () => {
+    const customAppearance = {
+      ...createAppearanceFromPreset('warm-paper-light'),
+      accent: 'vermilion' as const,
+      cornerRadius: 'soft' as const,
+      chromeStyle: 'islands' as const,
+      density: 'compact' as const,
+      canvasMatteMode: 'neutral-mid' as const,
+      tokenOverrides: { '--ui-bg-panel': '#e8e4dc' },
+    };
+
+    saveAppSettings({
+      ...DEFAULT_APP_SETTINGS,
+      appearance: customAppearance,
+    });
+
+    const loaded = loadAppSettings();
+    expect(loaded.appearance).toEqual(customAppearance);
+
+    // Corrupted appearance values clamp/sanitize safely
+    localStorage.setItem(
+      'ink_studio_app_settings',
+      JSON.stringify({
+        ...DEFAULT_APP_SETTINGS,
+        appearance: {
+          ...DEFAULT_APPEARANCE_CONFIG,
+          surfaceBrightness: 999,
+          surfaceContrast: -5,
+          surfaceWarmth: -500,
+          floatingOpacity: 0.2,
+          borderCrispness: 500,
+          tokenOverrides: {
+            '--ui-bg-panel': '#222222',
+            '--ui-accent': 'expression(alert(1))',
+          },
+        },
+      })
+    );
+
+    const sanitized = loadAppSettings();
+    expect(sanitized.appearance.surfaceBrightness).toBe(100);
+    expect(sanitized.appearance.surfaceContrast).toBe(0.7);
+    expect(sanitized.appearance.surfaceWarmth).toBe(-100);
+    expect(sanitized.appearance.floatingOpacity).toBe(0.65);
+    expect(sanitized.appearance.borderCrispness).toBe(100);
+    expect(sanitized.appearance.tokenOverrides).toEqual({ '--ui-bg-panel': '#222222' });
+  });
+
+  it('reconciles legacy accent/tone edits with AppearanceConfig cleanly', () => {
+    const base = loadAppSettings();
+    const updatedViaLegacy = reconcileAppearanceSettings(base, {
+      ...base,
+      modernAccent: 'burgundy',
+      uiTone: 'oled',
+    });
+
+    expect(updatedViaLegacy.appearance.lookPreset).toBe('obsidian-oled');
+    expect(updatedViaLegacy.appearance.accent).toBe('vermilion');
+
+    const updatedViaNewAppearance = reconcileAppearanceSettings(updatedViaLegacy, {
+      ...updatedViaLegacy,
+      appearance: {
+        ...updatedViaLegacy.appearance,
+        accent: 'custom',
+        customAccentHex: '#7c5cbf',
+      },
+    });
+    expect(updatedViaNewAppearance.appearance.accent).toBe('custom');
+    expect(updatedViaNewAppearance.modernCustomColor).toBe('#7c5cbf');
   });
 });

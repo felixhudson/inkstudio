@@ -16,6 +16,8 @@ import {
   performanceManager,
   resolveEffectiveDpr,
 } from '../../utils/performanceManager';
+import { DEFAULT_INTERFACE_SCALE, getActiveCssZoom } from '../../utils/interfaceScale';
+import { useUiStore } from '../../stores';
 import {
   computeEffectiveCursorAngleDeg,
   CursorConfig,
@@ -128,13 +130,31 @@ export function useCompositorViewport({
     });
   }, []);
 
+  const interfaceScale = useUiStore(
+    (s) => s.appSettings.interfaceScale ?? DEFAULT_INTERFACE_SCALE
+  );
+
   const compositorKey = `${perfConfig.renderBackend}:${perfConfig.gpuPowerPreference}:${perfConfig.gpuTexturePoolPreset}`;
+
+  const getViewportCssZoom = (viewport?: HTMLDivElement | null): number => {
+    const vp = viewport ?? viewportRef.current;
+    if (vp && vp.clientWidth > 0) {
+      const rectW = vp.getBoundingClientRect().width;
+      if (rectW > 0) {
+        const ratio = rectW / vp.clientWidth;
+        if (Number.isFinite(ratio) && ratio > 0.25 && ratio < 4) {
+          return Math.abs(ratio - 1) < 0.002 ? 1 : ratio;
+        }
+      }
+    }
+    return getActiveCssZoom();
+  };
 
   const getEffectiveDpr = () =>
     resolveEffectiveDpr(
       typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1,
       perfConfigRef.current.viewportResolutionScale
-    );
+    ) * getViewportCssZoom();
 
   // Register live compositor telemetry & GPU cache flush hooks with performanceManager
   useEffect(() => {
@@ -176,6 +196,7 @@ export function useCompositorViewport({
     flipX: liveFlipX,
     flipY: liveFlipY,
     dimensions,
+    colorMode,
     showCheckerboard,
     onionSkinFrames,
     softProofSettings,
@@ -192,6 +213,7 @@ export function useCompositorViewport({
     flipX: liveFlipX,
     flipY: liveFlipY,
     dimensions,
+    colorMode,
     showCheckerboard,
     onionSkinFrames,
     softProofSettings,
@@ -226,6 +248,7 @@ export function useCompositorViewport({
     const draftCombineMode = (draftCanvas as any)?.__draftCombineMode;
     return {
       dimensions: rp.dimensions,
+      colorMode: rp.colorMode,
       showCheckerboard: rp.showCheckerboard,
       bypassStackCache: !perfConfigRef.current.layerStackCaching,
       devicePixelRatio: dpr,
@@ -246,10 +269,64 @@ export function useCompositorViewport({
     };
   };
 
+  const lastStationaryRenderSigRef = useRef<string | null>(null);
+  const lastRenderedLayerObjsRef = useRef<Array<{
+    styles: unknown;
+    adjustmentData: unknown;
+    comicFrames: unknown;
+  }> | null>(null);
+  const computeStationaryRenderSig = (
+    rp: typeof renderParamsRef.current,
+    dpr: number,
+    grid: SparseTileGrid
+  ): { sig: string; refsMatch: boolean } => {
+    const draftCanvas = rp.effectiveDraftCanvasRef?.current as
+      | (HTMLCanvasElement & { __draftVersion?: number; __draftHasContent?: boolean })
+      | null
+      | undefined;
+    const draftTag =
+      draftCanvas && draftCanvas.__draftHasContent !== false
+        ? `${draftCanvas.__draftVersion ?? 0}:${draftCanvas.width}x${draftCanvas.height}`
+        : 'none';
+    const gridId = typeof grid.getGridId === 'function' ? grid.getGridId() : 0;
+    const gridEpoch = typeof grid.getGridEpoch === 'function' ? grid.getGridEpoch() : 0;
+    const contentVer = typeof grid.getContentVersion === 'function' ? grid.getContentVersion() : 0;
+    const prevObjs = lastRenderedLayerObjsRef.current;
+    let refsMatch = Boolean(prevObjs && prevObjs.length === rp.effectiveLayers.length);
+    let layerSig = '';
+    for (let i = 0; i < rp.effectiveLayers.length; i++) {
+      const l = rp.effectiveLayers[i];
+      if (
+        refsMatch &&
+        prevObjs &&
+        (prevObjs[i].styles !== l.styles ||
+          prevObjs[i].adjustmentData !== l.adjustmentData ||
+          prevObjs[i].comicFrames !== l.comicFrames)
+      ) {
+        refsMatch = false;
+      }
+      layerSig += `${l.id}:${l.visible ? 1 : 0}:${l.opacity}:${l.blendMode}:${l.clipped ? 1 : 0}:${l.parentId ?? ''}:${l.maskVersion ?? 0}:${l.maskEnabled !== false ? 1 : 0}:${l.toneEnabled ? 1 : 0}:${l.toneDensity ?? ''}:${l.toneFrequency ?? ''}:${l.toneAngle ?? ''}:${l.toneDotShape ?? ''}:${l.layerColorEnabled ? 1 : 0}:${l.layerColor ?? ''}:${l.layerSubColor ?? ''}:${l.expressionColor ?? ''}:${l.monoThreshold ?? ''}:${l.monoExpressBlack !== false ? 1 : 0}:${l.monoExpressWhite !== false ? 1 : 0};`;
+    }
+    const sig = `${compositorKey}|${perfConfigRef.current.layerStackCaching ? 1 : 0}|${perfConfigRef.current.canvasFilteringQuality}|${dpr}|${rp.dimensions.width}x${rp.dimensions.height}|${rp.colorMode}|${rp.showCheckerboard ? 1 : 0}|${rp.valueCheckEnabled ? 1 : 0}|${rp.softProofSettings?.enabled ? 1 : 0}:${rp.softProofSettings?.gamutWarning ? 1 : 0}:${rp.softProofSettings?.standard ?? ''}|${rp.activeLayerId ?? ''}|${rp.brushOpacity}|${rp.onionSkinFrames?.length ?? 0}|${rp.pan.x},${rp.pan.y},${rp.zoom},${rp.rotation},${rp.flipX ? 1 : 0},${rp.flipY ? 1 : 0}|g:${gridId}:${gridEpoch}:${contentVer}|d:${draftTag}|L:${layerSig}`;
+    return { sig, refsMatch };
+  };
+  const recordStationaryRenderSig = (
+    rp: typeof renderParamsRef.current,
+    sig: string
+  ) => {
+    lastStationaryRenderSigRef.current = sig;
+    lastRenderedLayerObjsRef.current = rp.effectiveLayers.map((l) => ({
+      styles: l.styles,
+      adjustmentData: l.adjustmentData,
+      comicFrames: l.comicFrames,
+    }));
+  };
+
   // Direct zero-React-rerender camera subscription for smooth 60-240Hz pan, zoom, rotation, and view flip
   useEffect(() => {
     if (!navigation) return;
     return navigation.subscribeCamera((cam) => {
+      lastStationaryRenderSigRef.current = null;
       const rp = renderParamsRef.current;
       rp.pan = cam.pan;
       rp.zoom = cam.zoom;
@@ -331,12 +408,15 @@ export function useCompositorViewport({
       const viewport = viewportRef.current;
       if (!viewport) return;
       const rect = viewport.getBoundingClientRect();
-      if (rect.width > 0 && rect.height > 0) {
-        viewportCssSizeRef.current = { width: rect.width, height: rect.height };
+      const cssZoom = getViewportCssZoom(viewport);
+      const localW = viewport.clientWidth > 0 ? viewport.clientWidth : rect.width / cssZoom;
+      const localH = viewport.clientHeight > 0 ? viewport.clientHeight : rect.height / cssZoom;
+      if (localW > 0 && localH > 0) {
+        viewportCssSizeRef.current = { width: localW, height: localH };
       }
       const dpr = getEffectiveDpr();
-      const w = Math.max(1, Math.round(rect.width * dpr));
-      const h = Math.max(1, Math.round(rect.height * dpr));
+      const w = Math.max(1, Math.round(localW * dpr));
+      const h = Math.max(1, Math.round(localH * dpr));
 
       const draftCanvas = effectiveDraftCanvasRef?.current;
       if (
@@ -427,6 +507,7 @@ export function useCompositorViewport({
     hasOpenDocument,
     compositorKey,
     perfConfig.viewportResolutionScale,
+    interfaceScale,
   ]);
 
   useEffect(() => {
@@ -456,6 +537,12 @@ export function useCompositorViewport({
 
     const dpr = getEffectiveDpr();
     const rp = renderParamsRef.current;
+    // Skip redundant WebGL re-render when React re-rendered only for non-visual metadata
+    // (such as debounced layer thumbnailUrl / maskThumbnailUrl updates).
+    const { sig: renderSig, refsMatch } = computeStationaryRenderSig(rp, dpr, tileGrid);
+    if (refsMatch && lastStationaryRenderSigRef.current === renderSig) {
+      return;
+    }
     compositorRef.current.render(
       effectiveLayers,
       {
@@ -469,6 +556,7 @@ export function useCompositorViewport({
       tileGrid,
       buildCompositorOptions(rp, dpr)
     );
+    recordStationaryRenderSig(rp, renderSig);
   }, [
     effectiveLayers,
     layers,
@@ -490,6 +578,7 @@ export function useCompositorViewport({
     perfConfig.layerStackCaching,
     perfConfig.canvasFilteringQuality,
     perfConfig.viewportResolutionScale,
+    interfaceScale,
   ]);
 
   // Event-Driven Compositor Invalidation via active document's SparseTileGrid subscription
@@ -513,6 +602,7 @@ export function useCompositorViewport({
           activeGrid,
           buildCompositorOptions(rp, dpr)
         );
+        recordStationaryRenderSig(rp, computeStationaryRenderSig(rp, dpr, activeGrid).sig);
       }
     };
 

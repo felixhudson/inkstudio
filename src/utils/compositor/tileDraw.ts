@@ -219,9 +219,27 @@ export function uploadActiveDraftTexture(
 
   const ver = draftVersion ?? -1;
   const hasGenerateMipmap = typeof gl.generateMipmap === 'function';
-  // Only rebuild full draft mipmap pyramid below 50% zoom where trilinear minification prevents aliasing;
-  // at 50%-100% zoom, hardware GL_LINEAR is sharp and skips a costly 38MB mipmap rebuild every frame!
-  const needsMipmap = hasGenerateMipmap && draftSpace === 'document' && state.currentZoom < 0.5;
+  // Only rebuild full draft mipmap pyramid when draft texture is genuinely minified > 1.5x on screen.
+  // When draftCanvas is already screen-matched (zoom * dpr * 1.25), minification <= 1.25x so GL_LINEAR
+  // is crisp with ZERO 36 MB per-frame mipmap rebuild on zoomed-out 600 DPI manga canvases!
+  const docRectForScale =
+    state.currentOptions?.activeDraftDirtyRect ??
+    ((draftCanvas as any).__draftDocRect as { width: number } | undefined);
+  const rawDraftScale = (draftCanvas as any).__draftScale as number | undefined;
+  const effectiveDraftScale =
+    typeof rawDraftScale === 'number' && rawDraftScale > 0
+      ? rawDraftScale
+      : docRectForScale && docRectForScale.width > 0
+        ? draftCanvas.width / docRectForScale.width
+        : 1.0;
+  const effectiveDpr = state.currentFrameState?.dpr ?? 1;
+  const minificationRatio =
+    effectiveDraftScale / Math.max(0.01, state.currentZoom * effectiveDpr);
+  const needsMipmap =
+    hasGenerateMipmap &&
+    draftSpace === 'document' &&
+    state.currentZoom < 0.5 &&
+    minificationRatio > 1.5;
   const sizeChanged =
     state.draftTexWidth !== draftCanvas.width || state.draftTexHeight !== draftCanvas.height;
   const activeDraftLayerId = state.currentOptions?.activeDraftLayerId ?? null;
@@ -265,21 +283,54 @@ export function uploadActiveDraftTexture(
         const dw = Math.max(1, Math.min(draftCanvas.width - dx, Math.ceil(frameDirty.width)));
         const dh = Math.max(1, Math.min(draftCanvas.height - dy, Math.ceil(frameDirty.height)));
         try {
-          if (!state.draftUploadCanvas) {
-            state.draftUploadCanvas = document.createElement('canvas');
-          }
-          if (state.draftUploadCanvas.width !== dw || state.draftUploadCanvas.height !== dh) {
-            state.draftUploadCanvas.width = dw;
-            state.draftUploadCanvas.height = dh;
-          }
-          const subCtx = state.draftUploadCanvas.getContext('2d');
-          if (subCtx && typeof subCtx.drawImage === 'function') {
-            subCtx.clearRect(0, 0, dw, dh);
-            subCtx.drawImage(draftCanvas, dx, dy, dw, dh, 0, 0, dw, dh);
-            gl.texSubImage2D(gl.TEXTURE_2D, 0, dx, dy, gl.RGBA, gl.UNSIGNED_BYTE, state.draftUploadCanvas);
+          // Zero-copy WebGL2 sub-rect upload directly from GPU-backed draftCanvas (no staging canvas resize/drawImage!)
+          const canZeroCopySubRect =
+            typeof HTMLCanvasElement !== 'undefined' &&
+            draftCanvas instanceof HTMLCanvasElement &&
+            typeof gl.UNPACK_ROW_LENGTH === 'number' &&
+            typeof gl.UNPACK_SKIP_PIXELS === 'number' &&
+            typeof gl.UNPACK_SKIP_ROWS === 'number';
+          if (canZeroCopySubRect) {
+            gl.pixelStorei(gl.UNPACK_ROW_LENGTH, draftCanvas.width);
+            gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, dx);
+            gl.pixelStorei(gl.UNPACK_SKIP_ROWS, dy);
+            gl.texSubImage2D(
+              gl.TEXTURE_2D,
+              0,
+              dx,
+              dy,
+              dw,
+              dh,
+              gl.RGBA,
+              gl.UNSIGNED_BYTE,
+              draftCanvas
+            );
+            gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+            gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+            gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
             uploadedSubRect = true;
+          } else {
+            if (!state.draftUploadCanvas) {
+              state.draftUploadCanvas = document.createElement('canvas');
+            }
+            if (state.draftUploadCanvas.width !== dw || state.draftUploadCanvas.height !== dh) {
+              state.draftUploadCanvas.width = dw;
+              state.draftUploadCanvas.height = dh;
+            }
+            const subCtx = state.draftUploadCanvas.getContext('2d', { willReadFrequently: false });
+            if (subCtx && typeof subCtx.drawImage === 'function') {
+              subCtx.clearRect(0, 0, dw, dh);
+              subCtx.drawImage(draftCanvas, dx, dy, dw, dh, 0, 0, dw, dh);
+              gl.texSubImage2D(gl.TEXTURE_2D, 0, dx, dy, gl.RGBA, gl.UNSIGNED_BYTE, state.draftUploadCanvas);
+              uploadedSubRect = true;
+            }
           }
         } catch {
+          if (typeof gl.UNPACK_ROW_LENGTH === 'number') {
+            gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+            gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+            gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+          }
           uploadedSubRect = false;
         }
       }

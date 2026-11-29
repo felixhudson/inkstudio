@@ -85,7 +85,9 @@ export function runPointerMove(
   const pipeline = state.strokePipeline;
   const scratch = state.scratchDocCoord;
   const lastProc = state.lastProcessedPoint;
-  const minStepDoc = Math.min(0.25, 0.25 / Math.max(0.05, params.zoomRef.current));
+  // Keep sample culling consistent in screen space (~0.25 screen px) across both zoomed-in detail
+  // and zoomed-out 600 DPI manga pages (fixes previous Math.min bug that allowed 0.03 screen px jitter).
+  const minStepDoc = Math.min(4.0, Math.max(0.05, 0.25 / Math.max(0.02, params.zoomRef.current)));
   const isAltOverride = e.altKey;
   const isShiftKey = e.shiftKey;
   const ruler = params.rulerRef.current ?? null;

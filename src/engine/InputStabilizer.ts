@@ -36,7 +36,7 @@ export const DEFAULT_STABILIZER_CONFIG: StabilizerConfig = {
   springDamping: 26.8,
   cornerAngleThreshold: 1.1868, // 68 degrees: catches deliberate sharp corners without false-snapping smooth waves
   attackCutoff: 45.0, // Fast response on pen attack
-  decayCutoff: 4.0,   // Smooth release
+  decayCutoff: 12.0,  // Crisp CSP-like release without single-packet jitter
 };
 
 export class OneEuroAxis {
@@ -401,7 +401,7 @@ export class InputStabilizer {
       this.lastTime = timestampMs;
     }
 
-    const clampedZoom = Math.max(0.15, Math.min(4.0, this.zoomScale));
+    const clampedZoom = Math.max(0.02, Math.min(8.0, this.zoomScale));
     const stepRawDx = rawX - this.lastRawSampleX;
     const stepRawDy = rawY - this.lastRawSampleY;
     const stepRawDist = Math.hypot(stepRawDx, stepRawDy);
@@ -571,7 +571,11 @@ export class InputStabilizer {
       this.s2y = rawY;
       this.s3x = rawX;
       this.s3y = rawY;
-    } else if (!isCorner && stepRawDist < this.config.deadzone && residualDist < this.config.deadzone) {
+    } else if (
+      !isCorner &&
+      stepScreenDist < this.config.deadzone &&
+      residualDist * clampedZoom < this.config.deadzone
+    ) {
       fX = this.lastX;
       fY = this.lastY;
     } else if (isCorner) {
@@ -634,7 +638,7 @@ export class InputStabilizer {
         );
         effectiveStepPx = Math.min(
           stepScreenDist,
-          Math.max(dsForward, 0.35 * stepScreenDist)
+          Math.max(dsForward, 0.62 * stepScreenDist)
         );
       }
 

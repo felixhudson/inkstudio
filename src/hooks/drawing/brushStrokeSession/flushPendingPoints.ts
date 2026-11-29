@@ -1,5 +1,5 @@
 import { Point } from '../../../types/editor';
-import { calculateStrokeWidth, get2DContext } from '../../../utils/canvasUtils';
+import { calculateStrokeWidth, get2DContext, getGpu2DContext } from '../../../utils/canvasUtils';
 import {
   buildSecondaryBrushSettings,
   canUseWebGlForBrush,
@@ -51,7 +51,7 @@ export function runFlushPendingPoints(
     | null
     | undefined;
   if (!draftCanvas) return;
-  const draftCtx = get2DContext(draftCanvas);
+  const draftCtx = getGpu2DContext(draftCanvas);
   if (!draftCtx) return;
 
   const bs = helpers.getBrushSettings();
@@ -122,15 +122,17 @@ export function runFlushPendingPoints(
 
   pipeline.drain({
     dirtyPadExtra,
-    resolvePoint: (rawX, rawY, rawPressure, stabPressure, pointerType, _vx, _vy, dtMs, out) => {
+    resolvePoint: (_rawX, _rawY, rawPressure, stabPressure, pointerType, vx, vy, dtMs, out) => {
       let velocityScale = 1.0;
-      if (bs.velocityDynamics && state.stabilizedPoint) {
-        const dist = Math.hypot(
-          rawX - state.stabilizedPoint.x,
-          rawY - state.stabilizedPoint.y
+      if (bs.velocityDynamics) {
+        // Use true zoom-normalized screen speed (px/ms) rather than stabilizer lag in doc pixels,
+        // so 600 DPI zoomed-out manga pages feel identical to 100% zoom.
+        const safeZoom = Math.max(0.02, params.zoomRef.current || 1.0);
+        const screenSpeed = Math.hypot(vx, vy) * safeZoom;
+        velocityScale = Math.max(
+          0.65,
+          Math.min(1.0, 1.0 - Math.max(0, screenSpeed - 0.5) * 0.12)
         );
-        const speed = dist / Math.max(1, dtMs);
-        velocityScale = Math.max(0.65, Math.min(1.0, 1.0 - Math.max(0, speed - 0.5) * 0.12));
       }
 
       let effectiveStabP = stabPressure;
@@ -160,7 +162,9 @@ export function runFlushPendingPoints(
       // Preserve light continuous stylus contact (> 0.005) above zero collapse mid-stroke
       const baseP =
         bs.usePressure && rawPressure > 0.005 ? Math.max(0.015, rawBaseP) : rawBaseP;
-      const mappedP = bs.usePressure ? taperEngine.smoothPressure(baseP) : baseP;
+      const mappedP = bs.usePressure
+        ? taperEngine.smoothPressure(baseP, dtMs, bs.stabilization ?? 0)
+        : baseP;
       const effectiveP =
         bs.usePressure && rawPressure > 0.005 ? Math.max(0.015, mappedP) : mappedP;
       let width = calculateStrokeWidth(
@@ -342,19 +346,18 @@ export function runFlushPendingPoints(
 
   const pDirty = pipeline.dirtyRect;
   if (Number.isFinite(pDirty.minX) && Number.isFinite(pDirty.maxX)) {
-    const dims = params.dimensionsRef.current;
     if (!state.dirtyRect) {
       state.dirtyRect = {
-        minX: Math.max(0, pDirty.minX),
-        minY: Math.max(0, pDirty.minY),
-        maxX: Math.min(dims.width, pDirty.maxX),
-        maxY: Math.min(dims.height, pDirty.maxY),
+        minX: pDirty.minX,
+        minY: pDirty.minY,
+        maxX: pDirty.maxX,
+        maxY: pDirty.maxY,
       };
     } else {
-      state.dirtyRect.minX = Math.max(0, Math.min(state.dirtyRect.minX, pDirty.minX));
-      state.dirtyRect.minY = Math.max(0, Math.min(state.dirtyRect.minY, pDirty.minY));
-      state.dirtyRect.maxX = Math.min(dims.width, Math.max(state.dirtyRect.maxX, pDirty.maxX));
-      state.dirtyRect.maxY = Math.min(dims.height, Math.max(state.dirtyRect.maxY, pDirty.maxY));
+      state.dirtyRect.minX = Math.min(state.dirtyRect.minX, pDirty.minX);
+      state.dirtyRect.minY = Math.min(state.dirtyRect.minY, pDirty.minY);
+      state.dirtyRect.maxX = Math.max(state.dirtyRect.maxX, pDirty.maxX);
+      state.dirtyRect.maxY = Math.max(state.dirtyRect.maxY, pDirty.maxY);
     }
   }
 

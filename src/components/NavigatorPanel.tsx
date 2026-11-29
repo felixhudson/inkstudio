@@ -606,24 +606,30 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       presentPreviewToDisplay();
     }, [presentPreviewToDisplay]);
 
-    const scheduleThrottledPreview = useCallback(() => {
-      const now = Date.now();
-      const elapsed = now - lastPreviewTsRef.current;
-      if (elapsed >= throttleMs) {
-        if (previewTimerRef.current !== null) {
-          clearTimeout(previewTimerRef.current);
-          previewTimerRef.current = null;
+    const scheduleThrottledPreview = useCallback(
+      (deferSync: boolean = false, effectiveThrottleOverride?: number) => {
+        const now = Date.now();
+        const elapsed = now - lastPreviewTsRef.current;
+        const waitMs = effectiveThrottleOverride ?? throttleMs;
+        if (!deferSync && elapsed >= waitMs) {
+          if (previewTimerRef.current !== null) {
+            clearTimeout(previewTimerRef.current);
+            previewTimerRef.current = null;
+          }
+          renderPreviewNow();
+          return;
         }
-        renderPreviewNow();
-        return;
-      }
-      if (previewTimerRef.current !== null) return;
-      const remaining = Math.max(16, throttleMs - elapsed);
-      previewTimerRef.current = setTimeout(() => {
-        previewTimerRef.current = null;
-        renderPreviewNow();
-      }, remaining);
-    }, [renderPreviewNow, throttleMs]);
+        if (previewTimerRef.current !== null) return;
+        const remaining = deferSync
+          ? Math.max(16, waitMs - elapsed)
+          : Math.max(16, waitMs - elapsed);
+        previewTimerRef.current = setTimeout(() => {
+          previewTimerRef.current = null;
+          renderPreviewNow();
+        }, remaining);
+      },
+      [renderPreviewNow, throttleMs]
+    );
 
     // Track Navigator preview stage size via ResizeObserver
     useEffect(() => {
@@ -676,7 +682,13 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
         if (!contentChanged && !draftChanged) {
           return;
         }
-        scheduleThrottledPreview();
+        // Never run renderLowResPreview synchronously inside tileGrid.notifyChange(true) during drawing!
+        // On large 600 DPI canvases (>= 12MP) during active strokes, throttle live navigator refreshes further.
+        const dims = latestSceneRef.current.dimensions;
+        const isLargeCanvas = dims.width * dims.height >= 12_000_000;
+        const effectiveThrottle =
+          isLargeCanvas && draftHasContent ? Math.max(throttleMs, 260) : throttleMs;
+        scheduleThrottledPreview(true, effectiveThrottle);
       });
       return () => {
         unsub();

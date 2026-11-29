@@ -1365,14 +1365,14 @@ export function evalCubicBezier(p0: Point, c1: Point, c2: Point, p3: Point, t: n
   });
 }
 
-const _fastArcDistances = new Float64Array(65);
+const _fastArcDistances = new Float64Array(193);
 
 function buildFastArcLengthScratch(p0: Point, c1: Point, c2: Point, p3: Point): { totalLength: number; steps: number } {
   const polyLen =
     Math.hypot(c1.x - p0.x, c1.y - p0.y) +
     Math.hypot(c2.x - c1.x, c2.y - c1.y) +
     Math.hypot(p3.x - c2.x, p3.y - c2.y);
-  const steps = Math.max(24, Math.min(64, Math.ceil(polyLen * 0.5)));
+  const steps = Math.max(24, Math.min(192, Math.ceil(polyLen * 0.5)));
   _fastArcDistances[0] = 0;
   let total = 0;
   let prevX = p0.x;

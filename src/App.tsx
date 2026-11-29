@@ -191,6 +191,8 @@ export function App() {
     pushHistoryStepRef,
     selectiveUndoRef,
     resetZoomAndCenter: nav.resetZoomAndCenter,
+    navigation: nav.navigation,
+    viewportRef: nav.viewportRef,
     resetHistory: stableResetHistory,
     setLayers: layerMgr.setLayers,
     setActiveLayerId: layerMgr.setActiveLayerId,
@@ -1086,7 +1088,6 @@ export function App() {
       if (!hasOpenDocument || e.button !== 0) return;
       if (selectionTools.transformSession?.active) return;
       const tool = useToolStore.getState().tool;
-      const pt = getCanvasCoords(e);
 
       // Collaborative role & owner-lock guard on canvas mutations
       if ((collab.isConnected || collab.isReconnecting) && tool !== 'pipette') {
@@ -1117,6 +1118,9 @@ export function App() {
         drawing.handlePointerDown(e, coalescedEvents);
         return;
       }
+
+      // Compute canvas coords only for non-brush tools (avoids redundant getBoundingClientRect reflow on every brush touchdown!)
+      const pt = getCanvasCoords(e);
 
       if (tool === 'vector-edit') {
         vectorTools.handleVectorEditPointerDown(e, pt);
@@ -1305,6 +1309,59 @@ export function App() {
   const handleOpenCollabModal = useCallback(() => {
     collab.setIsHostModalOpen(true);
   }, [collab.setIsHostModalOpen]);
+
+  const collabRoomOverlayProps = useMemo(
+    () => ({
+      isConnected: collab.isConnected,
+      isReconnecting: collab.isReconnecting,
+      connectionStatus: collab.connectionStatus,
+      myRole: collab.myRole,
+      hostInfo: collab.hostInfo,
+      myPeer: collab.myPeer,
+      peers: collab.peers,
+      chatMessages: collab.chatMessages,
+      unreadChatCount: collab.unreadChatCount,
+      onSendChatMessage: collab.sendChatMessage,
+      onChatVisibilityChange: collab.setChatVisible,
+      followingPeerId: collab.followingPeerId,
+      onToggleFollowPeer: collab.toggleFollowPeer,
+      onStopFollowing: () => collab.stopFollowing(false),
+      grabbingPeerId: collab.grabbingPeerId,
+      onGrabPeerBrush: collab.grabPeerBrush,
+      onTrySharedBrush: collab.trySharedBrush,
+      onShareMyBrush: collab.shareMyBrush,
+      activeGrabbedBrush: collab.activeGrabbedBrush,
+      onSaveGrabbedBrush: () => {
+        void collab.saveActiveGrabbedBrush();
+      },
+      onDismissGrabbedBrush: collab.dismissActiveGrabbedBrush,
+      onOpenHostModal: handleOpenCollabModal,
+    }),
+    [
+      collab.isConnected,
+      collab.isReconnecting,
+      collab.connectionStatus,
+      collab.myRole,
+      collab.hostInfo,
+      collab.myPeer,
+      collab.peers,
+      collab.chatMessages,
+      collab.unreadChatCount,
+      collab.sendChatMessage,
+      collab.setChatVisible,
+      collab.followingPeerId,
+      collab.toggleFollowPeer,
+      collab.stopFollowing,
+      collab.grabbingPeerId,
+      collab.grabPeerBrush,
+      collab.trySharedBrush,
+      collab.shareMyBrush,
+      collab.activeGrabbedBrush,
+      collab.saveActiveGrabbedBrush,
+      collab.dismissActiveGrabbedBrush,
+      handleOpenCollabModal,
+    ]
+  );
 
   const canvasProps = useMemo(
     () => ({
@@ -1518,6 +1575,7 @@ export function App() {
       isCollabReconnecting={collab.isReconnecting}
       collabPeerCount={collab.peers.length + 1}
       onOpenCollabModal={handleOpenCollabModal}
+      collabRoomOverlayProps={collabRoomOverlayProps}
       handleTriggerOpenFile={docLifecycle.handleTriggerOpenFile}
       handleSelectWelcomeDocument={docLifecycle.handleSelectWelcomeDocument}
       showToast={showToast}
@@ -1678,6 +1736,10 @@ export function App() {
         onKickPeer={collab.kickPeer}
         onBanPeer={collab.banPeer}
         onUnbanPeer={collab.unbanPeer}
+        followingPeerId={collab.followingPeerId}
+        onToggleFollowPeer={collab.toggleFollowPeer}
+        grabbingPeerId={collab.grabbingPeerId}
+        onGrabPeerBrush={collab.grabPeerBrush}
         clipboardInvite={collab.clipboardInvite}
         setClipboardInvite={collab.setClipboardInvite}
         webLandingInvite={collab.webLandingInvite}

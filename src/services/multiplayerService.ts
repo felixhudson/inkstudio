@@ -4,9 +4,15 @@ import {
   AnimationSyncMessage,
   BrushAssetDataMessage,
   BrushAssetRequestMessage,
+  BrushRequestMessage,
+  BrushShareMessage,
+  CameraSyncMessage,
+  CameraSyncRequestMessage,
   CanvasPingMessage,
   CanvasResizeMessage,
+  ChatMessage,
   CollabPeer,
+  CollabPeerCamera,
   CollabRole,
   CursorMoveMessage,
   DocSyncResponseMessage,
@@ -88,6 +94,12 @@ export const CODE_SELECTIVE_UNDO = 0x06;
 export const CODE_BRUSH_ASSET_DATA = 0x07;
 export const CODE_BRUSH_ASSET_REQUEST = 0x08;
 export const CODE_LAYER_MASK_DATA = 0x09;
+export const CODE_CAMERA_SYNC = 0x0a;
+
+const CAMERA_FLAG_FLIP_X = 0x01;
+const CAMERA_FLAG_FLIP_Y = 0x02;
+const MAX_CHAT_TEXT_LEN = 1000;
+const CAMERA_SYNC_THROTTLE_MS = 50;
 
 const MASK_FLAG_FULL_REPLACE = 0x01;
 const MASK_FLAG_LZ4 = 0x02;
@@ -421,14 +433,29 @@ function sanitizeRemoteBrushSettings(raw: unknown): BrushSettings | null {
     customTipImage: _tipImg,
     dualTipDataUrl: _dualUrl,
     dualTipImage: _dualImg,
+    dualSubTips: _dualSubTips,
+    dualSubTipImages: _dualSubImgs,
+    dualBrushConfig: rawDualCfg,
     paperTexture: _paperUrl,
     paperTextureImage: _paperImg,
     subTips: _subTips,
     subTipImages: _subImgs,
     ...rest
   } = bs;
+  let cleanDualCfg: BrushSettings['dualBrushConfig'] = undefined;
+  if (rawDualCfg && typeof rawDualCfg === 'object') {
+    const {
+      tipDataUrl: _dUrl,
+      tipImage: _dImg,
+      subTips: _dSubTips,
+      subTipImages: _dSubImgs,
+      ...restDual
+    } = rawDualCfg;
+    cleanDualCfg = restDual;
+  }
   return {
     ...rest,
+    ...(cleanDualCfg ? { dualBrushConfig: cleanDualCfg } : {}),
     size,
     opacity,
     flow,
@@ -777,6 +804,99 @@ function sanitizeIncomingJsonBody(
       };
     }
 
+    case 'CHAT_MESSAGE': {
+      if (typeof msg.text !== 'string') return null;
+      const text = msg.text.replace(/\r\n/g, '\n').trim().slice(0, MAX_CHAT_TEXT_LEN);
+      if (!text) return null;
+      const id =
+        typeof msg.id === 'string' && msg.id.trim()
+          ? msg.id.trim().slice(0, 128)
+          : `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+      const senderName =
+        typeof msg.senderName === 'string' && msg.senderName.trim()
+          ? msg.senderName.trim().slice(0, 64)
+          : 'Peer';
+      const senderColor =
+        typeof msg.senderColor === 'string' && /^#[0-9a-fA-F]{3,8}$/.test(msg.senderColor.trim())
+          ? msg.senderColor.trim()
+          : '#38bdf8';
+      const timestamp =
+        typeof msg.timestamp === 'number' && Number.isFinite(msg.timestamp) && msg.timestamp > 0
+          ? msg.timestamp
+          : Date.now();
+      return {
+        type: 'CHAT_MESSAGE',
+        senderId,
+        id,
+        senderName,
+        senderColor,
+        text,
+        timestamp,
+      } as ChatMessage;
+    }
+
+    case 'CAMERA_SYNC_REQUEST': {
+      const targetPeerId =
+        typeof msg.targetPeerId === 'string' || typeof msg.targetPeerId === 'number'
+          ? String(msg.targetPeerId).trim().slice(0, 128)
+          : '';
+      if (!targetPeerId) return null;
+      return {
+        type: 'CAMERA_SYNC_REQUEST',
+        senderId,
+        targetPeerId,
+      } as CameraSyncRequestMessage;
+    }
+
+    case 'BRUSH_REQUEST': {
+      const targetPeerId =
+        typeof msg.targetPeerId === 'string' || typeof msg.targetPeerId === 'number'
+          ? String(msg.targetPeerId).trim().slice(0, 128)
+          : '';
+      if (!targetPeerId) return null;
+      return {
+        type: 'BRUSH_REQUEST',
+        senderId,
+        targetPeerId,
+      } as BrushRequestMessage;
+    }
+
+    case 'BRUSH_SHARE': {
+      const safeSettings = sanitizeRemoteBrushSettings(msg.brushSettings);
+      if (!safeSettings) return null;
+      const peerId =
+        typeof msg.peerId === 'string' || typeof msg.peerId === 'number'
+          ? msg.peerId
+          : senderId ?? '';
+      if (peerId === '' || peerId === undefined) return null;
+      const peerName =
+        typeof msg.peerName === 'string' && msg.peerName.trim()
+          ? msg.peerName.trim().slice(0, 64)
+          : 'Peer';
+      const brushName =
+        typeof msg.brushName === 'string' && msg.brushName.trim()
+          ? msg.brushName.trim().slice(0, 80)
+          : 'Brush';
+      const tool: 'brush' | 'decoration' =
+        msg.tool === 'decoration' ? 'decoration' : 'brush';
+      const targetPeerId =
+        typeof msg.targetPeerId === 'string' || typeof msg.targetPeerId === 'number'
+          ? String(msg.targetPeerId).trim().slice(0, 128)
+          : undefined;
+      return {
+        type: 'BRUSH_SHARE',
+        senderId: senderId ?? peerId,
+        peerId,
+        peerName,
+        brushName,
+        tool,
+        brushSettings: safeSettings,
+        brushAssetRefs: sanitizeBrushAssetRefs(msg.brushAssetRefs),
+        ...(targetPeerId ? { targetPeerId } : {}),
+        ...(msg.explicit ? { explicit: true } : {}),
+      } as BrushShareMessage;
+    }
+
     default:
       return msg as unknown as MultiplayerMessage;
   }
@@ -810,6 +930,11 @@ class MultiplayerService {
   private lastCursorSendTime = 0;
   private pendingCursor: { x: number; y: number; isDrawing: boolean; tool: ToolType } | null = null;
   private cursorThrottleRaf: number | null = null;
+
+  // Throttling for real-time Follow Camera updates (~20Hz with trailing flush)
+  private lastCameraSendTime = 0;
+  private pendingCamera: Omit<CollabPeerCamera, 'updatedAt'> | null = null;
+  private cameraThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
   // Trailing-edge throttles for high-frequency ruler / animation drag updates (~30Hz)
   private perspectiveThrottleTimer: ReturnType<typeof setTimeout> | null = null;
@@ -1235,6 +1360,11 @@ class MultiplayerService {
       cancelAnimationFrame(this.cursorThrottleRaf);
       this.cursorThrottleRaf = null;
     }
+    if (this.cameraThrottleTimer) {
+      clearTimeout(this.cameraThrottleTimer);
+      this.cameraThrottleTimer = null;
+    }
+    this.pendingCamera = null;
     if (this.perspectiveThrottleTimer) {
       clearTimeout(this.perspectiveThrottleTimer);
       this.perspectiveThrottleTimer = null;
@@ -1628,6 +1758,52 @@ class MultiplayerService {
         } as LayerMaskDataMessage;
       }
 
+      case CODE_CAMERA_SYNC: {
+        // Format: [peerIdLen: u16, peerIdUtf8, centerX: f32, centerY: f32, zoom: f32, rotation: f32, vw: u16, vh: u16, flags: u8]
+        if (payloadBytes.byteLength < 23) return null;
+        const pView = new DataView(payloadBytes.buffer, payloadBytes.byteOffset, payloadBytes.byteLength);
+        let offset = 0;
+        const pIdLen = pView.getUint16(offset, true);
+        offset += 2;
+        if (pIdLen === 0 || pIdLen > 256 || offset + pIdLen + 21 > payloadBytes.byteLength) {
+          return null;
+        }
+        const peerId = decoder.decode(payloadBytes.subarray(offset, offset + pIdLen));
+        offset += pIdLen;
+
+        const centerX = pView.getFloat32(offset, true);
+        const centerY = pView.getFloat32(offset + 4, true);
+        const zoom = pView.getFloat32(offset + 8, true);
+        const rotation = pView.getFloat32(offset + 12, true);
+        const viewportWidth = pView.getUint16(offset + 16, true);
+        const viewportHeight = pView.getUint16(offset + 18, true);
+        const flags = payloadBytes[offset + 20];
+
+        if (
+          !Number.isFinite(centerX) ||
+          !Number.isFinite(centerY) ||
+          !Number.isFinite(zoom) ||
+          zoom <= 0 ||
+          !Number.isFinite(rotation)
+        ) {
+          return null;
+        }
+
+        return {
+          type: 'CAMERA_SYNC',
+          senderId: peerId,
+          peerId,
+          centerX,
+          centerY,
+          zoom: Math.max(0.01, Math.min(32, zoom)),
+          rotation,
+          flipX: (flags & CAMERA_FLAG_FLIP_X) !== 0,
+          flipY: (flags & CAMERA_FLAG_FLIP_Y) !== 0,
+          viewportWidth,
+          viewportHeight,
+        } as CameraSyncMessage;
+      }
+
       default:
         return null;
     }
@@ -1635,7 +1811,12 @@ class MultiplayerService {
 
   // --- Drawing Events via Compact Binary Packets ---
 
-  public sendBrushAssetData(hash: string, mime: string, bytes: Uint8Array) {
+  public sendBrushAssetData(
+    hash: string,
+    mime: string,
+    bytes: Uint8Array,
+    targetPeerId?: string | number
+  ) {
     if (!this.isConnected()) return;
     if (!isValidBrushAssetHash(hash) || !isAllowedBrushAssetMime(mime)) return;
     if (bytes.byteLength === 0 || bytes.byteLength > MAX_BRUSH_ASSET_BYTES) return;
@@ -1662,7 +1843,7 @@ class MultiplayerService {
     offset += mimeBytes.length;
     packet.set(bytes, offset);
 
-    this.sendBinary(packet);
+    this.sendBinary(packet, targetPeerId);
   }
 
   public sendBrushAssetRequest(hash: string, targetPeerId?: string | number) {
@@ -2489,6 +2670,138 @@ class MultiplayerService {
     };
     this.sendMessage(msg);
     this.notifyHandlers(msg);
+  }
+
+  // --- Built-in Room Text Chat ---
+
+  public sendChatMessage(rawText: string): ChatMessage | null {
+    if (!this.isConnected() || !this.currentPeer) return null;
+    const text = rawText.replace(/\r\n/g, '\n').trim().slice(0, MAX_CHAT_TEXT_LEN);
+    if (!text) return null;
+
+    const msg: ChatMessage = {
+      type: 'CHAT_MESSAGE',
+      senderId: this.currentPeer.id,
+      id: `chat-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      senderName: this.currentPeer.name,
+      senderColor: this.currentPeer.color,
+      text,
+      timestamp: Date.now(),
+    };
+    this.sendMessage(msg);
+    return msg;
+  }
+
+  // --- Follow Camera Real-Time Viewport Sync (Compact Binary, ~20Hz) ---
+
+  public sendCameraSync(camera: Omit<CollabPeerCamera, 'updatedAt'>, immediate = false): void {
+    if (!this.isConnected() || !this.currentPeer) return;
+    this.pendingCamera = camera;
+
+    const flush = () => {
+      if (this.cameraThrottleTimer !== null) {
+        clearTimeout(this.cameraThrottleTimer);
+        this.cameraThrottleTimer = null;
+      }
+      if (!this.pendingCamera || !this.currentPeer || !this.isConnected()) return;
+      const cam = this.pendingCamera;
+      this.pendingCamera = null;
+      this.lastCameraSendTime =
+        typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+      const encoder = new TextEncoder();
+      const peerIdBytes = encoder.encode(String(this.currentPeer.id));
+      const payloadSize = 2 + peerIdBytes.length + 21;
+      const packet = new Uint8Array(11 + payloadSize);
+      const view = new DataView(packet.buffer);
+
+      view.setUint8(0, BINARY_MAGIC_0);
+      view.setUint8(1, BINARY_MAGIC_1);
+      view.setUint8(2, CODE_CAMERA_SYNC);
+      view.setUint32(3, this.getNextLamport(), true);
+      view.setUint32(7, payloadSize, true);
+
+      let offset = 11;
+      view.setUint16(offset, peerIdBytes.length, true);
+      offset += 2;
+      packet.set(peerIdBytes, offset);
+      offset += peerIdBytes.length;
+
+      view.setFloat32(offset, cam.centerX, true);
+      view.setFloat32(offset + 4, cam.centerY, true);
+      view.setFloat32(offset + 8, Math.max(0.01, Math.min(32, cam.zoom)), true);
+      view.setFloat32(offset + 12, cam.rotation, true);
+      view.setUint16(offset + 16, Math.max(0, Math.min(65535, Math.round(cam.viewportWidth))), true);
+      view.setUint16(offset + 18, Math.max(0, Math.min(65535, Math.round(cam.viewportHeight))), true);
+      const flags =
+        (cam.flipX ? CAMERA_FLAG_FLIP_X : 0) | (cam.flipY ? CAMERA_FLAG_FLIP_Y : 0);
+      packet[offset + 20] = flags;
+
+      this.sendBinary(packet);
+    };
+
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (immediate || now - this.lastCameraSendTime >= CAMERA_SYNC_THROTTLE_MS) {
+      flush();
+    } else if (this.cameraThrottleTimer === null) {
+      const remaining = Math.max(8, CAMERA_SYNC_THROTTLE_MS - (now - this.lastCameraSendTime));
+      this.cameraThrottleTimer = setTimeout(flush, remaining);
+    }
+  }
+
+  public sendCameraSyncRequest(targetPeerId: string | number): void {
+    if (!this.isConnected() || !this.currentPeer) return;
+    const msg: CameraSyncRequestMessage = {
+      type: 'CAMERA_SYNC_REQUEST',
+      targetPeerId,
+    };
+    this.sendMessage(msg);
+  }
+
+  // --- "Grab an Artist's Brush" (Share / Request Brush in 1 Click via BRUSH_ASSET_DATA) ---
+
+  public sendBrushRequest(targetPeerId: string | number): void {
+    if (!this.isConnected() || !this.currentPeer) return;
+    const msg: BrushRequestMessage = {
+      type: 'BRUSH_REQUEST',
+      targetPeerId,
+    };
+    this.sendMessage(msg);
+  }
+
+  public sendBrushShare(
+    brushSettings: BrushSettings,
+    tool: 'brush' | 'decoration',
+    brushName: string,
+    options?: { targetPeerId?: string | number; explicit?: boolean; forceAssets?: boolean }
+  ): BrushShareMessage | null {
+    if (!this.isConnected() || !this.currentPeer) return null;
+
+    const { wireSettings, assetRefs, assets } = prepareBrushSettingsForWire(brushSettings);
+    const forceAssets = options?.forceAssets ?? true;
+    for (let i = 0; i < assets.length; i++) {
+      const asset = assets[i];
+      if (forceAssets || !this.sentAssetHashes.has(asset.hash)) {
+        this.sendBrushAssetData(asset.hash, asset.mime, asset.bytes, options?.targetPeerId);
+        this.sentAssetHashes.add(asset.hash);
+      }
+    }
+
+    const cleanName = (brushName || wireSettings.brushName || 'Brush').trim().slice(0, 80) || 'Brush';
+    const msg: BrushShareMessage = {
+      type: 'BRUSH_SHARE',
+      senderId: this.currentPeer.id,
+      peerId: this.currentPeer.id,
+      peerName: this.currentPeer.name,
+      brushName: cleanName,
+      tool,
+      brushSettings: wireSettings,
+      ...(assetRefs ? { brushAssetRefs: assetRefs } : {}),
+      ...(options?.targetPeerId !== undefined ? { targetPeerId: options.targetPeerId } : {}),
+      ...(options?.explicit ? { explicit: true } : {}),
+    };
+    this.sendMessage(msg);
+    return msg;
   }
 }
 

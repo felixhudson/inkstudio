@@ -1,6 +1,7 @@
-import React, { useRef, useEffect, useCallback } from 'react';
+import React, { useRef, useEffect, useCallback, useState } from 'react';
 import {
   AnimationTimeline,
+  BrushSettings,
   CanvasColorMode,
   CanvasDimensions,
   DocumentTab,
@@ -9,6 +10,8 @@ import {
 } from '../types/editor';
 import {
   CollabPeer,
+  CollabPeerCamera,
+  CollabSharedBrushSnapshot,
   LayerActionMessage,
   LayerClearableField,
   LayerMaskDataMessage,
@@ -39,12 +42,35 @@ import {
   filterDeletableLayerIds,
   peerIdEquals,
 } from '../utils/collabPermissions';
+import {
+  hydrateBrushSettingsForLocalUse,
+  onBrushAssetReady,
+  onBrushAssetRegistered,
+} from '../utils/brushAssetSync';
+import {
+  buildCameraSyncSnapshot,
+  buildSaveableCspBrush,
+  buildTryBrushSettings,
+  computeFollowedCameraTransform,
+  hasSignificantCameraDelta,
+  resolveBrushDisplayName,
+  resolveShareableBrushTool,
+  stepInterpolatedFollowCamera,
+} from '../utils/collabFeatures';
+import { saveCustomBrush } from '../utils/brushStorage';
 import { RemoteStrokeSession } from '../engine/RemoteStrokeRenderer';
 import { renderVectorStroke } from '../utils/vectorEngine';
 import { documentStore } from '../utils/documentStore';
 import { TileFormat, releaseTemporaryCanvas } from '../utils/tileEngine';
-import { documentStoreActions, uiStoreActions, useDocumentStore } from '../stores';
+import {
+  documentStoreActions,
+  toolStoreActions,
+  uiStoreActions,
+  useDocumentStore,
+  useToolStore,
+} from '../stores';
 import { PushHistoryStepFn } from './drawing/types';
+import type { CanvasNavigationHandle } from './useCanvasNavigation';
 
 function normalizeAnimForSync(
   tl: AnimationTimeline | null,
@@ -76,6 +102,8 @@ export interface UseCollabSyncParams {
     (peerId?: string | number, strokeId?: string) => unknown
   >;
   resetZoomAndCenter: (dims?: CanvasDimensions) => void;
+  navigation?: CanvasNavigationHandle;
+  viewportRef?: React.RefObject<HTMLDivElement | null>;
   resetHistory?: (targetDocumentId?: string) => void;
   setLayers: React.Dispatch<React.SetStateAction<LayerItem[]>>;
   setActiveLayerId: (id: string) => void;
@@ -140,6 +168,8 @@ export function useCollabSync({
   pushHistoryStepRef,
   selectiveUndoRef,
   resetZoomAndCenter,
+  navigation,
+  viewportRef,
   resetHistory,
   setLayers,
   setActiveLayerId,
@@ -185,25 +215,320 @@ export function useCollabSync({
     lastSyncedWireLayersRef.current = committedLayers.map(serializeLayerForWire);
   }, []);
 
-  // Dispose any active remote preview sessions on unmount
+  // Follow Camera state & refs
+  const [followingPeerId, setFollowingPeerId] = useState<string | number | null>(null);
+  const followingPeerIdRef = useRef<string | number | null>(null);
+  const followTargetCamRef = useRef<CollabPeerCamera | null>(null);
+  const followRafRef = useRef<number | null>(null);
+  const followLastTsRef = useRef<number>(0);
+  const lastBroadcastCamRef = useRef<Omit<CollabPeerCamera, 'updatedAt'> | null>(null);
+  const navigationRef = useRef(navigation);
+  navigationRef.current = navigation;
+  const viewportRefRef = useRef(viewportRef);
+  viewportRefRef.current = viewportRef;
+
+  // Grab Artist's Brush state & refs
+  const [grabbingPeerId, setGrabbingPeerId] = useState<string | number | null>(null);
+  const [activeGrabbedBrush, setActiveGrabbedBrush] = useState<{
+    peerId: string | number;
+    peerName: string;
+    brushName: string;
+    settings: BrushSettings;
+  } | null>(null);
+  const pendingBrushGrabRef = useRef<{
+    peerId: string | number;
+    fallbackTimer: ReturnType<typeof setTimeout> | null;
+    timeoutTimer: ReturnType<typeof setTimeout> | null;
+  } | null>(null);
+  const pendingAssetWaitCleanupsRef = useRef<Array<() => void>>([]);
+  const pendingAssetTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const getLocalViewportSize = useCallback((): { width: number; height: number } => {
+    const vp = viewportRefRef.current?.current;
+    if (vp && vp.clientWidth > 0 && vp.clientHeight > 0) {
+      return { width: vp.clientWidth, height: vp.clientHeight };
+    }
+    if (typeof window !== 'undefined') {
+      return {
+        width: Math.max(300, window.innerWidth - 300),
+        height: Math.max(300, window.innerHeight - 80),
+      };
+    }
+    return { width: 1280, height: 720 };
+  }, []);
+
+  const clearFollowRaf = useCallback(() => {
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current);
+      followRafRef.current = null;
+    }
+  }, []);
+
+  const clearPendingBrushTimers = useCallback(() => {
+    if (pendingBrushGrabRef.current) {
+      if (pendingBrushGrabRef.current.fallbackTimer !== null) {
+        clearTimeout(pendingBrushGrabRef.current.fallbackTimer);
+      }
+      if (pendingBrushGrabRef.current.timeoutTimer !== null) {
+        clearTimeout(pendingBrushGrabRef.current.timeoutTimer);
+      }
+      pendingBrushGrabRef.current = null;
+    }
+    for (const unsub of pendingAssetWaitCleanupsRef.current) {
+      try {
+        unsub();
+      } catch {
+        // ignore
+      }
+    }
+    pendingAssetWaitCleanupsRef.current = [];
+    if (pendingAssetTimeoutRef.current !== null) {
+      clearTimeout(pendingAssetTimeoutRef.current);
+      pendingAssetTimeoutRef.current = null;
+    }
+  }, []);
+
+  // Dispose any active remote preview sessions, Follow Camera loop & brush waiters on unmount
   useEffect(() => {
     return () => {
+      clearFollowRaf();
+      clearPendingBrushTimers();
       for (const session of remoteStrokeSessionsRef.current.values()) {
         session.dispose(remoteDraftCanvasesRef.current.get(session.peerId));
       }
       remoteStrokeSessionsRef.current.clear();
     };
-  }, []);
+  }, [clearFollowRaf, clearPendingBrushTimers]);
 
-  const disposePeerSessions = useCallback((peerId: string | number) => {
-    const peerKey = String(peerId);
-    for (const [strokeId, session] of remoteStrokeSessionsRef.current.entries()) {
-      if (String(session.peerId) === peerKey) {
-        session.dispose(remoteDraftCanvasesRef.current.get(session.peerId));
-        remoteStrokeSessionsRef.current.delete(strokeId);
+  const broadcastMyCamera = useCallback(
+    (immediate = false) => {
+      const nav = navigationRef.current;
+      if (!nav || !multiplayerService.isConnected()) return;
+      const { width, height } = getLocalViewportSize();
+      const snap = buildCameraSyncSnapshot(
+        nav.getCameraState(),
+        width,
+        height,
+        dimensionsRef.current
+      );
+      if (!immediate && !hasSignificantCameraDelta(lastBroadcastCamRef.current, snap)) {
+        return;
+      }
+      lastBroadcastCamRef.current = snap;
+      multiplayerService.sendCameraSync(snap, immediate);
+    },
+    [getLocalViewportSize]
+  );
+
+  const ensureFollowGlideLoop = useCallback(() => {
+    if (followRafRef.current !== null) return;
+    followLastTsRef.current =
+      typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+    const step = (now: number) => {
+      followRafRef.current = null;
+      const nav = navigationRef.current;
+      const targetCam = followTargetCamRef.current;
+      if (!followingPeerIdRef.current || !targetCam || !nav?.setCameraLive) {
+        return;
+      }
+
+      const dt = Math.max(0.001, (now - followLastTsRef.current) / 1000);
+      followLastTsRef.current = now;
+      const { width, height } = getLocalViewportSize();
+      const { next, settled } = stepInterpolatedFollowCamera(
+        nav.getCameraState(),
+        targetCam,
+        width,
+        height,
+        dimensionsRef.current,
+        dt
+      );
+      nav.setCameraLive(next, settled, 'programmatic');
+      if (!settled) {
+        followRafRef.current = requestAnimationFrame(step);
+      }
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      followRafRef.current = requestAnimationFrame(step);
+    } else {
+      const nav = navigationRef.current;
+      const targetCam = followTargetCamRef.current;
+      if (nav?.setCameraLive && targetCam) {
+        const { width, height } = getLocalViewportSize();
+        const target = computeFollowedCameraTransform(
+          targetCam,
+          width,
+          height,
+          dimensionsRef.current
+        );
+        nav.setCameraLive(target, true, 'programmatic');
       }
     }
+  }, [getLocalViewportSize]);
+
+  const handleRemoteCameraSync = useCallback(
+    (peerId: string | number, camera: CollabPeerCamera) => {
+      if (
+        followingPeerIdRef.current !== null &&
+        peerIdEquals(followingPeerIdRef.current, peerId)
+      ) {
+        followTargetCamRef.current = camera;
+        ensureFollowGlideLoop();
+      }
+    },
+    [ensureFollowGlideLoop]
+  );
+
+  const handleCameraSyncRequest = useCallback(() => {
+    broadcastMyCamera(true);
+  }, [broadcastMyCamera]);
+
+  const getLocalShareableBrush = useCallback((): {
+    brushSettings: BrushSettings;
+    tool: 'brush' | 'decoration';
+    brushName: string;
+  } => {
+    const toolState = useToolStore.getState();
+    const isDirectPaint = toolState.tool === 'brush' || toolState.tool === 'decoration';
+    const bs = isDirectPaint
+      ? toolState.brushSettings
+      : toolState.lastPaintTool === 'decoration' && toolState.lastDecorationSettings
+        ? toolState.lastDecorationSettings
+        : toolState.lastBrushSettings || toolState.brushSettings;
+    const tool = resolveShareableBrushTool(
+      isDirectPaint ? toolState.tool : toolState.lastPaintTool,
+      bs.preset
+    );
+    const brushName = resolveBrushDisplayName(bs);
+    return { brushSettings: bs, tool, brushName };
   }, []);
+
+  const handleBrushRequest = useCallback(
+    (requesterPeerId: string | number) => {
+      const { brushSettings, tool, brushName } = getLocalShareableBrush();
+      multiplayerService.sendBrushShare(brushSettings, tool, brushName, {
+        targetPeerId: requesterPeerId,
+        explicit: false,
+        forceAssets: true,
+      });
+    },
+    [getLocalShareableBrush]
+  );
+
+  const applyGrabbedBrushSnapshot = useCallback(
+    (snapshot: CollabSharedBrushSnapshot) => {
+      clearPendingBrushTimers();
+
+      const commitApply = () => {
+        clearPendingBrushTimers();
+        const { hydrated } = hydrateBrushSettingsForLocalUse(
+          snapshot.brushSettings,
+          snapshot.brushAssetRefs
+        );
+        const toolState = useToolStore.getState();
+        const trySettings = buildTryBrushSettings({
+          hydratedSettings: hydrated,
+          brushAssetRefs: snapshot.brushAssetRefs,
+          peerId: snapshot.peerId,
+          peerName: snapshot.peerName,
+          brushName: snapshot.brushName,
+          localPrimaryColor: toolState.primaryColor,
+          localSecondaryColor: toolState.secondaryColor,
+          localIsTransparentInk: toolState.isTransparentColor,
+        });
+        toolStoreActions.applySharedBrush(trySettings, snapshot.tool);
+        setActiveGrabbedBrush({
+          peerId: snapshot.peerId,
+          peerName: snapshot.peerName,
+          brushName: snapshot.brushName,
+          settings: trySettings,
+        });
+        setGrabbingPeerId(null);
+        showToast(`Trying ${snapshot.peerName}'s "${snapshot.brushName}" brush`);
+      };
+
+      const { missingHashes, pendingHashes } = hydrateBrushSettingsForLocalUse(
+        snapshot.brushSettings,
+        snapshot.brushAssetRefs
+      );
+
+      for (const hash of missingHashes) {
+        multiplayerService.sendBrushAssetRequest(hash, snapshot.peerId);
+      }
+
+      // In headless environments without Image(), wait for binary registration instead of DOM Image decode
+      const isHeadless = typeof Image === 'undefined';
+      const hashesToWait = isHeadless
+        ? new Set<string>(missingHashes)
+        : new Set<string>([...missingHashes, ...pendingHashes]);
+
+      if (hashesToWait.size === 0) {
+        commitApply();
+        return;
+      }
+
+      for (const hash of hashesToWait) {
+        const onDone = () => {
+          hashesToWait.delete(hash);
+          if (hashesToWait.size === 0) {
+            commitApply();
+          }
+        };
+        const unsub = isHeadless
+          ? onBrushAssetRegistered(hash, onDone)
+          : onBrushAssetReady(hash, onDone);
+        pendingAssetWaitCleanupsRef.current.push(unsub);
+      }
+
+      pendingAssetTimeoutRef.current = setTimeout(() => {
+        commitApply();
+      }, 2500);
+    },
+    [clearPendingBrushTimers, showToast]
+  );
+
+  const handleRemoteBrushShare = useCallback(
+    (snapshot: CollabSharedBrushSnapshot) => {
+      if (
+        pendingBrushGrabRef.current &&
+        peerIdEquals(pendingBrushGrabRef.current.peerId, snapshot.peerId)
+      ) {
+        applyGrabbedBrushSnapshot(snapshot);
+      }
+    },
+    [applyGrabbedBrushSnapshot]
+  );
+
+  const disposePeerSessions = useCallback(
+    (peerId: string | number) => {
+      const peerKey = String(peerId);
+      for (const [strokeId, session] of remoteStrokeSessionsRef.current.entries()) {
+        if (String(session.peerId) === peerKey) {
+          session.dispose(remoteDraftCanvasesRef.current.get(session.peerId));
+          remoteStrokeSessionsRef.current.delete(strokeId);
+        }
+      }
+      if (
+        followingPeerIdRef.current !== null &&
+        peerIdEquals(followingPeerIdRef.current, peerId)
+      ) {
+        clearFollowRaf();
+        followTargetCamRef.current = null;
+        followingPeerIdRef.current = null;
+        setFollowingPeerId(null);
+      }
+      if (
+        pendingBrushGrabRef.current &&
+        peerIdEquals(pendingBrushGrabRef.current.peerId, peerId)
+      ) {
+        clearPendingBrushTimers();
+        setGrabbingPeerId(null);
+      }
+    },
+    [clearFollowRaf, clearPendingBrushTimers]
+  );
 
   const handleRemoteStrokeStart = useCallback(
     (msg: StrokeStartMessage) => {
@@ -613,8 +938,214 @@ export function useCollabSync({
     },
     onRemoteTileApplied: handleRemoteTileApplied,
     onRemotePeerLeft: disposePeerSessions,
+    onRemoteCameraSync: handleRemoteCameraSync,
+    onCameraSyncRequest: handleCameraSyncRequest,
+    onBrushRequest: handleBrushRequest,
+    onRemoteBrushShare: handleRemoteBrushShare,
     showToast,
   });
+
+  const stopFollowing = useCallback(
+    (silent = false) => {
+      clearFollowRaf();
+      followTargetCamRef.current = null;
+      const prevId = followingPeerIdRef.current;
+      if (prevId === null) return;
+      const prevPeer = mp.peers.find((p) => peerIdEquals(p.id, prevId));
+      followingPeerIdRef.current = null;
+      setFollowingPeerId(null);
+      if (!silent) {
+        showToast(`Stopped following ${prevPeer?.name || 'participant'}`);
+      }
+    },
+    [clearFollowRaf, mp.peers, showToast]
+  );
+
+  const followPeer = useCallback(
+    (peerId: string | number) => {
+      if (!mp.isConnected || peerIdEquals(peerId, mp.myPeer.id)) return;
+      const targetPeer = mp.peers.find((p) => peerIdEquals(p.id, peerId));
+      clearFollowRaf();
+      followingPeerIdRef.current = peerId;
+      setFollowingPeerId(peerId);
+
+      const cachedCam = mp.peerCamerasRef.current.get(String(peerId)) ?? null;
+      followTargetCamRef.current = cachedCam;
+      if (cachedCam) {
+        ensureFollowGlideLoop();
+      }
+      multiplayerService.sendCameraSyncRequest(peerId);
+      showToast(`Following ${targetPeer?.name || 'participant'}'s camera`);
+    },
+    [
+      mp.isConnected,
+      mp.myPeer.id,
+      mp.peers,
+      mp.peerCamerasRef,
+      clearFollowRaf,
+      ensureFollowGlideLoop,
+      showToast,
+    ]
+  );
+
+  const toggleFollowPeer = useCallback(
+    (peerId: string | number) => {
+      if (
+        followingPeerIdRef.current !== null &&
+        peerIdEquals(followingPeerIdRef.current, peerId)
+      ) {
+        stopFollowing(false);
+      } else {
+        followPeer(peerId);
+      }
+    },
+    [followPeer, stopFollowing]
+  );
+
+  const grabPeerBrush = useCallback(
+    (peerId: string | number) => {
+      if (!mp.isConnected || peerIdEquals(peerId, mp.myPeer.id)) return;
+      clearPendingBrushTimers();
+      setGrabbingPeerId(peerId);
+
+      const fallbackTimer = setTimeout(() => {
+        const cached = mp.peerBrushesRef.current[String(peerId)];
+        if (cached && pendingBrushGrabRef.current && peerIdEquals(pendingBrushGrabRef.current.peerId, peerId)) {
+          applyGrabbedBrushSnapshot(cached);
+        }
+      }, 600);
+
+      const timeoutTimer = setTimeout(() => {
+        if (pendingBrushGrabRef.current && peerIdEquals(pendingBrushGrabRef.current.peerId, peerId)) {
+          const cached = mp.peerBrushesRef.current[String(peerId)];
+          if (cached) {
+            applyGrabbedBrushSnapshot(cached);
+          } else {
+            clearPendingBrushTimers();
+            setGrabbingPeerId(null);
+            showToast("Couldn't fetch that participant's brush yet — try again in a moment");
+          }
+        }
+      }, 2800);
+
+      pendingBrushGrabRef.current = { peerId, fallbackTimer, timeoutTimer };
+      multiplayerService.sendBrushRequest(peerId);
+    },
+    [
+      mp.isConnected,
+      mp.myPeer.id,
+      mp.peerBrushesRef,
+      clearPendingBrushTimers,
+      applyGrabbedBrushSnapshot,
+      showToast,
+    ]
+  );
+
+  const trySharedBrush = useCallback(
+    (snapshot: Omit<CollabSharedBrushSnapshot, 'updatedAt'>) => {
+      applyGrabbedBrushSnapshot({ ...snapshot, updatedAt: Date.now() });
+    },
+    [applyGrabbedBrushSnapshot]
+  );
+
+  const shareMyBrush = useCallback(() => {
+    if (!mp.isConnected) return;
+    const { brushSettings, tool, brushName } = getLocalShareableBrush();
+    const sent = multiplayerService.sendBrushShare(brushSettings, tool, brushName, {
+      explicit: true,
+      forceAssets: true,
+    });
+    if (sent) {
+      mp.appendLocalSharedBrushChat({
+        peerId: sent.peerId,
+        peerName: sent.peerName,
+        brushName: sent.brushName,
+        tool: sent.tool,
+        brushSettings: sent.brushSettings,
+        brushAssetRefs: sent.brushAssetRefs,
+      });
+      showToast(`Shared "${brushName}" brush with the room`);
+    }
+  }, [mp.isConnected, mp.appendLocalSharedBrushChat, getLocalShareableBrush, showToast]);
+
+  const saveActiveGrabbedBrush = useCallback(async () => {
+    if (!activeGrabbedBrush) return;
+    const cspBrush = buildSaveableCspBrush(
+      activeGrabbedBrush.settings,
+      activeGrabbedBrush.settings.brushName || activeGrabbedBrush.brushName
+    );
+    await saveCustomBrush(cspBrush);
+    showToast(`Saved "${cspBrush.name}" to Custom Brushes`);
+    setActiveGrabbedBrush(null);
+  }, [activeGrabbedBrush, showToast]);
+
+  const dismissActiveGrabbedBrush = useCallback(() => {
+    setActiveGrabbedBrush(null);
+  }, []);
+
+  // Auto-hide the "Trying <Artist>'s Brush" banner if user switches to a different brush preset
+  useEffect(() => {
+    if (!activeGrabbedBrush) return;
+    const targetPreset = activeGrabbedBrush.settings.preset;
+    return useToolStore.subscribe(() => {
+      const curPreset = useToolStore.getState().brushSettings.preset;
+      if (curPreset !== targetPreset && curPreset !== 'tool-eraser') {
+        setActiveGrabbedBrush(null);
+      }
+    });
+  }, [activeGrabbedBrush]);
+
+  // Camera broadcast + auto-unfollow on user pan/zoom/rotate + resize re-projection
+  useEffect(() => {
+    if (!mp.isConnected) {
+      clearFollowRaf();
+      followTargetCamRef.current = null;
+      followingPeerIdRef.current = null;
+      setFollowingPeerId(null);
+      lastBroadcastCamRef.current = null;
+      clearPendingBrushTimers();
+      setGrabbingPeerId(null);
+      return;
+    }
+
+    broadcastMyCamera(true);
+    if (!navigation) return;
+
+    return navigation.subscribeCamera((_cam, meta) => {
+      const source = meta?.source ?? 'user';
+      if (source === 'programmatic') return;
+
+      if (source === 'resize') {
+        if (followingPeerIdRef.current !== null && followTargetCamRef.current) {
+          const { width, height } = getLocalViewportSize();
+          const target = computeFollowedCameraTransform(
+            followTargetCamRef.current,
+            width,
+            height,
+            dimensionsRef.current
+          );
+          navigation.setCameraLive?.(target, true, 'programmatic');
+        } else {
+          broadcastMyCamera(false);
+        }
+        return;
+      }
+
+      // User manually panned/zoomed/rotated -> break free from Follow Camera cleanly
+      if (followingPeerIdRef.current !== null) {
+        stopFollowing(false);
+      }
+      broadcastMyCamera(false);
+    });
+  }, [
+    mp.isConnected,
+    navigation,
+    broadcastMyCamera,
+    clearFollowRaf,
+    clearPendingBrushTimers,
+    getLocalViewportSize,
+    stopFollowing,
+  ]);
 
   // Reactive full layer-tree & property diff broadcaster (catches every UI/menu/shortcut/auto-action mutation)
   useEffect(() => {
@@ -1062,6 +1593,17 @@ export function useCollabSync({
   return {
     ...mp,
     remoteDraftCanvasesRef,
+    followingPeerId,
+    followPeer,
+    stopFollowing,
+    toggleFollowPeer,
+    grabbingPeerId,
+    grabPeerBrush,
+    trySharedBrush,
+    shareMyBrush,
+    activeGrabbedBrush,
+    saveActiveGrabbedBrush,
+    dismissActiveGrabbedBrush,
     canEditActiveLayer,
     canEditLayerById,
     canDeleteLayerById,

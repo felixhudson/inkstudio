@@ -252,6 +252,8 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     tool === 'select-eraser' ||
     (tool === 'fill' && fillSettings?.method === 'paint-unfilled');
 
+  const canvasCursorStyle = getCursorStyle({ ...cursorStyleBase, isOverCanvas: true });
+
   return (
     <main
       ref={viewportRef}
@@ -293,6 +295,25 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
         }}
       />
 
+      {/* Full-Viewport Transparent Interaction Surface (CSP-style: allows starting & dragging strokes,
+          manga bleed frames, selections, shapes, and gradients freely across & outside canvas edges) */}
+      <div
+        ref={props.interactionRef}
+        data-testid="canvas-interaction-surface"
+        onPointerDown={handleCanvasPointerDown}
+        onPointerMove={handleCanvasPointerMove}
+        onPointerUp={handleCanvasPointerUp}
+        onPointerCancel={handleCanvasPointerCancel}
+        onLostPointerCapture={handleCanvasPointerCancel}
+        onPointerEnter={props.onPointerEnter}
+        onPointerLeave={props.onPointerLeave}
+        onContextMenu={handleContextMenu}
+        className="absolute inset-0 block touch-none z-15"
+        style={{
+          ...canvasCursorStyle,
+        }}
+      />
+
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}
       <CanvasArtboardOverlays
         canvasProps={props}
@@ -302,12 +323,6 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
         liveRotation={liveRotation}
         liveFlipX={liveFlipX}
         liveFlipY={liveFlipY}
-        handleCanvasPointerDown={handleCanvasPointerDown}
-        handleCanvasPointerMove={handleCanvasPointerMove}
-        handleCanvasPointerUp={handleCanvasPointerUp}
-        handleCanvasPointerCancel={handleCanvasPointerCancel}
-        handleContextMenu={handleContextMenu}
-        canvasCursorStyle={getCursorStyle({ ...cursorStyleBase, isOverCanvas: true })}
       />
 
       {/* Offscreen Active Draft/Stroke Backing Canvas (composited in-stack inside ViewportCompositor at activeLayerId) */}
@@ -325,6 +340,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
 
       {/* Temporary Stroke Head Prediction Canvas (cleared on actual hardware events) */}
       <canvas
+        id="ink-predicted-canvas"
         ref={effectivePredictedCanvasRef}
         className="absolute inset-0 pointer-events-none z-26 predicted-overlay-canvas"
         style={{

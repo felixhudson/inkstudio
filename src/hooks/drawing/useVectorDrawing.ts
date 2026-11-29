@@ -79,23 +79,37 @@ export function commitVectorStrokeOrErase({
     const updatedStrokes = eraserResult.updatedStrokes;
     activeLayer.vectorStrokes = updatedStrokes;
 
-    let minX = mergedDirty ? mergedDirty.minX : 0;
-    let minY = mergedDirty ? mergedDirty.minY : 0;
-    let maxX = mergedDirty ? mergedDirty.maxX : dims.width;
-    let maxY = mergedDirty ? mergedDirty.maxY : dims.height;
+    // Compute tight dirty rect ONLY around erased/modified strokes + eraser path (never full-layer union!)
+    const survivingRefs = new Set<VectorStroke>(updatedStrokes);
+    const prevRefs = new Set<VectorStroke>(prevStrokes);
+    let minX = mergedDirty ? mergedDirty.minX : Infinity;
+    let minY = mergedDirty ? mergedDirty.minY : Infinity;
+    let maxX = mergedDirty ? mergedDirty.maxX : -Infinity;
+    let maxY = mergedDirty ? mergedDirty.maxY : -Infinity;
+    const expandStrokeBounds = (st: VectorStroke) => {
+      if (!st.bounds) return;
+      const stPad = Math.ceil(Math.max(8, (st.baseWidth || 10) * 1.25));
+      if (st.bounds.minX - stPad < minX) minX = st.bounds.minX - stPad;
+      if (st.bounds.minY - stPad < minY) minY = st.bounds.minY - stPad;
+      if (st.bounds.maxX + stPad > maxX) maxX = st.bounds.maxX + stPad;
+      if (st.bounds.maxY + stPad > maxY) maxY = st.bounds.maxY + stPad;
+    };
     for (const st of prevStrokes) {
-      if (st.bounds) {
-        minX = Math.min(minX, st.bounds.minX);
-        minY = Math.min(minY, st.bounds.minY);
-        maxX = Math.max(maxX, st.bounds.maxX);
-        maxY = Math.max(maxY, st.bounds.maxY);
+      if (!survivingRefs.has(st)) {
+        expandStrokeBounds(st);
+      }
+    }
+    for (const st of updatedStrokes) {
+      if (!prevRefs.has(st)) {
+        expandStrokeBounds(st);
       }
     }
     const vPad = Math.ceil(Math.max(16, bs.size || 10));
-    const vx = Math.max(0, Math.floor(minX - vPad));
-    const vy = Math.max(0, Math.floor(minY - vPad));
-    const vw = Math.max(0, Math.min(dims.width, Math.ceil(maxX + vPad)) - vx);
-    const vh = Math.max(0, Math.min(dims.height, Math.ceil(maxY + vPad)) - vy);
+    const hasBounds = Number.isFinite(minX) && Number.isFinite(maxX);
+    const vx = hasBounds ? Math.max(0, Math.floor(minX - vPad)) : 0;
+    const vy = hasBounds ? Math.max(0, Math.floor(minY - vPad)) : 0;
+    const vw = hasBounds ? Math.max(0, Math.min(dims.width, Math.ceil(maxX + vPad)) - vx) : 0;
+    const vh = hasBounds ? Math.max(0, Math.min(dims.height, Math.ceil(maxY + vPad)) - vy) : 0;
 
     if (vw > 0 && vh > 0) {
       const tempVec = document.createElement('canvas');
@@ -105,7 +119,13 @@ export function commitVectorStrokeOrErase({
       if (vCtx) {
         vCtx.save();
         vCtx.translate(-vx, -vy);
-        renderVectorLayer(vCtx, updatedStrokes);
+        // Cull vector layer rasterization strictly to the dirty bounding box!
+        renderVectorLayer(vCtx, updatedStrokes, {
+          minX: vx,
+          minY: vy,
+          maxX: vx + vw,
+          maxY: vy + vh,
+        });
         vCtx.restore();
         const subData = vCtx.getImageData(0, 0, vw, vh);
         grid.writeImageData(
@@ -236,6 +256,51 @@ export function useVectorDrawing({
   const isVectorEditingRef = useRef<boolean>(false);
   const lastVectorEditPtRef = useRef<{ x: number; y: number } | null>(null);
   const vectorEditBeforeStrokesRef = useRef<VectorStroke[] | null>(null);
+  const vectorEditDirtyRef = useRef<{ minX: number; minY: number; maxX: number; maxY: number } | null>(
+    null
+  );
+  const vectorEditRafRef = useRef<number | null>(null);
+
+  const flushVectorEditRaster = useCallback(() => {
+    vectorEditRafRef.current = null;
+    const dirty = vectorEditDirtyRef.current;
+    vectorEditDirtyRef.current = null;
+    if (!dirty || !activeLayer?.vectorStrokes) return;
+
+    const grid = documentStore.getActiveTileGrid();
+    const isMono =
+      colorMode === 'monochrome' || activeLayer.expressionColor === 'monochrome';
+    const targetFormat = isMono ? 'monochrome-1bit' : 'color-32bit';
+
+    const vx = Math.max(0, Math.floor(dirty.minX));
+    const vy = Math.max(0, Math.floor(dirty.minY));
+    const vx1 = Math.min(dimensions.width, Math.ceil(dirty.maxX));
+    const vy1 = Math.min(dimensions.height, Math.ceil(dirty.maxY));
+    const vw = vx1 - vx;
+    const vh = vy1 - vy;
+
+    if (vw > 0 && vh > 0) {
+      const temp = document.createElement('canvas');
+      temp.width = vw;
+      temp.height = vh;
+      const ctx = get2DContext(temp);
+      if (ctx) {
+        ctx.save();
+        ctx.translate(-vx, -vy);
+        renderVectorLayer(ctx, activeLayer.vectorStrokes, {
+          minX: vx,
+          minY: vy,
+          maxX: vx + vw,
+          maxY: vy + vh,
+        });
+        ctx.restore();
+        const subData = ctx.getImageData(0, 0, vw, vh);
+        grid.writeImageData(activeLayerId, subData, vx, vy, targetFormat);
+      }
+      releaseTemporaryCanvas(temp);
+      grid.notifyChange(true);
+    }
+  }, [activeLayer, activeLayerId, colorMode, dimensions.height, dimensions.width]);
 
   const handleVectorEditPointerDown = useCallback(
     (e: React.PointerEvent<HTMLElement>, pt: { x: number; y: number }): boolean => {
@@ -246,9 +311,13 @@ export function useVectorDrawing({
       }
       isVectorEditingRef.current = true;
       lastVectorEditPtRef.current = pt;
-      vectorEditBeforeStrokesRef.current = JSON.parse(
-        JSON.stringify(activeLayer.vectorStrokes)
-      ) as VectorStroke[];
+      vectorEditDirtyRef.current = null;
+      // Fast shallow-structural clone (avoids JSON.parse(JSON.stringify) main-thread stall on dense vector layers)
+      vectorEditBeforeStrokesRef.current = activeLayer.vectorStrokes.map((st) => ({
+        ...st,
+        knots: st.knots.map((k) => ({ ...k })),
+        bounds: st.bounds ? { ...st.bounds } : st.bounds,
+      }));
       return true;
     },
     [activeLayer, showToast]
@@ -310,54 +379,43 @@ export function useVectorDrawing({
         return nextStroke;
       });
 
-      if (updated) {
+      if (updated && Number.isFinite(dirtyMinX) && Number.isFinite(dirtyMaxX)) {
         activeLayer.vectorStrokes = newStrokes;
-        const grid = documentStore.getActiveTileGrid();
-        const isMono =
-          colorMode === 'monochrome' || activeLayer.expressionColor === 'monochrome';
-        const targetFormat = isMono ? 'monochrome-1bit' : 'color-32bit';
-
-        const vx = Math.max(0, Math.floor(dirtyMinX));
-        const vy = Math.max(0, Math.floor(dirtyMinY));
-        const vx1 = Math.min(dimensions.width, Math.ceil(dirtyMaxX));
-        const vy1 = Math.min(dimensions.height, Math.ceil(dirtyMaxY));
-        const vw = vx1 - vx;
-        const vh = vy1 - vy;
-
-        if (vw > 0 && vh > 0) {
-          const temp = document.createElement('canvas');
-          temp.width = vw;
-          temp.height = vh;
-          const ctx = get2DContext(temp);
-          if (ctx) {
-            ctx.save();
-            ctx.translate(-vx, -vy);
-            renderVectorLayer(ctx, newStrokes);
-            ctx.restore();
-            const subData = ctx.getImageData(0, 0, vw, vh);
-            grid.writeImageData(activeLayerId, subData, vx, vy, targetFormat);
+        const prev = vectorEditDirtyRef.current;
+        if (prev) {
+          prev.minX = Math.min(prev.minX, dirtyMinX);
+          prev.minY = Math.min(prev.minY, dirtyMinY);
+          prev.maxX = Math.max(prev.maxX, dirtyMaxX);
+          prev.maxY = Math.max(prev.maxY, dirtyMaxY);
+        } else {
+          vectorEditDirtyRef.current = {
+            minX: dirtyMinX,
+            minY: dirtyMinY,
+            maxX: dirtyMaxX,
+            maxY: dirtyMaxY,
+          };
+        }
+        if (vectorEditRafRef.current === null) {
+          if (typeof requestAnimationFrame === 'function') {
+            vectorEditRafRef.current = requestAnimationFrame(flushVectorEditRaster);
+          } else {
+            flushVectorEditRaster();
           }
-          releaseTemporaryCanvas(temp);
-          grid.notifyChange(true);
-          updateLayerThumbnail(activeLayerId, true);
         }
       }
       return true;
     },
-    [
-      activeLayer,
-      activeLayerId,
-      colorMode,
-      dimensions.height,
-      dimensions.width,
-      getCanvasCoords,
-      updateLayerThumbnail,
-    ]
+    [activeLayer, flushVectorEditRaster, getCanvasCoords]
   );
 
   const handleVectorEditPointerUp = useCallback((): boolean => {
     if (!isVectorEditingRef.current) return false;
     isVectorEditingRef.current = false;
+    if (vectorEditRafRef.current !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(vectorEditRafRef.current);
+      vectorEditRafRef.current = null;
+    }
+    flushVectorEditRaster();
     const vectorEditSettings = useToolStore.getState().vectorEditSettings;
     if (activeLayer?.vectorStrokes && vectorEditBeforeStrokesRef.current) {
       const updatedStrokes = [...activeLayer.vectorStrokes];
@@ -378,10 +436,11 @@ export function useVectorDrawing({
         multiplayerService.sendLayerUpdate(activeLayerId, { vectorStrokes: updatedStrokes });
       }
       documentStore.getActiveTileGrid().notifyChange(true);
+      updateLayerThumbnail(activeLayerId);
     }
     vectorEditBeforeStrokesRef.current = null;
     return true;
-  }, [activeLayer, activeLayerId, pushHistoryStep]);
+  }, [activeLayer, activeLayerId, flushVectorEditRaster, pushHistoryStep, updateLayerThumbnail]);
 
   return {
     commitVectorStrokeOrErase,

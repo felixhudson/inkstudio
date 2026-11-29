@@ -10,6 +10,18 @@ let previewTileCanvas: HTMLCanvasElement | null = null;
 let previewTileImgData: ImageData | null = null;
 let previewScratchCanvas: HTMLCanvasElement | null = null;
 let previewDraftScratchCanvas: HTMLCanvasElement | null = null;
+const previewFolderCanvasPool: HTMLCanvasElement[] = [];
+
+function acquirePreviewFolderCanvas(depth: number, width: number, height: number): HTMLCanvasElement {
+  let c = previewFolderCanvasPool[depth];
+  if (!c) {
+    c = document.createElement('canvas');
+    previewFolderCanvasPool[depth] = c;
+  }
+  if (c.width !== width) c.width = width;
+  if (c.height !== height) c.height = height;
+  return c;
+}
 
 export interface LowResPreviewOptions {
   showCheckerboard?: boolean;
@@ -46,9 +58,9 @@ export function renderLowResPreview(
   const docW = Math.max(1, dimensions.width);
   const docH = Math.max(1, dimensions.height);
 
-  // Choose lowest sufficient LOD based on downscale ratio (avoids reading full-res tiles on 4K+ canvases)
+  // Choose lowest sufficient LOD based on downscale ratio (avoids reading full-res/LOD-2 tiles on 600 DPI canvases)
   const ratio = Math.max(docW / outW, docH / outH);
-  const targetLod = ratio >= 7 ? 3 : ratio >= 3.5 ? 2 : ratio >= 1.8 ? 1 : 0;
+  const targetLod = ratio >= 5.5 ? 3 : ratio >= 3.2 ? 2 : ratio >= 1.8 ? 1 : 0;
   const lodDocSize = TILE_SIZE << targetLod;
   const scaleX = outW / docW;
   const scaleY = outH / docH;
@@ -205,7 +217,8 @@ export function renderLowResPreview(
   const renderNodes = (
     dstCtx: CanvasRenderingContext2D,
     nodes: LayerTreeNode[],
-    opacityMul: number
+    opacityMul: number,
+    depth: number = 0
   ) => {
     const renderOrder = nodes.slice().reverse();
     const groups = groupTreeNodesForCompositing(renderOrder);
@@ -219,11 +232,11 @@ export function renderLowResPreview(
         const folderOpacity = opacityMul * baseLayer.opacity;
         const frames = (baseLayer.comicFrames || []).filter((f) => f.polygon.length >= 3);
         const shouldClip = frames.length > 0 && frames.some((f) => f.clipChildren !== false);
-        const tmp = document.createElement('canvas');
-        tmp.width = outW;
-        tmp.height = outH;
+        const tmp = acquirePreviewFolderCanvas(depth, outW, outH);
         const tmpCtx = tmp.getContext('2d');
         if (tmpCtx) {
+          tmpCtx.setTransform(1, 0, 0, 1, 0, 0);
+          tmpCtx.clearRect(0, 0, outW, outH);
           const scaledFrames = frames.map((f) => ({
             ...f,
             borderWidth: Math.max(1, (f.borderWidth || 3) * Math.min(scaleX, scaleY)),
@@ -246,7 +259,7 @@ export function renderLowResPreview(
             }
           }
           if (baseNode.children.length > 0) {
-            renderNodes(tmpCtx, baseNode.children, 1.0);
+            renderNodes(tmpCtx, baseNode.children, 1.0, depth + 1);
           }
           tmpCtx.restore();
           for (const sf of scaledFrames) {
@@ -266,16 +279,16 @@ export function renderLowResPreview(
         const folderOpacity = opacityMul * baseLayer.opacity;
         if (baseLayer.blendMode === 'pass-through') {
           if (baseNode.children.length > 0) {
-            renderNodes(dstCtx, baseNode.children, folderOpacity);
+            renderNodes(dstCtx, baseNode.children, folderOpacity, depth);
           }
         } else {
-          const tmp = document.createElement('canvas');
-          tmp.width = outW;
-          tmp.height = outH;
+          const tmp = acquirePreviewFolderCanvas(depth, outW, outH);
           const tmpCtx = tmp.getContext('2d');
           if (tmpCtx) {
+            tmpCtx.setTransform(1, 0, 0, 1, 0, 0);
+            tmpCtx.clearRect(0, 0, outW, outH);
             if (baseNode.children.length > 0) {
-              renderNodes(tmpCtx, baseNode.children, 1.0);
+              renderNodes(tmpCtx, baseNode.children, 1.0, depth + 1);
             }
             dstCtx.save();
             dstCtx.globalAlpha = Math.max(0, Math.min(1, folderOpacity));

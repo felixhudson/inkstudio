@@ -18,12 +18,6 @@ export interface CanvasArtboardOverlaysProps {
   liveRotation: number;
   liveFlipX: boolean;
   liveFlipY: boolean;
-  handleCanvasPointerDown: (e: React.PointerEvent<HTMLElement>) => void;
-  handleCanvasPointerMove: (e: React.PointerEvent<HTMLElement>) => void;
-  handleCanvasPointerUp: (e: React.PointerEvent<HTMLElement>) => void;
-  handleCanvasPointerCancel: (e: React.PointerEvent<HTMLElement>) => void;
-  handleContextMenu: (e: React.MouseEvent<HTMLElement>) => void;
-  canvasCursorStyle: React.CSSProperties;
 }
 
 export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
@@ -34,15 +28,8 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
   liveRotation,
   liveFlipX,
   liveFlipY,
-  handleCanvasPointerDown,
-  handleCanvasPointerMove,
-  handleCanvasPointerUp,
-  handleCanvasPointerCancel,
-  handleContextMenu,
-  canvasCursorStyle,
 }) => {
   const {
-    interactionRef,
     dimensions,
     zoom,
     peers = [],
@@ -105,14 +92,12 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
     onBake3DSuccess,
     perspectiveRuler = null,
     onUpdatePerspectiveRuler,
-    onPointerEnter,
-    onPointerLeave,
   } = canvasProps;
 
   return (
     <div
       ref={artboardRef}
-      className="absolute origin-top-left select-none z-20"
+      className="absolute top-0 left-0 origin-top-left select-none pointer-events-none z-20"
       style={{
         width: dimensions.width,
         height: dimensions.height,
@@ -125,7 +110,6 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
           dimensions
         ),
         transformOrigin: '0 0',
-        willChange: 'transform',
         backgroundColor: 'transparent',
         backgroundImage: 'none',
       }}
@@ -279,7 +263,11 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
 
       {/* Frame Border Folder Create / Divide Live Preview */}
       {frameDragPreview && (
-        <svg className="absolute inset-0 w-full h-full overflow-visible pointer-events-none z-35">
+        <svg
+          data-testid="frame-drag-preview-svg"
+          className="absolute inset-0 w-full h-full overflow-visible pointer-events-none z-35"
+          viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
+        >
           {frameDragPreview.mode === 'create' ? (
             <rect
               x={Math.min(frameDragPreview.start.x, frameDragPreview.end.x)}
@@ -690,23 +678,6 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
           onUpdatePerspectiveRuler={onUpdatePerspectiveRuler}
         />
       )}
-
-      {/* Top Transparent Interaction Surface capturing Stylus / Mouse Pointer Events */}
-      <div
-        ref={interactionRef}
-        onPointerDown={handleCanvasPointerDown}
-        onPointerMove={handleCanvasPointerMove}
-        onPointerUp={handleCanvasPointerUp}
-        onPointerCancel={handleCanvasPointerCancel}
-        onLostPointerCapture={handleCanvasPointerCancel}
-        onPointerEnter={onPointerEnter}
-        onPointerLeave={onPointerLeave}
-        onContextMenu={handleContextMenu}
-        className="absolute inset-0 block touch-none z-20"
-        style={{
-          ...canvasCursorStyle,
-        }}
-      />
     </div>
   );
 };

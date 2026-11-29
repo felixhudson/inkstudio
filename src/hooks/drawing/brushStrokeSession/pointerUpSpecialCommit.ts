@@ -118,6 +118,19 @@ export function commitMaskModeStroke({
     ctx.putImageData(afterMaskData, sx, sy);
   }
   if (activeLayer) {
+    const prevDirty = (canvas as any).__maskDirtyRect as
+      | { x: number; y: number; width: number; height: number }
+      | null
+      | undefined;
+    if (prevDirty && prevDirty.width > 0 && prevDirty.height > 0) {
+      const ux0 = Math.min(prevDirty.x, sx);
+      const uy0 = Math.min(prevDirty.y, sy);
+      const ux1 = Math.max(prevDirty.x + prevDirty.width, sx + dw);
+      const uy1 = Math.max(prevDirty.y + prevDirty.height, sy + dh);
+      (canvas as any).__maskDirtyRect = { x: ux0, y: uy0, width: ux1 - ux0, height: uy1 - uy0 };
+    } else {
+      (canvas as any).__maskDirtyRect = { x: sx, y: sy, width: dw, height: dh };
+    }
     activeLayer.maskVersion = (activeLayer.maskVersion || 0) + 1;
   }
   if (multiplayerService.isConnected()) {

@@ -370,19 +370,26 @@ impl WintabCoordMapper {
             eval_y(WintabYMode::StandardPos)
         };
 
-        // Guard against monitor/DPI layout changes or driver quirks: re-calibrate once,
-        // and fall back to cursor position if WinTab coords diverge > 48px from system cursor.
+        // Guard against monitor/DPI layout changes or driver quirks:
+        // Once orientation is locked, use a wide 240px tolerance so fast manga flicks (where Win32
+        // GetCursorPos lags behind the high-frequency WinTab packet queue) never snap backward to
+        // lagged integer cursor coordinates!
         if let Some((cx, cy)) = cursor_pos {
             let cur_x = cx as f64;
             let cur_y = cy as f64;
-            if (sy - cur_y).abs() > 48.0 {
+            let guard_px = if self.locked_y_mode.is_some() {
+                240.0
+            } else {
+                48.0
+            };
+            if (sy - cur_y).abs() > guard_px {
                 let (best_mode, best_sy, best_err) = pick_best_mode(cur_y);
                 if best_err <= 24.0 {
                     self.locked_y_mode = Some(best_mode);
                     sy = best_sy;
                 }
             }
-            if (sx - cur_x).abs() > 48.0 || (sy - cur_y).abs() > 48.0 {
+            if (sx - cur_x).abs() > guard_px || (sy - cur_y).abs() > guard_px {
                 return (cur_x, cur_y);
             }
         }
@@ -1974,5 +1981,23 @@ mod tests {
         );
         assert!((sy_n - 300.0).abs() < 1e-4);
         assert_eq!(neg.locked_mode(), Some(WintabYMode::SignedNeg));
+
+        // Once orientation is locked, fast manga flicks (e.g. 90px ahead of lagged Win32 GetCursorPos)
+        // must preserve exact sub-pixel WinTab coordinates instead of snapping back to integer cursor_pos!
+        let (sx_fast, sy_fast) = mapper.map_to_screen(
+            1370 * 16 + 8, // 1370.5px (90.5px ahead of lagged cursor_x=1280)
+            460 * 16 + 4,  // 460.25px (60.25px ahead of lagged cursor_y=400)
+            0,
+            0,
+            2560 * 16,
+            -1600 * 16,
+            0,
+            0,
+            2560,
+            1600,
+            Some((1280, 400)),
+        );
+        assert!((sx_fast - 1370.5).abs() < 1e-4, "fast flick snapped back to cursor: {}", sx_fast);
+        assert!((sy_fast - 460.25).abs() < 1e-4, "fast flick snapped back to cursor: {}", sy_fast);
     }
 }

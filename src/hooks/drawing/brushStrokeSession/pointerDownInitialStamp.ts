@@ -1,5 +1,6 @@
 import { BrushSettings, CanvasDimensions, LayerItem, Point } from '../../../types/editor';
 import { get2DContext, getVisibleCanvasBounds } from '../../../utils/canvasUtils';
+import { performanceManager, resolveEffectiveDpr } from '../../../utils/performanceManager';
 import {
   drawBrushDot,
   canUseWebGlForBrush,
@@ -43,17 +44,30 @@ export function setupDraftCanvasSurface(
   const visW = Math.max(1, rawVis.maxX > rawVis.minX ? Math.ceil(rawVis.maxX) - visMinX : dims.width);
   const visH = Math.max(1, rawVis.maxY > rawVis.minY ? Math.ceil(rawVis.maxY) - visMinY : dims.height);
   const MAX_DRAFT_DIM = 3072;
-  const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const rawDpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+  const dpr = resolveEffectiveDpr(rawDpr, performanceManager.getConfig().viewportResolutionScale);
   const screenMatchedScale = Math.max(0.05, (params.zoomRef.current || 1) * dpr * 1.25);
   const maxDimScale = MAX_DRAFT_DIM / Math.max(visW, visH);
-  // Keep 1:1 native document resolution for textured custom tips and SpatialTipMixer color-mixing
-  // brushes whenever the visible canvas fits within MAX_DRAFT_DIM, avoiding bilinear dilution of
-  // porous 1px tip pores during live drawing and enabling zero-pop direct draft commit on pointerUp.
-  const draftScale = preferNativeScale
-    ? Math.min(1.0, maxDimScale)
-    : Math.min(1.0, screenMatchedScale, maxDimScale);
-  const surfaceW = Math.max(1, Math.ceil(visW * draftScale));
-  const surfaceH = Math.max(1, Math.ceil(visH * draftScale));
+  // Keep 1:1 native document resolution for textured custom tips, SpatialTipMixer color-mixing
+  // brushes, and whenever screenMatchedScale is already close to 1.0 (>= 0.85) and fits within
+  // MAX_DRAFT_DIM — unlocking zero-pop direct draft commit on pointerUp with zero full re-bake.
+  const draftScale =
+    preferNativeScale || (screenMatchedScale >= 0.85 && maxDimScale >= 1.0)
+      ? Math.min(1.0, maxDimScale)
+      : Math.min(1.0, screenMatchedScale, maxDimScale);
+  const rawSurfaceW = Math.max(1, Math.ceil(visW * draftScale));
+  const rawSurfaceH = Math.max(1, Math.ceil(visH * draftScale));
+  // Bucket draft surface dimensions to 256px increments above 256px so small pan/zoom changes
+  // reuse the exact same GPU backing buffer instead of reallocating up to 36 MB on every stroke.
+  const DRAFT_BUCKET = 256;
+  const surfaceW =
+    rawSurfaceW > DRAFT_BUCKET
+      ? Math.min(MAX_DRAFT_DIM, Math.ceil(rawSurfaceW / DRAFT_BUCKET) * DRAFT_BUCKET)
+      : rawSurfaceW;
+  const surfaceH =
+    rawSurfaceH > DRAFT_BUCKET
+      ? Math.min(MAX_DRAFT_DIM, Math.ceil(rawSurfaceH / DRAFT_BUCKET) * DRAFT_BUCKET)
+      : rawSurfaceH;
   const resized = draftCanvas.width !== surfaceW || draftCanvas.height !== surfaceH;
   if (resized) {
     draftCanvas.width = surfaceW;

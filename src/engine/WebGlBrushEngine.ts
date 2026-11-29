@@ -1011,6 +1011,7 @@ export class WebGlBrushEngine {
   } | null = null;
   private instanceBuffer: WebGLBuffer | null = null;
   private instanceArray: Float32Array = new Float32Array(4096 * 15);
+  private chunkInstanceArray: Float32Array = new Float32Array(4096 * 15);
   private secondaryInstanceBuffer: WebGLBuffer | null = null;
   private secondaryInstanceArray: Float32Array = new Float32Array(2048 * 15);
   private blendMaxEnum: number | null = null;
@@ -2808,10 +2809,52 @@ export class WebGlBrushEngine {
         }
 
         if (useInstanced && this.extInstanced) {
-          this.extInstanced.drawArraysInstanced(gl.TRIANGLES, 0, 6, dabs.length);
+          if (isMultiChunk) {
+            const neededFloats = dabs.length * stride;
+            if (this.chunkInstanceArray.length < neededFloats) {
+              this.chunkInstanceArray = new Float32Array(neededFloats);
+            }
+            const chunkArr = this.chunkInstanceArray;
+            const cRx1 = rx + dw;
+            const cRy1 = ry + dh;
+            let chunkCount = 0;
+            for (let i = 0; i < dabs.length; i++) {
+              const srcOff = i * stride;
+              const dx = arr[srcOff];
+              const dy = arr[srcOff + 1];
+              const rad = Math.max(arr[srcOff + 2], arr[srcOff + 3]) * 0.75 + 4;
+              if (dx + rad < rx || dx - rad > cRx1 || dy + rad < ry || dy - rad > cRy1) {
+                continue;
+              }
+              const dstOff = chunkCount * stride;
+              chunkArr.set(arr.subarray(srcOff, srcOff + stride), dstOff);
+              chunkCount++;
+            }
+            if (chunkCount > 0) {
+              gl.bindBuffer(gl.ARRAY_BUFFER, this.instanceBuffer);
+              gl.bufferData(
+                gl.ARRAY_BUFFER,
+                chunkArr.subarray(0, chunkCount * stride),
+                gl.STREAM_DRAW
+              );
+              this.extInstanced.drawArraysInstanced(gl.TRIANGLES, 0, 6, chunkCount);
+            }
+          } else {
+            this.extInstanced.drawArraysInstanced(gl.TRIANGLES, 0, 6, dabs.length);
+          }
         } else {
+          const cRx1 = rx + dw;
+          const cRy1 = ry + dh;
           for (let i = 0; i < dabs.length; i++) {
             const offset = i * stride;
+            if (isMultiChunk) {
+              const dx = arr[offset];
+              const dy = arr[offset + 1];
+              const rad = Math.max(arr[offset + 2], arr[offset + 3]) * 0.75 + 4;
+              if (dx + rad < rx || dx - rad > cRx1 || dy + rad < ry || dy - rad > cRy1) {
+                continue;
+              }
+            }
             gl.vertexAttrib2f(this.aCenterLoc, arr[offset], arr[offset + 1]);
             gl.vertexAttrib2f(this.aSizeLoc, arr[offset + 2], arr[offset + 3]);
             gl.vertexAttrib1f(this.aAngleLoc, arr[offset + 4]);

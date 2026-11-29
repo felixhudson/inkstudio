@@ -3,6 +3,7 @@ import {
   screenToCanvasInto,
   getCanvasToViewportMatrix,
   get2DContext,
+  getGpu2DContext,
 } from '../../../utils/canvasUtils';
 import { CubicBezierSegment } from '../../../engine/SplineGenerator';
 import {
@@ -381,10 +382,7 @@ export function renderPredictedStrokeOverlay(
     | undefined;
   const isTranslucentPigment =
     (draftCanvas?.__draftPigmentStrength ?? 0) > 0.005 &&
-    ((bs.opacity ?? 1) < 0.995 ||
-      (bs.flow ?? 1) < 0.995 ||
-      (bs.hardness ?? 1) < 0.98 ||
-      Boolean(bs.opacitySensor?.usePressure));
+    ((bs.opacity ?? 1) < 0.35 || (bs.flow ?? 1) < 0.35);
   if (
     helpers.getTool() === 'eraser' ||
     bs.isTransparentInk ||
@@ -400,7 +398,7 @@ export function renderPredictedStrokeOverlay(
   if (pipeline.getKnotCount() < 2) return;
   const pCanvas = helpers.getPredictedCanvas();
   if (!pCanvas) return;
-  const pCtx = get2DContext(pCanvas);
+  const pCtx = getGpu2DContext(pCanvas);
   if (!pCtx) return;
 
   const dims = params.dimensionsRef.current;
@@ -414,7 +412,7 @@ export function renderPredictedStrokeOverlay(
   const strokeFlow = isMonochrome ? 1.0 : bs.flow ?? 1.0;
   const strokeSpacing = bs.spacing ?? 0.08;
 
-  const safeZoom = Math.max(0.15, params.zoomRef.current || 1.0);
+  const safeZoom = Math.max(0.02, params.zoomRef.current || 1.0);
   const maxPredDist = Math.min(24 / safeZoom, Math.max(6 / safeZoom, (bs.size || 10) * 1.25));
   const predCoords = state.predDocCoords;
   predCoords.length = 0;
@@ -488,10 +486,34 @@ export function renderPredictedStrokeOverlay(
 
   state.predDabCounter.count = state.liveDabCounter.count;
 
+  let predMinX = Infinity;
+  let predMinY = Infinity;
+  let predMaxX = -Infinity;
+  let predMaxY = -Infinity;
+  const matScale = Math.max(
+    Math.hypot(matrix.a, matrix.b),
+    Math.hypot(matrix.c, matrix.d)
+  );
+  const scatterPad = Math.max(0, bs.dynamics?.scatter ?? 0);
+  const trackPredPoint = (dx: number, dy: number, w: number) => {
+    const sx = matrix.a * dx + matrix.c * dy + matrix.e;
+    const sy = matrix.b * dx + matrix.d * dy + matrix.f;
+    const rPx = Math.max(4, (w * (0.75 + scatterPad) + 4) * matScale) + 6;
+    if (sx - rPx < predMinX) predMinX = sx - rPx;
+    if (sy - rPx < predMinY) predMinY = sy - rPx;
+    if (sx + rPx > predMaxX) predMaxX = sx + rPx;
+    if (sy + rPx > predMaxY) predMaxY = sy + rPx;
+  };
+
   const drew = pipeline.buildPredictedSegments(
     predCoords.length > 0 ? predCoords : null,
     maxPredDist,
     (seg) => {
+      const segMaxW = Math.max(seg.p0.width, seg.p3.width, bs.size || 4);
+      trackPredPoint(seg.p0.x, seg.p0.y, segMaxW);
+      trackPredPoint(seg.c1.x, seg.c1.y, segMaxW);
+      trackPredPoint(seg.c2.x, seg.c2.y, segMaxW);
+      trackPredPoint(seg.p3.x, seg.p3.y, segMaxW);
       predRem = drawBrushCubicBezierSegment(
         pCtx,
         seg.p0,
@@ -515,5 +537,17 @@ export function renderPredictedStrokeOverlay(
   pCtx.restore();
   if (drew) {
     state.isPredictedCanvasDirty = true;
+    if (Number.isFinite(predMinX) && Number.isFinite(predMaxX)) {
+      const bx0 = Math.max(0, Math.floor(predMinX));
+      const by0 = Math.max(0, Math.floor(predMinY));
+      const bx1 = Math.min(pCanvas.width, Math.ceil(predMaxX));
+      const by1 = Math.min(pCanvas.height, Math.ceil(predMaxY));
+      state.predictedDirtyBounds =
+        bx1 > bx0 && by1 > by0
+          ? { x: bx0, y: by0, width: bx1 - bx0, height: by1 - by0 }
+          : null;
+    } else {
+      state.predictedDirtyBounds = null;
+    }
   }
 }

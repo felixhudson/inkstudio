@@ -11,6 +11,20 @@ import {
 
 export type { LayerStackCacheInput, LayerStackCacheEvaluation };
 
+// WeakMap JSON signature caches eliminate per-frame JSON.stringify GC overhead on immutable React objects
+const stylesSigCache = new WeakMap<object, string>();
+const adjSigCache = new WeakMap<object, string>();
+const framesSigCache = new WeakMap<object, string>();
+
+function cachedJsonSig(cache: WeakMap<object, string>, obj: object): string {
+  let sig = cache.get(obj);
+  if (sig === undefined) {
+    sig = JSON.stringify(obj);
+    cache.set(obj, sig);
+  }
+  return sig;
+}
+
 function serializeLayerNodeSignature(
   node: LayerTreeNode,
   inheritedOpacity: number,
@@ -20,8 +34,10 @@ function serializeLayerNodeSignature(
   const l = node.layer;
   const contentVer = getLayerContentVersion(l.id);
   const maskEpoch = getMaskInvalidationEpoch ? getMaskInvalidationEpoch(l.id) : 0;
-  const stylesSig = hasActiveLayerStyles(l.styles) ? JSON.stringify(l.styles) : '';
-  const adjSig = l.type === 'adjustment' && l.adjustmentData ? JSON.stringify(l.adjustmentData) : '';
+  const stylesSig =
+    l.styles && hasActiveLayerStyles(l.styles) ? cachedJsonSig(stylesSigCache, l.styles) : '';
+  const adjSig =
+    l.type === 'adjustment' && l.adjustmentData ? cachedJsonSig(adjSigCache, l.adjustmentData) : '';
   const toneSig = l.toneEnabled
     ? `1:${l.toneFrequency ?? 60}:${l.toneAngle ?? 45}:${l.toneDotShape ?? ''}:${l.toneDensity ?? 40}:${resolveToneDensityType(l)}`
     : '0';
@@ -32,7 +48,8 @@ function serializeLayerNodeSignature(
     ? `1:${l.maskVersion ?? 0}:${maskEpoch}:${l.maskCanvas.width}x${l.maskCanvas.height}`
     : '0';
   const exprSig = `${l.expressionColor ?? 'color'}:${l.monoThreshold ?? 128}:${l.monoExpressBlack !== false ? 1 : 0}:${l.monoExpressWhite !== false ? 1 : 0}`;
-  const frameSig = l.type === 'frame-folder' && l.comicFrames ? JSON.stringify(l.comicFrames) : '';
+  const frameSig =
+    l.type === 'frame-folder' && l.comicFrames ? cachedJsonSig(framesSigCache, l.comicFrames) : '';
 
   let sig = `${l.id}|${l.type}|${l.visible ? 1 : 0}|${l.opacity}|${inheritedOpacity}|${l.blendMode}|${l.clipped ? 1 : 0}|v:${contentVer}|m:${maskSig}|t:${toneSig}|c:${tintSig}|e:${exprSig}|s:${stylesSig}|a:${adjSig}|f:${frameSig}`;
 
@@ -50,7 +67,7 @@ function serializeLayerNodeSignature(
   return sig;
 }
 
-function serializeUnitSignature(
+export function serializeUnitSignature(
   unit: CompositingUnit,
   getLayerContentVersion: (layerId: string) => number,
   getMaskInvalidationEpoch?: (layerId: string) => number

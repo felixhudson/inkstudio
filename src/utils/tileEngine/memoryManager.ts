@@ -190,10 +190,44 @@ export class TileMemoryManager {
   private static readonly MAX_EVICT_BATCH_TILES = 32;
 
   private async performEvictionPass(): Promise<number> {
-    // 1. First drop any in-memory LOD > 0 tiles (they can always be re-downsampled on demand with 0 IO)
+    // 1. First drop off-screen or hidden in-memory LOD > 0 tiles (zero IO, avoids thrashing visible zoomed-out tiles)
+    const frustum = this.viewportFrustum;
+    const layerVis = this.layerVisibility;
     let droppedLodBytes = 0;
+    const visibleLodTiles: TileBuffer[] = [];
+
     for (const tile of this.grid.tilesIterable()) {
       if (tile.lod > 0 && tile.data !== null) {
+        const isHidden = layerVis.get(tile.layerId) === false;
+        let isOffscreen = false;
+        if (!isHidden && frustum) {
+          const minTx = pixelToTileCoord(frustum.minX, tile.lod);
+          const maxTx = pixelToTileCoord(frustum.maxX, tile.lod);
+          const minTy = pixelToTileCoord(frustum.minY, tile.lod);
+          const maxTy = pixelToTileCoord(frustum.maxY, tile.lod);
+          isOffscreen =
+            tile.tileX < minTx || tile.tileX > maxTx || tile.tileY < minTy || tile.tileY > maxTy;
+        }
+        if (isHidden || isOffscreen || !frustum) {
+          this.activeBytes -= tile.data.byteLength;
+          droppedLodBytes += tile.data.byteLength;
+          tile.data = null;
+          tile.dirty = true;
+          tile.version = allocateTileVersion();
+        } else {
+          visibleLodTiles.push(tile);
+        }
+      }
+    }
+
+    if (this.activeBytes <= this.budgetBytes) {
+      return droppedLodBytes > 0 ? 1 : 0;
+    }
+
+    // Only drop currently visible LOD > 0 tiles if we are STILL over budget
+    for (let i = 0; i < visibleLodTiles.length && this.activeBytes > this.budgetBytes; i++) {
+      const tile = visibleLodTiles[i];
+      if (tile.data !== null) {
         this.activeBytes -= tile.data.byteLength;
         droppedLodBytes += tile.data.byteLength;
         tile.data = null;
@@ -218,9 +252,7 @@ export class TileMemoryManager {
       return droppedLodBytes > 0 ? 1 : 0;
     }
 
-    const frustum = this.viewportFrustum;
     const activeLayer = this.activeLayerId;
-    const layerVis = this.layerVisibility;
 
     // 3. Score candidate eviction priority
     const scored = candidates.map((tile) => {

@@ -3,6 +3,8 @@ import { buildScreentoneGlsl } from './screentoneGlsl';
 import { PIGMENT_GLSL_WEBGL2 } from '../../pigmentEngine';
 
 // Document-Space Solid Polygon Shaders for Frame Border Folder Stencil Clipping & Borders
+// Clips fragments cleanly to [0, u_docDimensions] so off-canvas manga bleed (tachikiri) frames
+// hide their off-page edges without spilling fills or borders into the viewport pasteboard.
 export const FRAME_POLY_VERTEX_SHADER = `#version 300 es
 precision highp float;
 
@@ -15,7 +17,10 @@ uniform float u_rotationRad;
 uniform vec2 u_flip;
 uniform float u_dpr;
 
+out vec2 v_docPos;
+
 void main() {
+  v_docPos = a_docPos;
   vec2 centered = (a_docPos - u_docDimensions * 0.5) * u_flip;
   float cosR = cos(u_rotationRad);
   float sinR = sin(u_rotationRad);
@@ -35,10 +40,20 @@ void main() {
 export const FRAME_POLY_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
 
+in vec2 v_docPos;
+uniform vec2 u_docDimensions;
 uniform vec4 u_color;
 out vec4 fragColor;
 
 void main() {
+  if (
+    v_docPos.x < 0.0 ||
+    v_docPos.y < 0.0 ||
+    v_docPos.x > u_docDimensions.x ||
+    v_docPos.y > u_docDimensions.y
+  ) {
+    discard;
+  }
   fragColor = vec4(u_color.rgb * u_color.a, u_color.a);
 }
 `;

@@ -518,13 +518,17 @@ export const toolStoreActions = {
     const targetPresetId = isEraser
       ? ERASER_PRESET_ID
       : nextValidPreset || resolveCurrentPaintPresetId(state);
+    const isEphemeralShared =
+      typeof targetPresetId === 'string' && targetPresetId.startsWith('collab-shared-');
 
-    saveBrushSettingsDebounced(targetPresetId, next);
-    if (!isEraser && nextValidPreset) {
-      if (isDeco) {
-        saveActiveDecorationPresetId(nextValidPreset);
-      } else if (state.tool === 'brush') {
-        saveActivePresetId(nextValidPreset);
+    if (!isEphemeralShared) {
+      saveBrushSettingsDebounced(targetPresetId, next);
+      if (!isEraser && nextValidPreset) {
+        if (isDeco) {
+          saveActiveDecorationPresetId(nextValidPreset);
+        } else if (state.tool === 'brush') {
+          saveActivePresetId(nextValidPreset);
+        }
       }
     }
 
@@ -546,6 +550,40 @@ export const toolStoreActions = {
         !isEraser && !isDeco && nextValidPreset ? next : state.lastBrushSettings,
       lastDecorationSettings:
         !isEraser && isDeco && nextValidPreset ? next : state.lastDecorationSettings,
+    });
+  },
+
+  /**
+   * Equips a brush grabbed/shared from a remote collaborative artist without modifying
+   * or overwriting any of the local user's persisted built-in or custom brush presets.
+   */
+  applySharedBrush(
+    settings: BrushSettings,
+    targetTool: 'brush' | 'decoration' = 'brush'
+  ): void {
+    const state = useToolStore.getState();
+    const presetId = (settings.preset || 'collab-shared-brush') as BrushPresetId;
+    const nextSettings: BrushSettings = {
+      ...settings,
+      preset: presetId,
+      color: state.primaryColor,
+      secondaryColor: state.secondaryColor,
+      isTransparentInk: state.isTransparentColor,
+    };
+
+    useToolStore.setState({
+      tool: targetTool,
+      activePresetId: presetId,
+      activeBrushPresetId:
+        targetTool === 'brush' ? presetId : state.activeBrushPresetId,
+      activeDecorationPresetId:
+        targetTool === 'decoration' ? presetId : state.activeDecorationPresetId,
+      lastPaintTool: targetTool,
+      brushSettings: nextSettings,
+      lastBrushSettings:
+        targetTool === 'brush' ? nextSettings : state.lastBrushSettings,
+      lastDecorationSettings:
+        targetTool === 'decoration' ? nextSettings : state.lastDecorationSettings,
     });
   },
 
@@ -575,7 +613,9 @@ export const toolStoreActions = {
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
         : resolveCurrentPaintPresetId(state);
-    saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    if (typeof targetPresetId !== 'string' || !targetPresetId.startsWith('collab-shared-')) {
+      saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    }
 
     const nextRecent = commit
       ? [
@@ -637,7 +677,9 @@ export const toolStoreActions = {
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
         : resolveCurrentPaintPresetId(state);
-    saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    if (typeof targetPresetId !== 'string' || !targetPresetId.startsWith('collab-shared-')) {
+      saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    }
 
     const nextRecent = commit
       ? [
@@ -679,7 +721,9 @@ export const toolStoreActions = {
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
         : resolveCurrentPaintPresetId(state);
-    saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    if (typeof targetPresetId !== 'string' || !targetPresetId.startsWith('collab-shared-')) {
+      saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    }
 
     const nextRecent = [
       effectivePrimary,
@@ -723,7 +767,9 @@ export const toolStoreActions = {
       : isValidBrushPresetId(nextBrush.preset)
         ? nextBrush.preset
         : resolveCurrentPaintPresetId(state);
-    saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    if (typeof targetPresetId !== 'string' || !targetPresetId.startsWith('collab-shared-')) {
+      saveBrushSettingsDebounced(targetPresetId, nextBrush);
+    }
 
     useToolStore.setState({
       isTransparentColor: next,

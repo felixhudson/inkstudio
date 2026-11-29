@@ -5,7 +5,9 @@ import { COMMAND_CATALOG } from '../../types/workspace';
 import { CspBrush } from '../../types/editor';
 import {
   DEFAULT_QUICK_BRUSH_IDS,
+  LEGACY_DEFAULT_QUICK_BRUSH_IDS,
   WORKSPACE_STORAGE_KEY,
+  createDefaultPersistedWorkspace,
   loadWorkspaceState,
   sanitizeQuickBrushPanelState,
 } from '../workspacePresets';
@@ -327,9 +329,11 @@ describe('Quick-Access Brush Panel State, Persistence, Shortcuts & UI', () => {
     expect(initial.visible).toBe(true);
     expect(initial.orientation).toBe('vertical');
     expect(initial.keepVisibleWhenPalettesHidden).toBe(true);
-    expect(initial.brushIds).toEqual(DEFAULT_QUICK_BRUSH_IDS);
+    expect(DEFAULT_QUICK_BRUSH_IDS).toEqual([]);
+    expect(initial.brushIds).toEqual([]);
 
     // Add, deduplicate, move, reorder, and customize settings
+    expect(workspaceStoreActions.addQuickBrush('g-pen')).toBe(true);
     expect(workspaceStoreActions.addQuickBrush('calligraphy')).toBe(true);
     expect(workspaceStoreActions.addQuickBrush('calligraphy')).toBe(false);
     workspaceStoreActions.reorderQuickBrush('calligraphy', 'g-pen');
@@ -384,10 +388,54 @@ describe('Quick-Access Brush Panel State, Persistence, Shortcuts & UI', () => {
     expect(sanitized.position).toBeNull();
     expect(sanitized.brushIds).toEqual(['oil-flat-alla-prima']);
 
-    // Corrupt localStorage still recovers safely
+    // Corrupt localStorage still recovers safely to empty quick brushes
     localStorage.setItem(WORKSPACE_STORAGE_KEY, '{broken');
     const recovered = loadWorkspaceState();
-    expect(recovered.quickBrushPanel?.brushIds).toEqual(DEFAULT_QUICK_BRUSH_IDS);
+    expect(recovered.quickBrushPanel?.brushIds).toEqual([]);
+  });
+
+  it('starts empty for new users and clears untouched legacy pre-added brushes on update without wiping custom lists', () => {
+    // 1. Fresh install (no saved workspace) starts empty
+    const fresh = loadWorkspaceState();
+    expect(fresh.quickBrushPanel?.brushIds).toEqual([]);
+    expect(fresh.migratedQuickBrushDefaults).toBe(true);
+
+    // 2. Updating from a prior version with untouched legacy pre-added brushes clears them once
+    const legacySaved = createDefaultPersistedWorkspace();
+    delete legacySaved.migratedQuickBrushDefaults;
+    legacySaved.quickBrushPanel = {
+      ...legacySaved.quickBrushPanel!,
+      brushIds: [...LEGACY_DEFAULT_QUICK_BRUSH_IDS],
+    };
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(legacySaved));
+
+    const migrated = loadWorkspaceState();
+    expect(migrated.quickBrushPanel?.brushIds).toEqual([]);
+    expect(migrated.migratedQuickBrushDefaults).toBe(true);
+
+    // 3. Once migrated, manually pinning the exact legacy brushes again is preserved across reloads
+    const rePinned = {
+      ...migrated,
+      quickBrushPanel: {
+        ...migrated.quickBrushPanel!,
+        brushIds: [...LEGACY_DEFAULT_QUICK_BRUSH_IDS],
+      },
+    };
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(rePinned));
+    expect(loadWorkspaceState().quickBrushPanel?.brushIds).toEqual(LEGACY_DEFAULT_QUICK_BRUSH_IDS);
+
+    // 4. Updating from a prior version where the user customized Quick Brushes preserves their list
+    const customizedLegacy = createDefaultPersistedWorkspace();
+    delete customizedLegacy.migratedQuickBrushDefaults;
+    customizedLegacy.quickBrushPanel = {
+      ...customizedLegacy.quickBrushPanel!,
+      brushIds: ['g-pen', 'inkb-custom-liner'],
+    };
+    localStorage.setItem(WORKSPACE_STORAGE_KEY, JSON.stringify(customizedLegacy));
+
+    const preserved = loadWorkspaceState();
+    expect(preserved.quickBrushPanel?.brushIds).toEqual(['g-pen', 'inkb-custom-liner']);
+    expect(preserved.migratedQuickBrushDefaults).toBe(true);
   });
 
   it('registers Shift+B shortcut without conflicts and exposes Command Bar toggle action', () => {
@@ -460,13 +508,18 @@ describe('Quick-Access Brush Panel State, Persistence, Shortcuts & UI', () => {
 
       renderPanel();
 
-      // Panel renders vertically by default with default brushes
+      // Panel renders vertically by default and starts empty with an Add button
       let panel = dom.container.findByAttr('data-testid', 'quick-brush-panel');
       expect(panel).not.toBeNull();
       expect(panel?.getAttribute('data-orientation')).toBe('vertical');
       expect(panel?.getAttribute('data-locked')).toBe('false');
+      expect(dom.container.findByAttr('data-testid', 'quick-brush-empty-add-btn')).not.toBeNull();
 
-      // Clicking a brush tile selects that brush in useToolStore
+      // Add brushes and verify clicking a brush tile selects that brush in useToolStore
+      act(() => {
+        workspaceStoreActions.addQuickBrush('g-pen');
+        workspaceStoreActions.addQuickBrush('soft-glaze-airbrush');
+      });
       const airbrushTile = dom.container.findByAttr(
         'data-testid',
         'quick-brush-tile-soft-glaze-airbrush'

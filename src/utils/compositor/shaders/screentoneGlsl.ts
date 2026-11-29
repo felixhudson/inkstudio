@@ -85,19 +85,23 @@ vec4 evaluateScreentone(vec4 srcColor, vec2 docCoord) {
     return vec4(0.0, 0.0, 0.0, ink);
   }
 
-  // Below 100% zoom: 2x2 supersampled coverage of the exact 1-bit binary lattice
+  // Below 100% zoom: check footprint BEFORE 2x2 supersampling so zoomed-out manga pages
+  // skip 4x expensive halftone evaluations when converged to continuous density!
   vec2 dx = dFdx(docCoord);
   vec2 dy = dFdy(docCoord);
+  float cellPx = sqrt(denom);
+  float footprint = max(length(dx), length(dy));
+  float moireBlend = 1.0 - smoothstep(cellPx * 0.35, cellPx * 0.85, footprint);
+  if (moireBlend <= 0.001) {
+    return vec4(0.0, 0.0, 0.0, density);
+  }
+
   float s0 = evalScreentoneInkAtPixel(floor(docCoord - 0.25 * dx - 0.25 * dy), density, a, b, denom);
   float s1 = evalScreentoneInkAtPixel(floor(docCoord + 0.25 * dx - 0.25 * dy), density, a, b, denom);
   float s2 = evalScreentoneInkAtPixel(floor(docCoord - 0.25 * dx + 0.25 * dy), density, a, b, denom);
   float s3 = evalScreentoneInkAtPixel(floor(docCoord + 0.25 * dx + 0.25 * dy), density, a, b, denom);
   float ssCoverage = 0.25 * (s0 + s1 + s2 + s3);
 
-  // Only transition to continuous average tone when a screen pixel approaches the cell pitch
-  float cellPx = sqrt(denom);
-  float footprint = max(length(dx), length(dy));
-  float moireBlend = 1.0 - smoothstep(cellPx * 0.35, cellPx * 0.85, footprint);
   return vec4(0.0, 0.0, 0.0, mix(density, ssCoverage, moireBlend));
 }
 `;

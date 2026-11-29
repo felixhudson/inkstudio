@@ -24,6 +24,41 @@ export type AccessDeniedCode =
   | 'NOT_OWNER'
   | 'FORBIDDEN';
 
+export interface CollabPeerCamera {
+  /** Document-space X coordinate centered in the peer's viewport. */
+  centerX: number;
+  /** Document-space Y coordinate centered in the peer's viewport. */
+  centerY: number;
+  zoom: number;
+  rotation: number;
+  flipX: boolean;
+  flipY: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+  updatedAt: number;
+}
+
+export interface CollabSharedBrushSnapshot {
+  peerId: string | number;
+  peerName: string;
+  brushName: string;
+  tool: 'brush' | 'decoration';
+  brushSettings: BrushSettings;
+  brushAssetRefs?: BrushAssetRefs;
+  updatedAt: number;
+}
+
+export interface CollabChatMessage {
+  id: string;
+  senderId: string | number;
+  senderName: string;
+  senderColor: string;
+  text: string;
+  timestamp: number;
+  isLocal?: boolean;
+  sharedBrush?: Omit<CollabSharedBrushSnapshot, 'updatedAt'>;
+}
+
 export interface CollabPeer {
   id: string | number;
   name: string;
@@ -35,6 +70,8 @@ export interface CollabPeer {
   y?: number;
   tool?: ToolType;
   lastActive?: number;
+  activeBrushName?: string;
+  camera?: CollabPeerCamera;
 }
 
 export type MultiplayerMessageType =
@@ -50,11 +87,16 @@ export type MultiplayerMessageType =
   | 'PEER_UNBAN'
   | 'ACCESS_DENIED'
   | 'CURSOR_MOVE'
+  | 'CAMERA_SYNC'
+  | 'CAMERA_SYNC_REQUEST'
+  | 'CHAT_MESSAGE'
   | 'STROKE_START'
   | 'STROKE_CHUNK'
   | 'STROKE_FINISH'
   | 'BRUSH_ASSET_DATA'
   | 'BRUSH_ASSET_REQUEST'
+  | 'BRUSH_REQUEST'
+  | 'BRUSH_SHARE'
   | 'LAYER_ADD'
   | 'LAYER_DELETE'
   | 'LAYER_CLEAR'
@@ -125,6 +167,7 @@ export interface SubTipAssetRef {
   width: number;
   height: number;
   isColor?: boolean;
+  isDualToneTip?: boolean;
 }
 
 export interface BrushAssetRefs {
@@ -132,6 +175,7 @@ export interface BrushAssetRefs {
   dualTipHash?: string;
   paperTextureHash?: string;
   subTipHashes?: SubTipAssetRef[];
+  dualSubTipHashes?: SubTipAssetRef[];
 }
 
 export interface BaseMultiplayerMessage {
@@ -223,6 +267,51 @@ export interface CursorMoveMessage extends BaseMultiplayerMessage {
   y: number;
   isDrawing: boolean;
   tool: ToolType;
+}
+
+export interface CameraSyncMessage extends BaseMultiplayerMessage {
+  type: 'CAMERA_SYNC';
+  peerId: string | number;
+  centerX: number;
+  centerY: number;
+  zoom: number;
+  rotation: number;
+  flipX: boolean;
+  flipY: boolean;
+  viewportWidth: number;
+  viewportHeight: number;
+}
+
+export interface CameraSyncRequestMessage extends BaseMultiplayerMessage {
+  type: 'CAMERA_SYNC_REQUEST';
+  targetPeerId: string | number;
+}
+
+export interface ChatMessage extends BaseMultiplayerMessage {
+  type: 'CHAT_MESSAGE';
+  id: string;
+  senderName: string;
+  senderColor: string;
+  text: string;
+  timestamp: number;
+}
+
+export interface BrushRequestMessage extends BaseMultiplayerMessage {
+  type: 'BRUSH_REQUEST';
+  targetPeerId: string | number;
+}
+
+export interface BrushShareMessage extends BaseMultiplayerMessage {
+  type: 'BRUSH_SHARE';
+  peerId: string | number;
+  peerName: string;
+  brushName: string;
+  tool: 'brush' | 'decoration';
+  brushSettings: BrushSettings;
+  brushAssetRefs?: BrushAssetRefs;
+  targetPeerId?: string | number;
+  /** True when the artist proactively clicked "Share My Brush" with the room. */
+  explicit?: boolean;
 }
 
 export interface StrokeStartMessage extends BaseMultiplayerMessage {
@@ -392,11 +481,16 @@ export type MultiplayerMessage =
   | PeerUnbanMessage
   | AccessDeniedMessage
   | CursorMoveMessage
+  | CameraSyncMessage
+  | CameraSyncRequestMessage
+  | ChatMessage
   | StrokeStartMessage
   | StrokeChunkMessage
   | StrokeFinishMessage
   | BrushAssetDataMessage
   | BrushAssetRequestMessage
+  | BrushRequestMessage
+  | BrushShareMessage
   | LayerActionMessage
   | LayerUpdateMessage
   | LayerTreeSyncMessage

@@ -95,7 +95,11 @@ export interface UseCanvasDrawingProps {
   onUpdateLayerThumbnail: (layerId: string, immediate?: boolean) => void;
   onApplyLayerTreeDelta?: ApplyLayerTreeDeltaFn;
   isMaskMode?: boolean;
-  onUpdateMaskThumbnail?: (layerId: string) => void;
+  onUpdateMaskThumbnail?: (
+    layerId: string,
+    immediate?: boolean,
+    skipVersionBump?: boolean
+  ) => void;
   draftCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   strokeCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   predictedCanvasRef?: React.RefObject<HTMLCanvasElement | null>;

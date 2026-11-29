@@ -224,6 +224,117 @@ export function disposeThreeResources(
 }
 
 /**
+ * Maximum total pixel area for an offscreen WebGL baking surface before proactive
+ * aspect-preserving downscaling. Prevents Chromium/ANGLE's silent DrawingBuffer
+ * shrink (which triggers around 32 MP, e.g. B4 600 DPI 4961x7016 = 34.8 MP) from
+ * desynchronizing Three.js's gl.viewport() from gl.drawingBufferWidth/Height.
+ */
+const MAX_SAFE_BAKE_PIXELS = 16 * 1024 * 1024; // 16 MP (e.g. 4096x4096 or 3444x4871 for B4)
+
+/**
+ * Configures a WebGLRenderer's backing size safely within GPU texture, renderbuffer,
+ * viewport, and browser DrawingBuffer limits while preserving exact document aspect ratio.
+ * Verifies gl.drawingBufferWidth/Height after setSize() and refits if the browser silently
+ * shrank the drawing buffer, guaranteeing gl.viewport() matches the backing buffer 1:1.
+ */
+export function configureSafeBakeRendererSize(
+  renderer: THREE.WebGLRenderer,
+  targetWidth: number,
+  targetHeight: number
+): { renderWidth: number; renderHeight: number } {
+  const safeTargetW = Math.max(1, Math.round(targetWidth));
+  const safeTargetH = Math.max(1, Math.round(targetHeight));
+
+  const gl =
+    typeof renderer.getContext === 'function'
+      ? (renderer.getContext() as WebGLRenderingContext | WebGL2RenderingContext | null)
+      : null;
+
+  let maxDim = renderer.capabilities?.maxTextureSize || 4096;
+  let maxVpW = maxDim;
+  let maxVpH = maxDim;
+
+  if (gl && typeof gl.getParameter === 'function') {
+    try {
+      const maxRb = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE);
+      if (typeof maxRb === 'number' && maxRb > 0) {
+        maxDim = Math.min(maxDim, maxRb);
+      }
+      const maxVp = gl.getParameter(gl.MAX_VIEWPORT_DIMS);
+      if (maxVp && typeof maxVp[0] === 'number' && maxVp[0] > 0) {
+        maxVpW = Math.min(maxDim, maxVp[0]);
+      }
+      if (maxVp && typeof maxVp[1] === 'number' && maxVp[1] > 0) {
+        maxVpH = Math.min(maxDim, maxVp[1]);
+      }
+    } catch {
+      // Ignore on mocked/headless contexts
+    }
+  }
+
+  let scale = Math.min(1, maxVpW / safeTargetW, maxVpH / safeTargetH);
+  const projectedArea = safeTargetW * scale * (safeTargetH * scale);
+  if (projectedArea > MAX_SAFE_BAKE_PIXELS) {
+    scale *= Math.sqrt(MAX_SAFE_BAKE_PIXELS / projectedArea);
+  }
+
+  let renderWidth = Math.max(1, Math.round(safeTargetW * scale));
+  let renderHeight = Math.max(1, Math.round(safeTargetH * scale));
+
+  renderer.setPixelRatio(1);
+  renderer.setSize(renderWidth, renderHeight, false);
+
+  if (gl) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const dbW = gl.drawingBufferWidth;
+      const dbH = gl.drawingBufferHeight;
+      if (
+        typeof dbW !== 'number' ||
+        typeof dbH !== 'number' ||
+        dbW <= 0 ||
+        dbH <= 0 ||
+        (dbW === renderWidth && dbH === renderHeight)
+      ) {
+        break;
+      }
+
+      if (dbW < renderWidth || dbH < renderHeight) {
+        const fitScale = Math.min(dbW / safeTargetW, dbH / safeTargetH);
+        const nextW = Math.max(1, Math.min(dbW, Math.floor(safeTargetW * fitScale)));
+        const nextH = Math.max(1, Math.min(dbH, Math.floor(safeTargetH * fitScale)));
+        if (nextW === renderWidth && nextH === renderHeight) {
+          break;
+        }
+        renderWidth = nextW;
+        renderHeight = nextH;
+        renderer.setPixelRatio(1);
+        renderer.setSize(renderWidth, renderHeight, false);
+      } else {
+        break;
+      }
+    }
+
+    const finalDbW = gl.drawingBufferWidth;
+    const finalDbH = gl.drawingBufferHeight;
+    if (
+      typeof finalDbW === 'number' &&
+      typeof finalDbH === 'number' &&
+      finalDbW > 0 &&
+      finalDbH > 0 &&
+      (finalDbW !== renderWidth || finalDbH !== renderHeight)
+    ) {
+      renderWidth = finalDbW;
+      renderHeight = finalDbH;
+      if (typeof renderer.setViewport === 'function') {
+        renderer.setViewport(0, 0, finalDbW, finalDbH);
+      }
+    }
+  }
+
+  return { renderWidth, renderHeight };
+}
+
+/**
  * Captures the 3D scene from the current camera projection at target document resolution,
  * writes the rendered frame buffer directly into a standard 2D canvas layer, disposes of all 3D memory,
  * and broadcasts the flattened 2D layer to multiplayer peers.
@@ -249,6 +360,7 @@ export async function bake3DToRasterLayer(options: Bake3DOptions): Promise<Bake3
   let offscreenRenderer: THREE.WebGLRenderer;
   let reusedActiveRenderer = false;
   const savedActiveSize = new THREE.Vector2();
+  let savedActivePixelRatio = 1;
   try {
     offscreenRenderer = createSafeWebGLRenderer({
       alpha: true,
@@ -260,24 +372,17 @@ export async function bake3DToRasterLayer(options: Bake3DOptions): Promise<Bake3
     if (activeRenderer && hasUsableShaderPrecision(activeRenderer.getContext())) {
       offscreenRenderer = activeRenderer;
       offscreenRenderer.getSize(savedActiveSize);
+      if (typeof activeRenderer.getPixelRatio === 'function') {
+        savedActivePixelRatio = activeRenderer.getPixelRatio();
+      }
       reusedActiveRenderer = true;
     } else {
       throw err;
     }
   }
 
-  // Clamp offscreen renderer size to GPU maximum texture capability to avoid GL_OUT_OF_MEMORY
-  const maxGlSize = offscreenRenderer.capabilities.maxTextureSize || 4096;
-  let renderWidth = targetWidth;
-  let renderHeight = targetHeight;
-  if (renderWidth > maxGlSize || renderHeight > maxGlSize) {
-    const scale = maxGlSize / Math.max(renderWidth, renderHeight);
-    renderWidth = Math.max(1, Math.round(renderWidth * scale));
-    renderHeight = Math.max(1, Math.round(renderHeight * scale));
-  }
-
-  offscreenRenderer.setSize(renderWidth, renderHeight, false);
-  offscreenRenderer.setPixelRatio(1);
+  // Clamp & verify offscreen renderer size against GPU + Chromium DrawingBuffer limits
+  configureSafeBakeRendererSize(offscreenRenderer, targetWidth, targetHeight);
   offscreenRenderer.setClearColor(0x000000, 0);
   if (activeRenderer && 'toneMapping' in activeRenderer && 'toneMapping' in offscreenRenderer) {
     offscreenRenderer.toneMapping = activeRenderer.toneMapping;
@@ -288,13 +393,19 @@ export async function bake3DToRasterLayer(options: Bake3DOptions): Promise<Bake3
     offscreenRenderer.shadowMap.type = activeRenderer.shadowMap.type;
   }
 
-  // Synchronize camera projection aspect ratio with document geometry
+  // Synchronize camera projection aspect ratio & world matrix with document geometry
+  if (typeof camera.updateMatrixWorld === 'function') {
+    camera.updateMatrixWorld(true);
+  }
   const renderCamera = camera.clone();
   if ('aspect' in renderCamera) {
     (renderCamera as THREE.PerspectiveCamera).aspect = targetWidth / targetHeight;
     (renderCamera as THREE.PerspectiveCamera).updateProjectionMatrix();
   } else if ('left' in renderCamera) {
     (renderCamera as THREE.OrthographicCamera).updateProjectionMatrix();
+  }
+  if (typeof renderCamera.updateMatrixWorld === 'function') {
+    renderCamera.updateMatrixWorld(true);
   }
 
   offscreenRenderer.render(scene, renderCamera);
@@ -322,6 +433,7 @@ export async function bake3DToRasterLayer(options: Bake3DOptions): Promise<Bake3
       disposeThreeResources(null, activeRenderer);
     }
   } else if (reusedActiveRenderer) {
+    offscreenRenderer.setPixelRatio(savedActivePixelRatio);
     if (savedActiveSize.x > 0 && savedActiveSize.y > 0) {
       offscreenRenderer.setSize(savedActiveSize.x, savedActiveSize.y, false);
     }
@@ -564,6 +676,7 @@ export async function bake3DToLineAndTone(options: Bake3DLTOptions): Promise<Bak
   let offscreenRenderer: THREE.WebGLRenderer;
   let reusedActiveRenderer = false;
   const savedActiveSize = new THREE.Vector2();
+  let savedActivePixelRatio = 1;
   try {
     offscreenRenderer = createSafeWebGLRenderer({
       alpha: true,
@@ -575,23 +688,20 @@ export async function bake3DToLineAndTone(options: Bake3DLTOptions): Promise<Bak
     if (activeRenderer && hasUsableShaderPrecision(activeRenderer.getContext())) {
       offscreenRenderer = activeRenderer;
       offscreenRenderer.getSize(savedActiveSize);
+      if (typeof activeRenderer.getPixelRatio === 'function') {
+        savedActivePixelRatio = activeRenderer.getPixelRatio();
+      }
       reusedActiveRenderer = true;
     } else {
       throw err;
     }
   }
 
-  const maxGlSize = offscreenRenderer.capabilities.maxTextureSize || 4096;
-  let renderWidth = targetWidth;
-  let renderHeight = targetHeight;
-  if (renderWidth > maxGlSize || renderHeight > maxGlSize) {
-    const scale = maxGlSize / Math.max(renderWidth, renderHeight);
-    renderWidth = Math.max(1, Math.round(renderWidth * scale));
-    renderHeight = Math.max(1, Math.round(renderHeight * scale));
-  }
-
-  offscreenRenderer.setSize(renderWidth, renderHeight, false);
-  offscreenRenderer.setPixelRatio(1);
+  const { renderWidth, renderHeight } = configureSafeBakeRendererSize(
+    offscreenRenderer,
+    targetWidth,
+    targetHeight
+  );
   offscreenRenderer.setClearColor(0x000000, 0);
   if (activeRenderer && 'toneMapping' in activeRenderer && 'toneMapping' in offscreenRenderer) {
     offscreenRenderer.toneMapping = activeRenderer.toneMapping;
@@ -602,6 +712,9 @@ export async function bake3DToLineAndTone(options: Bake3DLTOptions): Promise<Bak
     offscreenRenderer.shadowMap.type = activeRenderer.shadowMap.type;
   }
 
+  if (typeof camera.updateMatrixWorld === 'function') {
+    camera.updateMatrixWorld(true);
+  }
   const renderCamera = camera.clone();
   let isPerspective = 1;
   let cameraNear = 0.1;
@@ -621,18 +734,21 @@ export async function bake3DToLineAndTone(options: Bake3DLTOptions): Promise<Bak
     cameraFar = oCam.far;
     isPerspective = 0;
   }
+  if (typeof renderCamera.updateMatrixWorld === 'function') {
+    renderCamera.updateMatrixWorld(true);
+  }
 
-  // Preserve original materials for restoring after normal pass (skipping helpers/hidden meshes)
+  // Preserve original materials for restoring after normal pass (skipping helpers/outlines/hidden meshes)
   const savedMaterials = new Map<THREE.Mesh, THREE.Material | THREE.Material[]>();
   const hiddenHelpers: THREE.Object3D[] = [];
   scene.traverse((obj) => {
-    if (obj.userData?.is3DHelper && obj.visible) {
+    if ((obj.userData?.is3DHelper || obj.userData?.is3DOutline) && obj.visible) {
       hiddenHelpers.push(obj);
       obj.visible = false;
       return;
     }
     const mesh = obj as THREE.Mesh;
-    if (mesh.isMesh && !mesh.userData?.is3DHelper) {
+    if (mesh.isMesh && !mesh.userData?.is3DHelper && !mesh.userData?.is3DOutline) {
       savedMaterials.set(mesh, mesh.material);
     }
   });
@@ -1003,6 +1119,7 @@ export async function bake3DToLineAndTone(options: Bake3DLTOptions): Promise<Bak
     }
   } else if (reusedActiveRenderer) {
     offscreenRenderer.setRenderTarget(null);
+    offscreenRenderer.setPixelRatio(savedActivePixelRatio);
     if (savedActiveSize.x > 0 && savedActiveSize.y > 0) {
       offscreenRenderer.setSize(savedActiveSize.x, savedActiveSize.y, false);
     }

@@ -314,7 +314,7 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
                     e.stopPropagation();
                     onStartRotateMesh(e);
                   }}
-                  className={`absolute z-36 w-6 h-6 rounded-full flex items-center justify-center bg-[#181818]/95 border text-[#38bdf8] shadow-md transition-colors ${
+                  className={`absolute z-36 pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center bg-[#181818]/95 border text-[#38bdf8] shadow-md transition-colors ${
                     isRotatingMesh
                       ? 'border-[#38bdf8] bg-[#0c4a6e]/90 cursor-grabbing'
                       : 'border-white/30 hover:border-[#38bdf8] hover:bg-[#222222] cursor-grab'
@@ -353,7 +353,7 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
               {mesh.nodes.length > 0 && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute z-40 flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
+                  className="absolute z-40 pointer-events-auto flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
                   style={{
                     left: `${bounds.minX}px`,
                     top: `${barTop}px`,

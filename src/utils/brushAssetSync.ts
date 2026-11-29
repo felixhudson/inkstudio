@@ -20,12 +20,14 @@ export interface BrushAssetRecord {
   bytes: Uint8Array;
   image: HTMLImageElement | null;
   objectUrl: string | null;
+  dataUrl?: string;
   ready: boolean;
 }
 
 const assetByHash = new Map<string, BrushAssetRecord>();
 const hashByDataUrl = new Map<string, string>();
 const readyListeners = new Map<string, Set<(img: HTMLImageElement) => void>>();
+const registeredListeners = new Map<string, Set<(rec: BrushAssetRecord) => void>>();
 
 /**
  * Deterministic, synchronous 128-bit content hash (4 independent mixed FNV-1a/avalanche lanes)
@@ -91,6 +93,36 @@ function decodeBase64ToBytes(b64: string): Uint8Array | null {
   }
 }
 
+export function encodeBytesToDataUrl(mime: string, bytes: Uint8Array): string | undefined {
+  if (!isAllowedBrushAssetMime(mime) || !bytes || bytes.byteLength === 0) return undefined;
+  if (typeof btoa !== 'function') return undefined;
+  try {
+    const CHUNK = 0x8000;
+    let bin = '';
+    for (let i = 0; i < bytes.byteLength; i += CHUNK) {
+      const sub = bytes.subarray(i, Math.min(bytes.byteLength, i + CHUNK));
+      let chunkStr = '';
+      for (let j = 0; j < sub.length; j++) {
+        chunkStr += String.fromCharCode(sub[j]);
+      }
+      bin += chunkStr;
+    }
+    return `data:${mime};base64,${btoa(bin)}`;
+  } catch {
+    return undefined;
+  }
+}
+
+export function getBrushAssetDataUrl(hash?: string): string | undefined {
+  if (!hash || !isValidBrushAssetHash(hash)) return undefined;
+  const rec = assetByHash.get(hash);
+  if (!rec) return undefined;
+  if (!rec.dataUrl) {
+    rec.dataUrl = encodeBytesToDataUrl(rec.mime, rec.bytes);
+  }
+  return rec.dataUrl;
+}
+
 function parseImageDataUrl(dataUrl: string): { mime: string; bytes: Uint8Array } | null {
   if (!dataUrl.startsWith('data:')) return null;
   const commaIdx = dataUrl.indexOf(',');
@@ -123,6 +155,19 @@ function evictIfNeeded(): void {
       }
     }
   }
+}
+
+function notifyAssetRegistered(rec: BrushAssetRecord): void {
+  const listeners = registeredListeners.get(rec.hash);
+  if (!listeners || listeners.size === 0) return;
+  for (const cb of listeners) {
+    try {
+      cb(rec);
+    } catch {
+      // isolate callback failures
+    }
+  }
+  registeredListeners.delete(rec.hash);
 }
 
 function notifyAssetReady(hash: string, img: HTMLImageElement): void {
@@ -237,7 +282,10 @@ export function prepareBrushSettingsForWire(bs: BrushSettings): {
     assetsByHash.set(tipRec.hash, tipRec);
   }
 
-  const dualRec = registerLocalDataUrl(bs.dualTipDataUrl, bs.dualTipImage);
+  const dualRec = registerLocalDataUrl(
+    bs.dualTipDataUrl || bs.dualBrushConfig?.tipDataUrl,
+    bs.dualTipImage || bs.dualBrushConfig?.tipImage
+  );
   if (dualRec) {
     refs.dualTipHash = dualRec.hash;
     assetsByHash.set(dualRec.hash, dualRec);
@@ -261,12 +309,37 @@ export function prepareBrushSettingsForWire(bs: BrushSettings): {
           width: st.width,
           height: st.height,
           isColor: st.isColor,
+          ...(st.isDualToneTip ? { isDualToneTip: true } : {}),
         });
         assetsByHash.set(rec.hash, rec);
       }
     }
     if (subRefs.length > 0) {
       refs.subTipHashes = subRefs;
+    }
+  }
+
+  const dualSubTipSource = bs.dualSubTips || bs.dualBrushConfig?.subTips;
+  const dualSubImgSource = bs.dualSubTipImages || bs.dualBrushConfig?.subTipImages;
+  if (dualSubTipSource && dualSubTipSource.length > 0) {
+    const dualSubRefs: SubTipAssetRef[] = [];
+    const limit = Math.min(dualSubTipSource.length, MAX_SUB_TIPS_PER_BRUSH);
+    for (let i = 0; i < limit; i++) {
+      const st = dualSubTipSource[i];
+      const rec = registerLocalDataUrl(st.dataUrl, dualSubImgSource?.[i]);
+      if (rec) {
+        dualSubRefs.push({
+          hash: rec.hash,
+          width: st.width,
+          height: st.height,
+          isColor: st.isColor,
+          ...(st.isDualToneTip ? { isDualToneTip: true } : {}),
+        });
+        assetsByHash.set(rec.hash, rec);
+      }
+    }
+    if (dualSubRefs.length > 0) {
+      refs.dualSubTipHashes = dualSubRefs;
     }
   }
 
@@ -297,7 +370,11 @@ export function prepareBrushSettingsForWire(bs: BrushSettings): {
   }
 
   const hasRefs = Boolean(
-    refs.tipHash || refs.dualTipHash || refs.paperTextureHash || refs.subTipHashes?.length
+    refs.tipHash ||
+      refs.dualTipHash ||
+      refs.paperTextureHash ||
+      refs.subTipHashes?.length ||
+      refs.dualSubTipHashes?.length
   );
 
   return {
@@ -347,8 +424,33 @@ export function registerRemoteBrushAsset(
     ready: false,
   };
   assetByHash.set(hash, record);
+  notifyAssetRegistered(record);
   decodeAssetImage(record);
   return true;
+}
+
+export function onBrushAssetRegistered(
+  hash: string,
+  cb: (rec: BrushAssetRecord) => void
+): () => void {
+  if (!isValidBrushAssetHash(hash)) return () => {};
+  const existing = assetByHash.get(hash);
+  if (existing) {
+    cb(existing);
+    return () => {};
+  }
+  let set = registeredListeners.get(hash);
+  if (!set) {
+    set = new Set();
+    registeredListeners.set(hash, set);
+  }
+  set.add(cb);
+  return () => {
+    set?.delete(cb);
+    if (set && set.size === 0) {
+      registeredListeners.delete(hash);
+    }
+  };
 }
 
 export function getBrushAssetRecord(hash: string): BrushAssetRecord | null {
@@ -445,6 +547,7 @@ export function hydrateBrushSettingsFromHashes(
           width: ref.width,
           height: ref.height,
           isColor: ref.isColor,
+          ...(ref.isDualToneTip ? { isDualToneTip: true } : {}),
         });
       }
     }
@@ -454,11 +557,169 @@ export function hydrateBrushSettingsFromHashes(
     }
   }
 
+  if (refs.dualSubTipHashes && refs.dualSubTipHashes.length > 0) {
+    const dualSubImages: HTMLImageElement[] = [];
+    const dualSubTips: CspSubTip[] = [];
+    let allReady = true;
+    for (const ref of refs.dualSubTipHashes) {
+      const img = resolveHash(ref.hash);
+      if (!img) {
+        allReady = false;
+      } else {
+        dualSubImages.push(img);
+        dualSubTips.push({
+          dataUrl: '',
+          width: ref.width,
+          height: ref.height,
+          isColor: ref.isColor,
+          ...(ref.isDualToneTip ? { isDualToneTip: true } : {}),
+        });
+      }
+    }
+    if (allReady && dualSubImages.length > 0) {
+      hydrated.dualSubTipImages = dualSubImages;
+      hydrated.dualSubTips = dualSubTips;
+      if (hydrated.dualBrushConfig) {
+        hydrated.dualBrushConfig = {
+          ...hydrated.dualBrushConfig,
+          subTipImages: dualSubImages,
+          subTips: dualSubTips,
+        };
+      }
+    }
+  }
+
+  if (hydrated.dualBrushConfig && hydrated.dualTipImage) {
+    hydrated.dualBrushConfig = {
+      ...hydrated.dualBrushConfig,
+      tipImage: hydrated.dualTipImage,
+    };
+  }
+
   return {
     hydrated,
     missingHashes: Array.from(missingSet),
     pendingHashes: Array.from(pendingSet),
   };
+}
+
+/**
+ * Hydrates a remote BrushSettings object for local interactive painting & saving
+ * ("Grab an Artist's Brush"): restores BOTH decoded HTMLImageElements AND base64 data URLs
+ * so local drawing, cursor outline generation, Brush Studio preview, outgoing STROKE_START,
+ * and optional IndexedDB saving all work seamlessly.
+ */
+export function hydrateBrushSettingsForLocalUse(
+  bs: BrushSettings,
+  refs?: BrushAssetRefs
+): {
+  hydrated: BrushSettings;
+  missingHashes: string[];
+  pendingHashes: string[];
+} {
+  const base = hydrateBrushSettingsFromHashes(bs, refs);
+  if (!refs) return base;
+
+  const hydrated: BrushSettings = { ...base.hydrated };
+
+  if (refs.tipHash) {
+    const tipUrl = getBrushAssetDataUrl(refs.tipHash);
+    if (tipUrl) hydrated.customTipDataUrl = tipUrl;
+  }
+  if (refs.dualTipHash) {
+    const dualUrl = getBrushAssetDataUrl(refs.dualTipHash);
+    if (dualUrl) {
+      hydrated.dualTipDataUrl = dualUrl;
+      if (hydrated.dualBrushConfig) {
+        hydrated.dualBrushConfig = {
+          ...hydrated.dualBrushConfig,
+          tipDataUrl: dualUrl,
+          tipImage: hydrated.dualTipImage ?? hydrated.dualBrushConfig.tipImage,
+        };
+      }
+    }
+  }
+  if (refs.paperTextureHash) {
+    const paperUrl = getBrushAssetDataUrl(refs.paperTextureHash);
+    if (paperUrl) hydrated.paperTexture = paperUrl;
+  }
+
+  if (refs.subTipHashes && refs.subTipHashes.length > 0) {
+    const resolvedSubTips: CspSubTip[] = [];
+    let allPresent = true;
+    for (const ref of refs.subTipHashes) {
+      const url = getBrushAssetDataUrl(ref.hash);
+      if (!url) {
+        allPresent = false;
+      } else {
+        resolvedSubTips.push({
+          dataUrl: url,
+          width: ref.width,
+          height: ref.height,
+          isColor: ref.isColor,
+          ...(ref.isDualToneTip ? { isDualToneTip: true } : {}),
+        });
+      }
+    }
+    if (allPresent && resolvedSubTips.length > 0) {
+      hydrated.subTips = resolvedSubTips;
+    }
+  }
+
+  if (refs.dualSubTipHashes && refs.dualSubTipHashes.length > 0) {
+    const resolvedDualSubTips: CspSubTip[] = [];
+    let allPresent = true;
+    for (const ref of refs.dualSubTipHashes) {
+      const url = getBrushAssetDataUrl(ref.hash);
+      if (!url) {
+        allPresent = false;
+      } else {
+        resolvedDualSubTips.push({
+          dataUrl: url,
+          width: ref.width,
+          height: ref.height,
+          isColor: ref.isColor,
+          ...(ref.isDualToneTip ? { isDualToneTip: true } : {}),
+        });
+      }
+    }
+    if (allPresent && resolvedDualSubTips.length > 0) {
+      hydrated.dualSubTips = resolvedDualSubTips;
+      if (hydrated.dualBrushConfig) {
+        hydrated.dualBrushConfig = {
+          ...hydrated.dualBrushConfig,
+          subTips: resolvedDualSubTips,
+          subTipImages: hydrated.dualSubTipImages ?? hydrated.dualBrushConfig.subTipImages,
+        };
+      }
+    }
+  }
+
+  return {
+    hydrated,
+    missingHashes: base.missingHashes,
+    pendingHashes: base.pendingHashes,
+  };
+}
+
+function sanitizeSubTipHashList(rawList: unknown): SubTipAssetRef[] | undefined {
+  if (!Array.isArray(rawList)) return undefined;
+  const list: SubTipAssetRef[] = [];
+  const limit = Math.min(rawList.length, MAX_SUB_TIPS_PER_BRUSH);
+  for (let i = 0; i < limit; i++) {
+    const item = rawList[i];
+    if (!item || typeof item !== 'object' || !isValidBrushAssetHash(item.hash)) continue;
+    const w = Number.isFinite(item.width) ? Math.max(1, Math.min(2048, Math.round(item.width))) : 64;
+    const h = Number.isFinite(item.height) ? Math.max(1, Math.min(2048, Math.round(item.height))) : 64;
+    list.push({
+      hash: item.hash,
+      width: w,
+      height: h,
+      isColor: Boolean(item.isColor),
+      ...(item.isDualToneTip ? { isDualToneTip: true } : {}),
+    });
+  }
+  return list.length > 0 ? list : undefined;
 }
 
 export function sanitizeBrushAssetRefs(raw: unknown): BrushAssetRefs | undefined {
@@ -468,19 +729,15 @@ export function sanitizeBrushAssetRefs(raw: unknown): BrushAssetRefs | undefined
   if (isValidBrushAssetHash(r.tipHash)) out.tipHash = r.tipHash;
   if (isValidBrushAssetHash(r.dualTipHash)) out.dualTipHash = r.dualTipHash;
   if (isValidBrushAssetHash(r.paperTextureHash)) out.paperTextureHash = r.paperTextureHash;
-  if (Array.isArray(r.subTipHashes)) {
-    const list: SubTipAssetRef[] = [];
-    const limit = Math.min(r.subTipHashes.length, MAX_SUB_TIPS_PER_BRUSH);
-    for (let i = 0; i < limit; i++) {
-      const item = r.subTipHashes[i];
-      if (!item || typeof item !== 'object' || !isValidBrushAssetHash(item.hash)) continue;
-      const w = Number.isFinite(item.width) ? Math.max(1, Math.min(2048, Math.round(item.width))) : 64;
-      const h = Number.isFinite(item.height) ? Math.max(1, Math.min(2048, Math.round(item.height))) : 64;
-      list.push({ hash: item.hash, width: w, height: h, isColor: Boolean(item.isColor) });
-    }
-    if (list.length > 0) out.subTipHashes = list;
-  }
-  return out.tipHash || out.dualTipHash || out.paperTextureHash || out.subTipHashes
+  const subTips = sanitizeSubTipHashList(r.subTipHashes);
+  if (subTips) out.subTipHashes = subTips;
+  const dualSubTips = sanitizeSubTipHashList(r.dualSubTipHashes);
+  if (dualSubTips) out.dualSubTipHashes = dualSubTips;
+  return out.tipHash ||
+    out.dualTipHash ||
+    out.paperTextureHash ||
+    out.subTipHashes ||
+    out.dualSubTipHashes
     ? out
     : undefined;
 }
@@ -498,4 +755,5 @@ export function resetBrushAssetCache(): void {
   assetByHash.clear();
   hashByDataUrl.clear();
   readyListeners.clear();
+  registeredListeners.clear();
 }

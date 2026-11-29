@@ -2,8 +2,16 @@ import { useState, useEffect, useCallback, useRef } from 'react';
 import { safeLocalStorageSetItem } from '../utils/safeStorage';
 import {
   AccessDeniedMessage,
+  BrushRequestMessage,
+  BrushShareMessage,
+  CameraSyncMessage,
+  CameraSyncRequestMessage,
+  ChatMessage,
+  CollabChatMessage,
   CollabPeer,
+  CollabPeerCamera,
   CollabRole,
+  CollabSharedBrushSnapshot,
   ConnectionStatus,
   SessionHostInfo,
   MultiplayerMessage,
@@ -47,6 +55,11 @@ import {
   peerIdEquals,
   validateIncomingRemoteMutation,
 } from '../utils/collabPermissions';
+import {
+  MAX_CHAT_HISTORY,
+  resolveBrushDisplayName,
+  resolveShareableBrushTool,
+} from '../utils/collabFeatures';
 import {
   AnimationTimeline,
   CanvasColorMode,
@@ -193,6 +206,10 @@ export interface UseMultiplayerProps {
   onRemoteSelectiveUndo?: (strokeId: string, peerId: string | number) => void;
   onRemoteTileApplied?: (layerId: string) => void;
   onRemotePeerLeft?: (peerId: string | number) => void;
+  onRemoteCameraSync?: (peerId: string | number, camera: CollabPeerCamera) => void;
+  onCameraSyncRequest?: (requesterPeerId?: string | number) => void;
+  onBrushRequest?: (requesterPeerId: string | number) => void;
+  onRemoteBrushShare?: (snapshot: CollabSharedBrushSnapshot, explicit?: boolean) => void;
   showToast: (msg: string) => void;
 }
 
@@ -218,6 +235,10 @@ export function useMultiplayer({
   onRemoteSelectiveUndo,
   onRemoteTileApplied,
   onRemotePeerLeft,
+  onRemoteCameraSync,
+  onCameraSyncRequest,
+  onBrushRequest,
+  onRemoteBrushShare,
   showToast,
 }: UseMultiplayerProps) {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
@@ -245,6 +266,13 @@ export function useMultiplayer({
   const [activePings, setActivePings] = useState<
     Array<{ id: string; x: number; y: number; color: string; name: string }>
   >([]);
+  const [chatMessages, setChatMessages] = useState<CollabChatMessage[]>([]);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
+  const [peerBrushes, setPeerBrushes] = useState<Record<string, CollabSharedBrushSnapshot>>({});
+  const chatSeenIdsRef = useRef<Set<string>>(new Set());
+  const isChatVisibleRef = useRef(false);
+  const peerBrushesRef = useRef<Record<string, CollabSharedBrushSnapshot>>({});
+  const peerCamerasRef = useRef<Map<string, CollabPeerCamera>>(new Map());
   const [isHostModalOpen, setIsHostModalOpen] = useState(false);
 
   // Smart Clipboard Invitation Prompt (supports WS links, P2P links, and INK-XXXX room codes)
@@ -310,6 +338,10 @@ export function useMultiplayer({
   const onRemoteSelectiveUndoRef = useRef(onRemoteSelectiveUndo);
   const onRemoteTileAppliedRef = useRef(onRemoteTileApplied);
   const onRemotePeerLeftRef = useRef(onRemotePeerLeft);
+  const onRemoteCameraSyncRef = useRef(onRemoteCameraSync);
+  const onCameraSyncRequestRef = useRef(onCameraSyncRequest);
+  const onBrushRequestRef = useRef(onBrushRequest);
+  const onRemoteBrushShareRef = useRef(onRemoteBrushShare);
   const showToastRef = useRef(showToast);
 
   onRemoteStrokeStartRef.current = onRemoteStrokeStart;
@@ -327,6 +359,10 @@ export function useMultiplayer({
   onRemoteSelectiveUndoRef.current = onRemoteSelectiveUndo;
   onRemoteTileAppliedRef.current = onRemoteTileApplied;
   onRemotePeerLeftRef.current = onRemotePeerLeft;
+  onRemoteCameraSyncRef.current = onRemoteCameraSync;
+  onCameraSyncRequestRef.current = onCameraSyncRequest;
+  onBrushRequestRef.current = onBrushRequest;
+  onRemoteBrushShareRef.current = onRemoteBrushShare;
   showToastRef.current = showToast;
 
   const clearReconnectTimer = useCallback(() => {
@@ -369,6 +405,12 @@ export function useMultiplayer({
     hostInfoRef.current = null;
     setPeers([]);
     peersRef.current = [];
+    setChatMessages([]);
+    chatSeenIdsRef.current.clear();
+    setUnreadChatCount(0);
+    setPeerBrushes({});
+    peerBrushesRef.current = {};
+    peerCamerasRef.current.clear();
     bannedPeerIdsRef.current.clear();
     setBannedPeerIds([]);
     peerRolesRef.current.clear();
@@ -718,6 +760,13 @@ export function useMultiplayer({
           }
 
           onRemotePeerLeftRef.current?.(modMsg.targetPeerId);
+          peerCamerasRef.current.delete(String(modMsg.targetPeerId));
+          if (peerBrushesRef.current[String(modMsg.targetPeerId)]) {
+            const nextBrushes = { ...peerBrushesRef.current };
+            delete nextBrushes[String(modMsg.targetPeerId)];
+            peerBrushesRef.current = nextBrushes;
+            setPeerBrushes(nextBrushes);
+          }
           setPeers((prev) => {
             const target = prev.find((p) => peerIdEquals(p.id, modMsg.targetPeerId));
             if (target) {
@@ -883,6 +932,8 @@ export function useMultiplayer({
           if (!wasReconnect) {
             showToastRef.current(`Connected to room "${accMsg.roomName}"`);
           }
+          // Share our initial camera snapshot so peers can immediately follow us
+          onCameraSyncRequestRef.current?.();
           break;
         }
 
@@ -905,6 +956,7 @@ export function useMultiplayer({
               }
               return next;
             });
+            onCameraSyncRequestRef.current?.(normalizedPeer.id);
           }
           break;
         }
@@ -914,6 +966,13 @@ export function useMultiplayer({
           const id = (msg as any).peerId ?? (msg as any).clientId;
           if (id === undefined || id === null) break;
           onRemotePeerLeftRef.current?.(id);
+          peerCamerasRef.current.delete(String(id));
+          if (peerBrushesRef.current[String(id)]) {
+            const nextBrushes = { ...peerBrushesRef.current };
+            delete nextBrushes[String(id)];
+            peerBrushesRef.current = nextBrushes;
+            setPeerBrushes(nextBrushes);
+          }
           setPeers((prev) => {
             const leaving = prev.find((p) => peerIdEquals(p.id, id));
             if (leaving) {
@@ -969,22 +1028,189 @@ export function useMultiplayer({
 
         case 'STROKE_START': {
           const sMsg = msg as StrokeStartMessage;
-          setPeers((prev) => {
-            if (prev.some((p) => peerIdEquals(p.id, sMsg.peerId))) return prev;
-            const newPeer: CollabPeer = {
-              id: sMsg.peerId,
-              name: sMsg.peerName || 'Guest',
-              color: sMsg.peerColor || getRandomColor(),
-              role: 'editor',
-              isDrawing: true,
-              tool: sMsg.tool,
-              lastActive: Date.now(),
+          const isShareableBrush = sMsg.tool === 'brush' || sMsg.tool === 'decoration';
+          const resolvedBrushName = isShareableBrush
+            ? resolveBrushDisplayName(sMsg.brushSettings)
+            : undefined;
+
+          if (isShareableBrush && resolvedBrushName) {
+            const snap: CollabSharedBrushSnapshot = {
+              peerId: sMsg.peerId,
+              peerName: sMsg.peerName || 'Guest',
+              brushName: resolvedBrushName,
+              tool: resolveShareableBrushTool(sMsg.tool, sMsg.brushSettings?.preset),
+              brushSettings: sMsg.brushSettings,
+              brushAssetRefs: sMsg.brushAssetRefs,
+              updatedAt: Date.now(),
             };
-            const next = [...prev, newPeer];
+            const peerKey = String(sMsg.peerId);
+            const prevSnap = peerBrushesRef.current[peerKey];
+            peerBrushesRef.current = { ...peerBrushesRef.current, [peerKey]: snap };
+            if (!prevSnap || prevSnap.brushName !== resolvedBrushName) {
+              setPeerBrushes(peerBrushesRef.current);
+            }
+          }
+
+          setPeers((prev) => {
+            const existing = prev.find((p) => peerIdEquals(p.id, sMsg.peerId));
+            if (!existing) {
+              const newPeer: CollabPeer = {
+                id: sMsg.peerId,
+                name: sMsg.peerName || 'Guest',
+                color: sMsg.peerColor || getRandomColor(),
+                role: 'editor',
+                isDrawing: true,
+                tool: sMsg.tool,
+                ...(resolvedBrushName ? { activeBrushName: resolvedBrushName } : {}),
+                lastActive: Date.now(),
+              };
+              const next = [...prev, newPeer];
+              peersRef.current = next;
+              return next;
+            }
+            if (resolvedBrushName && existing.activeBrushName !== resolvedBrushName) {
+              const next = prev.map((p) =>
+                peerIdEquals(p.id, sMsg.peerId)
+                  ? { ...p, activeBrushName: resolvedBrushName }
+                  : p
+              );
+              peersRef.current = next;
+              return next;
+            }
+            return prev;
+          });
+          onRemoteStrokeStartRef.current?.(sMsg);
+          break;
+        }
+
+        case 'CAMERA_SYNC': {
+          const camMsg = msg as CameraSyncMessage;
+          const cam: CollabPeerCamera = {
+            centerX: camMsg.centerX,
+            centerY: camMsg.centerY,
+            zoom: camMsg.zoom,
+            rotation: camMsg.rotation,
+            flipX: camMsg.flipX,
+            flipY: camMsg.flipY,
+            viewportWidth: camMsg.viewportWidth,
+            viewportHeight: camMsg.viewportHeight,
+            updatedAt: Date.now(),
+          };
+          peerCamerasRef.current.set(String(camMsg.peerId), cam);
+          onRemoteCameraSyncRef.current?.(camMsg.peerId, cam);
+          break;
+        }
+
+        case 'CAMERA_SYNC_REQUEST': {
+          const reqMsg = msg as CameraSyncRequestMessage;
+          if (peerIdEquals(reqMsg.targetPeerId, myPeerRef.current.id)) {
+            onCameraSyncRequestRef.current?.(reqMsg.senderId);
+          }
+          break;
+        }
+
+        case 'CHAT_MESSAGE': {
+          const chatMsg = msg as ChatMessage;
+          if (chatSeenIdsRef.current.has(chatMsg.id)) break;
+          chatSeenIdsRef.current.add(chatMsg.id);
+          const matchingPeer = peersRef.current.find((p) =>
+            peerIdEquals(p.id, chatMsg.senderId)
+          );
+          const item: CollabChatMessage = {
+            id: chatMsg.id,
+            senderId: chatMsg.senderId ?? 'unknown',
+            senderName: matchingPeer?.name || chatMsg.senderName || 'Peer',
+            senderColor: matchingPeer?.color || chatMsg.senderColor || '#38bdf8',
+            text: chatMsg.text,
+            timestamp: chatMsg.timestamp || Date.now(),
+            isLocal: false,
+          };
+          setChatMessages((prev) => [...prev, item].slice(-MAX_CHAT_HISTORY));
+          if (!isChatVisibleRef.current) {
+            setUnreadChatCount((c) => c + 1);
+          }
+          break;
+        }
+
+        case 'BRUSH_REQUEST': {
+          const reqMsg = msg as BrushRequestMessage;
+          if (
+            peerIdEquals(reqMsg.targetPeerId, myPeerRef.current.id) &&
+            reqMsg.senderId !== undefined
+          ) {
+            onBrushRequestRef.current?.(reqMsg.senderId);
+          }
+          break;
+        }
+
+        case 'BRUSH_SHARE': {
+          const shareMsg = msg as BrushShareMessage;
+          if (
+            shareMsg.targetPeerId !== undefined &&
+            !peerIdEquals(shareMsg.targetPeerId, myPeerRef.current.id)
+          ) {
+            break;
+          }
+          const matchingPeer = peersRef.current.find((p) =>
+            peerIdEquals(p.id, shareMsg.peerId)
+          );
+          const resolvedPeerName = matchingPeer?.name || shareMsg.peerName || 'Peer';
+          const resolvedBrushName =
+            shareMsg.brushName || resolveBrushDisplayName(shareMsg.brushSettings);
+          const snapshot: CollabSharedBrushSnapshot = {
+            peerId: shareMsg.peerId,
+            peerName: resolvedPeerName,
+            brushName: resolvedBrushName,
+            tool: resolveShareableBrushTool(shareMsg.tool, shareMsg.brushSettings?.preset),
+            brushSettings: shareMsg.brushSettings,
+            brushAssetRefs: shareMsg.brushAssetRefs,
+            updatedAt: Date.now(),
+          };
+          const peerKey = String(shareMsg.peerId);
+          peerBrushesRef.current = { ...peerBrushesRef.current, [peerKey]: snapshot };
+          setPeerBrushes(peerBrushesRef.current);
+          setPeers((prev) => {
+            let changed = false;
+            const next = prev.map((p) => {
+              if (peerIdEquals(p.id, shareMsg.peerId) && p.activeBrushName !== resolvedBrushName) {
+                changed = true;
+                return { ...p, activeBrushName: resolvedBrushName };
+              }
+              return p;
+            });
+            if (!changed) return prev;
             peersRef.current = next;
             return next;
           });
-          onRemoteStrokeStartRef.current?.(sMsg);
+
+          if (shareMsg.explicit) {
+            const shareChatId = `brush-share-${peerKey}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+            chatSeenIdsRef.current.add(shareChatId);
+            const shareCard: CollabChatMessage = {
+              id: shareChatId,
+              senderId: shareMsg.peerId,
+              senderName: resolvedPeerName,
+              senderColor: matchingPeer?.color || '#38bdf8',
+              text: `Shared brush "${resolvedBrushName}"`,
+              timestamp: Date.now(),
+              isLocal: false,
+              sharedBrush: {
+                peerId: snapshot.peerId,
+                peerName: snapshot.peerName,
+                brushName: snapshot.brushName,
+                tool: snapshot.tool,
+                brushSettings: snapshot.brushSettings,
+                brushAssetRefs: snapshot.brushAssetRefs,
+              },
+            };
+            setChatMessages((prev) => [...prev, shareCard].slice(-MAX_CHAT_HISTORY));
+            if (!isChatVisibleRef.current) {
+              setUnreadChatCount((c) => c + 1);
+            }
+            showToastRef.current(`${resolvedPeerName} shared "${resolvedBrushName}" brush`);
+          }
+
+          onRemoteBrushShareRef.current?.(snapshot, shareMsg.explicit);
           break;
         }
 
@@ -1936,6 +2162,49 @@ export function useMultiplayer({
     multiplayerService.sendPing(x, y);
   }, []);
 
+  const sendChatMessage = useCallback((text: string): boolean => {
+    const sent = multiplayerService.sendChatMessage(text);
+    if (!sent) return false;
+    chatSeenIdsRef.current.add(sent.id);
+    const item: CollabChatMessage = {
+      id: sent.id,
+      senderId: sent.senderId ?? myPeerRef.current.id,
+      senderName: sent.senderName,
+      senderColor: sent.senderColor,
+      text: sent.text,
+      timestamp: sent.timestamp,
+      isLocal: true,
+    };
+    setChatMessages((prev) => [...prev, item].slice(-MAX_CHAT_HISTORY));
+    return true;
+  }, []);
+
+  const appendLocalSharedBrushChat = useCallback(
+    (snapshot: Omit<CollabSharedBrushSnapshot, 'updatedAt'>) => {
+      const id = `brush-share-local-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+      chatSeenIdsRef.current.add(id);
+      const item: CollabChatMessage = {
+        id,
+        senderId: myPeerRef.current.id,
+        senderName: myPeerRef.current.name,
+        senderColor: myPeerRef.current.color,
+        text: `Shared brush "${snapshot.brushName}"`,
+        timestamp: Date.now(),
+        isLocal: true,
+        sharedBrush: snapshot,
+      };
+      setChatMessages((prev) => [...prev, item].slice(-MAX_CHAT_HISTORY));
+    },
+    []
+  );
+
+  const setChatVisible = useCallback((visible: boolean) => {
+    isChatVisibleRef.current = visible;
+    if (visible) {
+      setUnreadChatCount(0);
+    }
+  }, []);
+
   return {
     isConnected,
     connectionStatus,
@@ -1948,6 +2217,11 @@ export function useMultiplayer({
     bannedPeerIds,
     myPeer,
     activePings,
+    chatMessages,
+    unreadChatCount,
+    peerBrushes,
+    peerBrushesRef,
+    peerCamerasRef,
     clipboardInvite,
     setClipboardInvite,
     webLandingInvite,
@@ -1968,5 +2242,8 @@ export function useMultiplayer({
     updateMyName,
     updateMyColor,
     sendPing,
+    sendChatMessage,
+    appendLocalSharedBrushChat,
+    setChatVisible,
   };
 }

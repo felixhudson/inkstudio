@@ -4,9 +4,10 @@ import {
   getPigmentLutTexture,
   isPigmentCompatibleCombineMode,
 } from '../pigmentEngine';
-import { parseHexColor } from './bounds';
+import { docBoundsToViewportScissor, parseHexColor } from './bounds';
 import { blitFolderTexture } from './effectsPass';
 import {
+  copyFboSurface,
   createFboSurface,
   ensureFboSurfaceSize,
   ensureLayerFbo,
@@ -57,10 +58,16 @@ export function renderSingleLayer(
   const lodScale = 1 << targetLod;
   const lodTileDocSize = TILE_SIZE * lodScale;
 
-  const startTileX = Math.floor(frustum.minX / lodTileDocSize);
-  const endTileX = Math.floor(frustum.maxX / lodTileDocSize);
-  const startTileY = Math.floor(frustum.minY / lodTileDocSize);
-  const endTileY = Math.floor(frustum.maxY / lodTileDocSize);
+  const startTileX = Math.max(0, Math.floor(frustum.minX / lodTileDocSize));
+  const endTileX = Math.max(
+    startTileX,
+    Math.floor(Math.max(0, frustum.maxX - 1) / lodTileDocSize)
+  );
+  const startTileY = Math.max(0, Math.floor(frustum.minY / lodTileDocSize));
+  const endTileY = Math.max(
+    startTileY,
+    Math.floor(Math.max(0, frustum.maxY - 1) / lodTileDocSize)
+  );
 
   const visibleTiles: TileBuffer[] = [];
   const hasLayerTiles =
@@ -68,19 +75,56 @@ export function renderSingleLayer(
   const hasOccCheck = typeof grid.hasPopulatedLodTile === 'function';
 
   if (hasLayerTiles) {
+    let lodRebuildStartMs = 0;
+    let deferredDirtyLod = false;
+    const LOD_FRAME_BUDGET_MS = 6.0;
+    const canDeferLod =
+      targetLod > 0 &&
+      typeof requestAnimationFrame === 'function' &&
+      typeof grid.updateDirtyMipmaps === 'function';
+
     for (let ty = startTileY; ty <= endTileY; ty++) {
       for (let tx = startTileX; tx <= endTileX; tx++) {
         if (targetLod > 0 && hasOccCheck && !grid.hasPopulatedLodTile(layer.id, tx, ty, targetLod)) {
           continue;
         }
         let tile = grid.getTile(layer.id, tx, ty, targetLod);
-        if (targetLod > 0 && (!tile || tile.data === null || grid.isLodTileDirty(layer.id, tx, ty, targetLod))) {
-          tile = grid.generateLodTile(layer.id, tx, ty, targetLod);
+        if (targetLod > 0) {
+          const missingData = !tile || tile.data === null;
+          const isDirty = !missingData && grid.isLodTileDirty(layer.id, tx, ty, targetLod);
+          if (missingData) {
+            tile = grid.generateLodTile(layer.id, tx, ty, targetLod);
+          } else if (isDirty) {
+            if (canDeferLod) {
+              if (lodRebuildStartMs === 0) {
+                lodRebuildStartMs = performance.now();
+              }
+              if (performance.now() - lodRebuildStartMs < LOD_FRAME_BUDGET_MS) {
+                tile = grid.generateLodTile(layer.id, tx, ty, targetLod);
+              } else {
+                deferredDirtyLod = true;
+              }
+            } else {
+              tile = grid.generateLodTile(layer.id, tx, ty, targetLod);
+            }
+          }
         }
         if (tile) {
           visibleTiles.push(tile);
         }
       }
+    }
+
+    if (deferredDirtyLod && state.progressiveMipmapRafId === null) {
+      state.progressiveMipmapRafId = requestAnimationFrame(() => {
+        state.progressiveMipmapRafId = null;
+        if (typeof grid.updateDirtyMipmaps === 'function') {
+          const rebuilt = grid.updateDirtyMipmaps(8);
+          if (rebuilt > 0) {
+            grid.notifyChange(true);
+          }
+        }
+      });
     }
   }
 
@@ -97,6 +141,14 @@ export function renderSingleLayer(
     : undefined;
   const draftPigmentStrength = hasDraft ? (opts?.activeDraftPigmentStrength ?? 0) : 0;
   const draftCombineMode = opts?.activeDraftCombineMode;
+  // On an empty layer without white-paper ground mixing (or alpha-lock/behind/compare-density),
+  // pigment mixing over transparent alpha=0 is identical to standard source-over, saving 2 full-viewport FBO passes!
+  const canBypassEmptyLayerPigmentFbo =
+    visibleTiles.length === 0 &&
+    !opts?.activeDraftPigmentWhiteGround &&
+    draftOp !== 'source-atop' &&
+    draftCombineMode !== 'compare-density' &&
+    draftCombineMode !== 'behind';
   const needsPigmentDraftFbo =
     hasDraft &&
     draftCanvas !== null &&
@@ -105,6 +157,7 @@ export function renderSingleLayer(
     layer.expressionColor !== 'monochrome' &&
     layer.expressionColor !== 'gray' &&
     draftPigmentStrength > 0.005 &&
+    !canBypassEmptyLayerPigmentFbo &&
     isPigmentCompatibleCombineMode(draftCombineMode);
   const needsIsolatedDraftFbo =
     !needsPigmentDraftFbo &&
@@ -153,38 +206,104 @@ export function renderSingleLayer(
       const stencilWasEnabled = gl.isEnabled(gl.STENCIL_TEST);
       if (stencilWasEnabled) gl.disable(gl.STENCIL_TEST);
 
-      // 1. Render existing layer tiles (unmasked, untinted, full opacity) into state.layerFbo
-      gl.bindFramebuffer(gl.FRAMEBUFFER, state.layerFbo);
-      gl.viewport(0, 0, fs.viewportW, fs.viewportH);
-      gl.clearColor(0.0, 0.0, 0.0, 0.0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
-      gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+      // 1. Render existing layer tiles (unmasked, untinted, full opacity) into state.layerFbo,
+      //    reusing the cached layerFbo across consecutive live stroke frames (zero tile redraws!)
+      const gridId = typeof grid.getGridId === 'function' ? grid.getGridId() : 0;
+      const gridEpoch = typeof grid.getGridEpoch === 'function' ? grid.getGridEpoch() : 0;
+      const layerVer =
+        typeof grid.getLayerVersion === 'function' ? grid.getLayerVersion(layer.id) : -1;
+      const layerFboSig =
+        layerVer >= 0
+          ? `pig:${layer.id}|v:${layerVer}|g:${gridId}:${gridEpoch}|${fs.viewportW}x${fs.viewportH}@${fs.dpr}|${fs.transform.pan.x},${fs.transform.pan.y},${fs.transform.zoom},${fs.transform.rotation},${fs.transform.flipX ? 1 : 0},${fs.transform.flipY ? 1 : 0}|n:${visibleTiles.length}`
+          : null;
 
-      if (visibleTiles.length > 0) {
-        const rawLayerForFbo = layer.layerColorEnabled
-          ? { ...layer, layerColorEnabled: false }
-          : layer;
-        drawVisibleTiles(
-          state,
-          gl,
-          visibleTiles,
-          grid,
-          rawLayerForFbo,
-          dimensions,
-          lodTileDocSize,
-          1.0,
-          0,
-          null,
-          null
-        );
+      if (!layerFboSig || state.activeLayerFboSig !== layerFboSig) {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, state.layerFbo);
+        gl.viewport(0, 0, fs.viewportW, fs.viewportH);
+        gl.clearColor(0.0, 0.0, 0.0, 0.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+        if (visibleTiles.length > 0) {
+          const rawLayerForFbo = layer.layerColorEnabled
+            ? { ...layer, layerColorEnabled: false }
+            : layer;
+          drawVisibleTiles(
+            state,
+            gl,
+            visibleTiles,
+            grid,
+            rawLayerForFbo,
+            dimensions,
+            lodTileDocSize,
+            1.0,
+            0,
+            null,
+            null
+          );
+        }
+        state.activeLayerFboSig = layerFboSig;
       }
 
       // 2. Run physical pigment draft compositor into state.layerStylesOutFbo (no feedback loop)
       unbindSceneTextureUnits(gl);
-      gl.bindFramebuffer(gl.FRAMEBUFFER, state.layerStylesOutFbo.fbo);
-      gl.viewport(0, 0, fs.viewportW, fs.viewportH);
-      gl.clearColor(0.0, 0.0, 0.0, 0.0);
-      gl.clear(gl.COLOR_BUFFER_BIT);
+      const docRect = opts?.activeDraftDirtyRect;
+      const canScissorPigment =
+        !layer.layerColorEnabled &&
+        !maskTex &&
+        draftSpace === 'document' &&
+        Boolean(docRect) &&
+        typeof gl.scissor === 'function' &&
+        typeof gl.SCISSOR_TEST === 'number';
+      const pigmentScissor =
+        canScissorPigment && docRect
+          ? docBoundsToViewportScissor(
+              {
+                minX: docRect.x,
+                minY: docRect.y,
+                maxX: docRect.x + docRect.width,
+                maxY: docRect.y + docRect.height,
+              },
+              fs.transform,
+              dimensions.width,
+              dimensions.height,
+              fs.viewportW,
+              fs.viewportH,
+              fs.dpr,
+              4
+            )
+          : null;
+
+      if (pigmentScissor && visibleTiles.length > 0) {
+        copyFboSurface(
+          state,
+          gl,
+          {
+            fbo: state.layerFbo,
+            texture: state.layerTexture,
+            stencilRb: null,
+            width: fs.viewportW,
+            height: fs.viewportH,
+          },
+          state.layerStylesOutFbo,
+          fs.viewportW,
+          fs.viewportH,
+          false
+        );
+        gl.bindFramebuffer(gl.FRAMEBUFFER, state.layerStylesOutFbo.fbo);
+        gl.viewport(0, 0, fs.viewportW, fs.viewportH);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.scissor(pigmentScissor.x, pigmentScissor.y, pigmentScissor.width, pigmentScissor.height);
+      } else {
+        gl.bindFramebuffer(gl.FRAMEBUFFER, state.layerStylesOutFbo.fbo);
+        gl.viewport(0, 0, fs.viewportW, fs.viewportH);
+        gl.clearColor(0.0, 0.0, 0.0, 0.0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        if (pigmentScissor) {
+          gl.enable(gl.SCISSOR_TEST);
+          gl.scissor(pigmentScissor.x, pigmentScissor.y, pigmentScissor.width, pigmentScissor.height);
+        }
+      }
       gl.blendFunc(gl.ONE, gl.ZERO);
 
       gl.useProgram(state.pigmentDraftProgram);
@@ -222,7 +341,6 @@ export function renderSingleLayer(
       );
       gl.uniform1f(state.uPigmentDraftDprLoc, fs.dpr);
 
-      const docRect = opts?.activeDraftDirtyRect;
       gl.uniform4f(
         state.uPigmentDraftRectLoc,
         docRect ? docRect.x : 0,
@@ -257,6 +375,9 @@ export function renderSingleLayer(
       }
 
       gl.drawArrays(gl.TRIANGLES, 0, 6);
+      if (pigmentScissor) {
+        gl.disable(gl.SCISSOR_TEST);
+      }
 
       // Unbind all texture units before re-binding parent FBO
       gl.activeTexture(gl.TEXTURE3);
@@ -313,6 +434,7 @@ export function renderSingleLayer(
   ) {
     const stencilWasEnabled = gl.isEnabled(gl.STENCIL_TEST);
     if (stencilWasEnabled) gl.disable(gl.STENCIL_TEST);
+    state.activeLayerFboSig = null;
 
     gl.bindFramebuffer(gl.FRAMEBUFFER, state.layerFbo);
     gl.viewport(0, 0, fs.viewportW, fs.viewportH);
@@ -503,6 +625,7 @@ export function renderLayerWithStyles(
   // 1. Render layer into isolated FBO with opacity 1.0 (opacity is modulated by stylesProgram)
   const stencilWasEnabled = gl.isEnabled(gl.STENCIL_TEST);
   if (stencilWasEnabled) gl.disable(gl.STENCIL_TEST);
+  state.activeLayerFboSig = null;
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, state.layerFbo);
   gl.viewport(0, 0, viewportW, viewportH);
@@ -511,6 +634,78 @@ export function renderLayerWithStyles(
 
   const virtualLayer: LayerItem = { ...layer, opacity: 1.0, blendMode: 'normal' };
   renderSingleLayer(state, gl, virtualLayer, dimensions, grid, expandedFrustum, 1.0, null, false);
+
+  // Compute tight screen-space scissor rect around populated artwork + style margin so the
+  // multi-tap stroke/shadow/glow shader skips empty regions of large viewports!
+  let styleScissor: { x: number; y: number; width: number; height: number } | null = null;
+  if (typeof gl.scissor === 'function' && typeof gl.SCISSOR_TEST === 'number') {
+    const targetLod =
+      state.currentZoom <= 0.125 ? 3 :
+      state.currentZoom <= 0.25 ? 2 :
+      state.currentZoom <= 0.5 ? 1 : 0;
+    const lodTileDocSize = TILE_SIZE * (1 << targetLod);
+    const sx0 = Math.max(0, Math.floor(expandedFrustum.minX / lodTileDocSize));
+    const sx1 = Math.max(sx0, Math.floor(Math.max(0, expandedFrustum.maxX - 1) / lodTileDocSize));
+    const sy0 = Math.max(0, Math.floor(expandedFrustum.minY / lodTileDocSize));
+    const sy1 = Math.max(sy0, Math.floor(Math.max(0, expandedFrustum.maxY - 1) / lodTileDocSize));
+    let bMinX = Infinity;
+    let bMinY = Infinity;
+    let bMaxX = -Infinity;
+    let bMaxY = -Infinity;
+    const hasLayerTiles = typeof grid.hasLayerTiles === 'function' ? grid.hasLayerTiles(layer.id) : true;
+    const hasOcc = typeof grid.hasPopulatedLodTile === 'function';
+    if (hasLayerTiles) {
+      for (let ty = sy0; ty <= sy1; ty++) {
+        for (let tx = sx0; tx <= sx1; tx++) {
+          if (targetLod > 0 && hasOcc && !grid.hasPopulatedLodTile(layer.id, tx, ty, targetLod)) continue;
+          if (targetLod === 0 && !grid.getTile(layer.id, tx, ty, 0)) continue;
+          const x0 = tx * lodTileDocSize;
+          const y0 = ty * lodTileDocSize;
+          if (x0 < bMinX) bMinX = x0;
+          if (y0 < bMinY) bMinY = y0;
+          if (x0 + lodTileDocSize > bMaxX) bMaxX = x0 + lodTileDocSize;
+          if (y0 + lodTileDocSize > bMaxY) bMaxY = y0 + lodTileDocSize;
+        }
+      }
+    }
+    const opts = state.currentOptions;
+    if (
+      opts?.activeDraftLayerId === layer.id &&
+      opts.activeDraftCanvas &&
+      (opts.activeDraftCanvas as any).__draftHasContent !== false
+    ) {
+      const dr = opts.activeDraftDirtyRect;
+      if (dr) {
+        if (dr.x < bMinX) bMinX = dr.x;
+        if (dr.y < bMinY) bMinY = dr.y;
+        if (dr.x + dr.width > bMaxX) bMaxX = dr.x + dr.width;
+        if (dr.y + dr.height > bMaxY) bMaxY = dr.y + dr.height;
+      } else {
+        bMinX = 0;
+        bMinY = 0;
+        bMaxX = dimensions.width;
+        bMaxY = dimensions.height;
+      }
+    }
+    if (Number.isFinite(bMinX) && Number.isFinite(bMaxX)) {
+      const padDoc = maxStyleMargin + 4;
+      styleScissor = docBoundsToViewportScissor(
+        {
+          minX: Math.max(0, bMinX - padDoc),
+          minY: Math.max(0, bMinY - padDoc),
+          maxX: Math.min(dimensions.width, bMaxX + padDoc),
+          maxY: Math.min(dimensions.height, bMaxY + padDoc),
+        },
+        transform,
+        dimensions.width,
+        dimensions.height,
+        viewportW,
+        viewportH,
+        dpr,
+        Math.ceil(maxStyleMargin * transform.zoom * dpr) + 6
+      );
+    }
+  }
 
   // 2. Determine whether custom blend mode requires routing styled output through Ping-Pong blit
   const modeCode = BLEND_MODE_MAP[layer.blendMode] ?? 0;
@@ -596,8 +791,15 @@ export function renderLayerWithStyles(
     gl.uniform1f(state.uStylesShadowSpreadLoc, (shadow.spread || 0) / 100);
   }
 
-  // 4. Draw fullscreen quad
+  // 4. Draw styled quad (scissored to populated layer bounds + style margin when available)
+  if (styleScissor) {
+    gl.enable(gl.SCISSOR_TEST);
+    gl.scissor(styleScissor.x, styleScissor.y, styleScissor.width, styleScissor.height);
+  }
   gl.drawArrays(gl.TRIANGLES, 0, 6);
+  if (styleScissor) {
+    gl.disable(gl.SCISSOR_TEST);
+  }
 
   // 5. If custom blend mode was routed to layerStylesOutFbo, composite onto parent Ping-Pong target
   if (needsCustomBlend && state.layerStylesOutFbo && target) {

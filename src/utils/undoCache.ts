@@ -12,7 +12,8 @@ import { serializeTileDeltas, serializeTileDeltasAsync, deserializeTileDeltas } 
 import { zlibAsync, unzlibAsync, yieldToMain } from './asyncCompression';
 
 export const MAX_RAM_UNDO_STEPS = 15;
-const MAX_DECOMPRESSED_UNDO_BYTES = 128 * 1024 * 1024;
+// Supports full-layer tile deltas on 600 DPI double spreads (e.g. 9922x7016 = ~550 MB uncompressed)
+const MAX_DECOMPRESSED_UNDO_BYTES = 768 * 1024 * 1024;
 
 export function isTauriEnvironment(): boolean {
   if (typeof window === 'undefined') return false;

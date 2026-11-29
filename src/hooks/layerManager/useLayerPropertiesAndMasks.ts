@@ -281,27 +281,36 @@ export function useLayerPropertiesAndMasks(
   }, [activeLayerIdRef, layersRef, recordLayerHistory, setLayers]);
 
   // Update mask thumbnail
-  const updateMaskThumbnail = useCallback((layerId: string, immediate: boolean = false) => {
-    const run = () => {
-      const target = layersRef.current.find((l) => l.id === layerId);
-      if (!target?.maskCanvas) return;
-      const thumb = createCanvasThumbnail(target.maskCanvas, false);
-      setLayers((prev) =>
-        prev.map((l) =>
-          l.id === layerId
-            ? { ...l, maskThumbnailUrl: thumb, maskVersion: (l.maskVersion || 0) + 1 }
-            : l
-        )
-      );
-      activeTileGridRef.current.notifyChange(true);
-    };
+  const updateMaskThumbnail = useCallback(
+    (layerId: string, immediate: boolean = false, skipVersionBump: boolean = false) => {
+      const run = () => {
+        const target = layersRef.current.find((l) => l.id === layerId);
+        if (!target?.maskCanvas) return;
+        const thumb = createCanvasThumbnail(target.maskCanvas, false);
+        setLayers((prev) =>
+          prev.map((l) =>
+            l.id === layerId
+              ? {
+                  ...l,
+                  maskThumbnailUrl: thumb,
+                  maskVersion: skipVersionBump ? l.maskVersion || 0 : (l.maskVersion || 0) + 1,
+                }
+              : l
+          )
+        );
+        if (!skipVersionBump) {
+          activeTileGridRef.current.notifyChange(true);
+        }
+      };
 
-    if (immediate) {
-      run();
-    } else {
-      setTimeout(run, 150);
-    }
-  }, [activeTileGridRef, layersRef, setLayers]);
+      if (immediate) {
+        run();
+      } else {
+        setTimeout(run, 150);
+      }
+    },
+    [activeTileGridRef, layersRef, setLayers]
+  );
 
   // Add non-destructive adjustment layer
   const addAdjustmentLayer = useCallback(

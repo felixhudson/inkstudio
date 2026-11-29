@@ -1,4 +1,4 @@
-import { BlendMode, CanvasDimensions, isFolderLikeLayer } from '../../types/editor';
+import { BlendMode, CanvasDimensions, ComicFrame, isFolderLikeLayer } from '../../types/editor';
 import { buildFrameBorderTriangles, triangulatePolygon } from '../frameEngine';
 import { SparseTileGrid } from '../tileEngine';
 import { parseHexColor } from './bounds';
@@ -7,9 +7,15 @@ import {
   drawFramePolygonTriangles,
   renderAdjustmentLayer,
 } from './effectsPass';
-import { ensureFolderPingPong } from './fboManager';
+import {
+  copyFboSurface,
+  createFboSurface,
+  ensureFboSurfaceSize,
+  ensureFolderPingPong,
+} from './fboManager';
 import { renderLayerWithStyles, renderSingleLayer } from './layerRenderer';
-import { flattenLayerTreeToUnits } from './layerTree';
+import { flattenLayerTreeToUnits, partitionUnitsForActiveLayer } from './layerTree';
+import { serializeUnitSignature } from './stackCache';
 import { hasActiveLayerStyles } from './shaders/effectShaders';
 import {
   CompositingUnit,
@@ -19,6 +25,410 @@ import {
   PingPongTarget,
   ViewportTransform,
 } from './types';
+
+// WeakMap geometry caches eliminate O(n^2) ear-clipping & border triangulation on every frame
+const frameFillTriCache = new WeakMap<Array<{ x: number; y: number }>, Float32Array>();
+const frameBorderTriCache = new WeakMap<Array<{ x: number; y: number }>, Map<number, Float32Array>>();
+const framesBoundsCache = new WeakMap<ComicFrame[], DocumentBounds>();
+
+function getCachedFrameFillVerts(polygon: Array<{ x: number; y: number }>): Float32Array {
+  let verts = frameFillTriCache.get(polygon);
+  if (!verts) {
+    verts = triangulatePolygon(polygon);
+    frameFillTriCache.set(polygon, verts);
+  }
+  return verts;
+}
+
+function getCachedFrameBorderVerts(
+  polygon: Array<{ x: number; y: number }>,
+  borderWidth: number
+): Float32Array {
+  let byWidth = frameBorderTriCache.get(polygon);
+  if (!byWidth) {
+    byWidth = new Map();
+    frameBorderTriCache.set(polygon, byWidth);
+  }
+  let verts = byWidth.get(borderWidth);
+  if (!verts) {
+    verts = buildFrameBorderTriangles(polygon, borderWidth);
+    byWidth.set(borderWidth, verts);
+  }
+  return verts;
+}
+
+function getCachedFramesUnionBounds(frames: ComicFrame[]): DocumentBounds | null {
+  let cached = framesBoundsCache.get(frames);
+  if (cached) return cached;
+  let minX = Infinity;
+  let minY = Infinity;
+  let maxX = -Infinity;
+  let maxY = -Infinity;
+  let maxBorder = 0;
+  for (let i = 0; i < frames.length; i++) {
+    const f = frames[i];
+    if (!f.polygon || f.polygon.length < 3) continue;
+    const bw = f.borderWidth || 3;
+    if (bw > maxBorder) maxBorder = bw;
+    for (let j = 0; j < f.polygon.length; j++) {
+      const pt = f.polygon[j];
+      if (pt.x < minX) minX = pt.x;
+      if (pt.y < minY) minY = pt.y;
+      if (pt.x > maxX) maxX = pt.x;
+      if (pt.y > maxY) maxY = pt.y;
+    }
+  }
+  if (!Number.isFinite(minX) || !Number.isFinite(maxX)) return null;
+  const pad = Math.ceil(maxBorder) + 4;
+  cached = {
+    minX: Math.floor(minX - pad),
+    minY: Math.floor(minY - pad),
+    maxX: Math.ceil(maxX + pad),
+    maxY: Math.ceil(maxY + pad),
+  };
+  framesBoundsCache.set(frames, cached);
+  return cached;
+}
+
+/**
+ * Renders child nodes of an isolated folder or manga frame-folder into `folderTarget`,
+ * applying intra-folder below/active/above stack caching when the user is actively drawing
+ * on a child layer inside the folder (eliminating re-rendering of sibling layers every frame!).
+ */
+function renderFolderChildrenWithCache(
+  state: CompositorState,
+  gl: WebGL2RenderingContext,
+  folderLayerId: string,
+  children: LayerTreeNode[],
+  dimensions: CanvasDimensions,
+  grid: SparseTileGrid,
+  frustum: DocumentBounds,
+  viewportW: number,
+  viewportH: number,
+  transform: ViewportTransform,
+  dpr: number,
+  folderTarget: PingPongTarget,
+  depth: number,
+  canUseFolderCache: boolean
+): void {
+  const opts = state.currentOptions;
+  const activeLayerId = opts?.activeLayerId ?? opts?.activeDraftLayerId ?? null;
+  const allowCache =
+    canUseFolderCache &&
+    !state.isCameraMoving &&
+    depth === 0 &&
+    Boolean(activeLayerId) &&
+    activeLayerId !== folderLayerId &&
+    !opts?.bypassStackCache &&
+    children.length > 1;
+
+  if (!allowCache) {
+    folderTarget.activeIndex = 0;
+    const childSurf = folderTarget.surfaces[0];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, childSurf.fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    gl.disable(gl.STENCIL_TEST);
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    if (children.length > 0) {
+      renderNodeList(
+        state,
+        gl,
+        children,
+        dimensions,
+        grid,
+        frustum,
+        viewportW,
+        viewportH,
+        transform,
+        dpr,
+        folderTarget,
+        depth + 1,
+        1.0
+      );
+    }
+    return;
+  }
+
+  const childUnits = flattenLayerTreeToUnits(children, 1.0);
+  const childPartition = partitionUnitsForActiveLayer(childUnits, activeLayerId);
+  const hasCacheableSiblings =
+    childPartition.activeUnit !== null &&
+    (childPartition.belowUnits.length > 0 || childPartition.aboveCachedUnits.length > 0);
+
+  if (!hasCacheableSiblings) {
+    folderTarget.activeIndex = 0;
+    const childSurf = folderTarget.surfaces[0];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, childSurf.fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    gl.disable(gl.STENCIL_TEST);
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    for (const u of childUnits) {
+      renderCompositingUnit(
+        state,
+        gl,
+        u,
+        dimensions,
+        grid,
+        frustum,
+        viewportW,
+        viewportH,
+        transform,
+        dpr,
+        folderTarget,
+        depth + 1,
+        false
+      );
+    }
+    return;
+  }
+
+  if (childPartition.belowUnits.length > 0 && !state.folderBelowCacheFbo) {
+    state.folderBelowCacheFbo = createFboSurface(gl, false);
+  }
+  if (childPartition.aboveCachedUnits.length > 0 && !state.folderAboveCacheFbo) {
+    state.folderAboveCacheFbo = createFboSurface(gl, false);
+  }
+
+  const belowReady =
+    childPartition.belowUnits.length === 0 ||
+    Boolean(
+      state.folderBelowCacheFbo &&
+        ensureFboSurfaceSize(gl, state.folderBelowCacheFbo, viewportW, viewportH)
+    );
+  const aboveReady =
+    childPartition.aboveCachedUnits.length === 0 ||
+    Boolean(
+      state.folderAboveCacheFbo &&
+        ensureFboSurfaceSize(gl, state.folderAboveCacheFbo, viewportW, viewportH)
+    );
+
+  if (!belowReady || !aboveReady) {
+    folderTarget.activeIndex = 0;
+    const childSurf = folderTarget.surfaces[0];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, childSurf.fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    gl.disable(gl.STENCIL_TEST);
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    for (const u of childUnits) {
+      renderCompositingUnit(
+        state,
+        gl,
+        u,
+        dimensions,
+        grid,
+        frustum,
+        viewportW,
+        viewportH,
+        transform,
+        dpr,
+        folderTarget,
+        depth + 1,
+        false
+      );
+    }
+    return;
+  }
+
+  const getLayerVer = (id: string) =>
+    typeof grid.getLayerVersion === 'function' ? grid.getLayerVersion(id) : 0;
+  const getMaskEpoch = (id: string) => state.maskInvalidationEpochs.get(id) ?? 0;
+  const gridId = typeof grid.getGridId === 'function' ? grid.getGridId() : 0;
+  const gridEpoch = typeof grid.getGridEpoch === 'function' ? grid.getGridEpoch() : 0;
+  const commonSig =
+    `fld:${folderLayerId}|${viewportW}x${viewportH}@${dpr}|${dimensions.width}x${dimensions.height}@${dimensions.dpi ?? 600}|` +
+    `${transform.pan.x},${transform.pan.y},${transform.zoom},${transform.rotation},${transform.flipX ? 1 : 0},${transform.flipY ? 1 : 0}|` +
+    `g:${gridId}:${gridEpoch}|cm:${opts?.colorMode ?? 'color'}`;
+
+  let folderBelowSig = '';
+  let folderBelowDirty = false;
+  if (childPartition.belowUnits.length > 0) {
+    const sigs = childPartition.belowUnits.map((u) =>
+      serializeUnitSignature(u, getLayerVer, getMaskEpoch)
+    );
+    folderBelowSig = `${commonSig}|below:[${sigs.join('||')}]`;
+    folderBelowDirty = folderBelowSig !== state.folderCacheBelowSig;
+  }
+
+  let folderAboveSig = '';
+  let folderAboveDirty = false;
+  if (childPartition.aboveCachedUnits.length > 0) {
+    const sigs = childPartition.aboveCachedUnits.map((u) =>
+      serializeUnitSignature(u, getLayerVer, getMaskEpoch)
+    );
+    folderAboveSig = `${commonSig}|strat:${childPartition.aboveStrategy}:${childPartition.aboveCacheBlendMode}|above:[${sigs.join('||')}]`;
+    folderAboveDirty = folderAboveSig !== state.folderCacheAboveSig;
+  }
+
+  // 1. Rebuild folderAboveCacheFbo only when upper siblings changed
+  if (folderAboveDirty && state.folderAboveCacheFbo) {
+    folderTarget.activeIndex = 0;
+    const surf = folderTarget.surfaces[0];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, surf.fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    gl.disable(gl.STENCIL_TEST);
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+
+    const overrideRootBlend = childPartition.aboveStrategy === 'baked-single-blend';
+    for (const u of childPartition.aboveCachedUnits) {
+      renderCompositingUnit(
+        state,
+        gl,
+        u,
+        dimensions,
+        grid,
+        frustum,
+        viewportW,
+        viewportH,
+        transform,
+        dpr,
+        folderTarget,
+        depth + 1,
+        overrideRootBlend
+      );
+    }
+    copyFboSurface(
+      state,
+      gl,
+      folderTarget.surfaces[folderTarget.activeIndex],
+      state.folderAboveCacheFbo,
+      viewportW,
+      viewportH,
+      false
+    );
+    state.folderCacheAboveSig = folderAboveSig;
+    state.folderCacheStats.aboveRebuilds++;
+  }
+
+  // 2. Populate folderTarget with below siblings (cached blit or rebuild)
+  if (childPartition.belowUnits.length === 0) {
+    folderTarget.activeIndex = 0;
+    const surf = folderTarget.surfaces[0];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, surf.fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    gl.disable(gl.STENCIL_TEST);
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+    if (!folderAboveDirty && childPartition.aboveCachedUnits.length > 0) {
+      state.folderCacheStats.cacheHits++;
+    }
+  } else if (folderBelowDirty && state.folderBelowCacheFbo) {
+    folderTarget.activeIndex = 0;
+    const surf = folderTarget.surfaces[0];
+    gl.bindFramebuffer(gl.FRAMEBUFFER, surf.fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    gl.disable(gl.STENCIL_TEST);
+    gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
+
+    for (const u of childPartition.belowUnits) {
+      renderCompositingUnit(
+        state,
+        gl,
+        u,
+        dimensions,
+        grid,
+        frustum,
+        viewportW,
+        viewportH,
+        transform,
+        dpr,
+        folderTarget,
+        depth + 1,
+        false
+      );
+    }
+    copyFboSurface(
+      state,
+      gl,
+      folderTarget.surfaces[folderTarget.activeIndex],
+      state.folderBelowCacheFbo,
+      viewportW,
+      viewportH,
+      false
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, folderTarget.surfaces[folderTarget.activeIndex].fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    state.folderCacheBelowSig = folderBelowSig;
+    state.folderCacheStats.belowRebuilds++;
+  } else if (state.folderBelowCacheFbo) {
+    folderTarget.activeIndex = 0;
+    copyFboSurface(
+      state,
+      gl,
+      state.folderBelowCacheFbo,
+      folderTarget.surfaces[0],
+      viewportW,
+      viewportH,
+      false
+    );
+    gl.bindFramebuffer(gl.FRAMEBUFFER, folderTarget.surfaces[0].fbo);
+    gl.viewport(0, 0, viewportW, viewportH);
+    if (!folderAboveDirty) {
+      state.folderCacheStats.cacheHits++;
+    }
+  }
+
+  // 3. Render active child unit (+ live activeDraftCanvas in-stack!)
+  if (childPartition.activeUnit) {
+    renderCompositingUnit(
+      state,
+      gl,
+      childPartition.activeUnit,
+      dimensions,
+      grid,
+      frustum,
+      viewportW,
+      viewportH,
+      transform,
+      dpr,
+      folderTarget,
+      depth + 1,
+      false
+    );
+  }
+
+  // 4. Render any dynamic non-associative upper siblings
+  for (const u of childPartition.aboveDynamicUnits) {
+    renderCompositingUnit(
+      state,
+      gl,
+      u,
+      dimensions,
+      grid,
+      frustum,
+      viewportW,
+      viewportH,
+      transform,
+      dpr,
+      folderTarget,
+      depth + 1,
+      false
+    );
+  }
+
+  // 5. Composite baked folderAboveCacheFbo in 1 blit pass
+  if (childPartition.aboveCachedUnits.length > 0 && state.folderAboveCacheFbo) {
+    const aboveBlend: BlendMode =
+      childPartition.aboveStrategy === 'baked-single-blend'
+        ? childPartition.aboveCacheBlendMode
+        : 'normal';
+    blitFolderTexture(
+      state,
+      gl,
+      state.folderAboveCacheFbo.texture,
+      aboveBlend,
+      1.0,
+      viewportW,
+      viewportH,
+      folderTarget,
+      false
+    );
+  }
+}
 
 /**
  * Renders a single atomic CompositingUnit (an isolated folder, adjustment layer, or base + clipped group)
@@ -50,37 +460,54 @@ export function renderCompositingUnit(
   }
 
   if (baseLayer.type === 'frame-folder') {
+    const rawFrames = baseLayer.comicFrames || [];
+    const frames = rawFrames.filter((f) => f.polygon.length >= 3);
+    const shouldClip = frames.length > 0 && frames.some((f) => f.clipChildren !== false);
+
+    // Frustum cull completely off-screen manga frame folders and intersect child frustum to panel bounds!
+    let childFrustum = frustum;
+    if (shouldClip && frames.length > 0) {
+      const framesBounds = getCachedFramesUnionBounds(rawFrames);
+      if (framesBounds) {
+        if (
+          framesBounds.maxX <= frustum.minX ||
+          framesBounds.minX >= frustum.maxX ||
+          framesBounds.maxY <= frustum.minY ||
+          framesBounds.minY >= frustum.maxY
+        ) {
+          return;
+        }
+        childFrustum = {
+          minX: Math.max(frustum.minX, framesBounds.minX),
+          minY: Math.max(frustum.minY, framesBounds.minY),
+          maxX: Math.min(frustum.maxX, framesBounds.maxX),
+          maxY: Math.min(frustum.maxY, framesBounds.maxY),
+        };
+      }
+    }
+
     const folderTarget = ensureFolderPingPong(state, gl, depth, viewportW, viewportH);
     if (!folderTarget) return;
 
-    const frames = (baseLayer.comicFrames || []).filter((f) => f.polygon.length >= 3);
-
-    // 1. Render nested child layers into folderTarget.surfaces[0] cleanly (no stencil conflict with child clipping masks)
-    folderTarget.activeIndex = 0;
-    const childSurf = folderTarget.surfaces[0];
-    gl.bindFramebuffer(gl.FRAMEBUFFER, childSurf.fbo);
-    gl.viewport(0, 0, viewportW, viewportH);
-    gl.disable(gl.STENCIL_TEST);
-    gl.clearColor(0.0, 0.0, 0.0, 0.0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
-
-    if (baseNode.children.length > 0) {
-      renderNodeList(
-        state,
-        gl,
-        baseNode.children,
-        dimensions,
-        grid,
-        frustum,
-        viewportW,
-        viewportH,
-        transform,
-        dpr,
-        folderTarget,
-        depth + 1,
-        1.0
-      );
-    }
+    // 1. Render nested child layers into folderTarget (with intra-folder sibling stack caching!)
+    const activeLayerId = state.currentOptions?.activeLayerId ?? state.currentOptions?.activeDraftLayerId ?? null;
+    const isActiveFolder = Boolean(activeLayerId && unit.containedLayerIds.has(activeLayerId));
+    renderFolderChildrenWithCache(
+      state,
+      gl,
+      baseLayer.id,
+      baseNode.children,
+      dimensions,
+      grid,
+      childFrustum,
+      viewportW,
+      viewportH,
+      transform,
+      dpr,
+      folderTarget,
+      depth,
+      isActiveFolder
+    );
 
     const renderedChildrenTex = folderTarget.surfaces[folderTarget.activeIndex].texture;
     const outIdx: 0 | 1 = folderTarget.activeIndex === 0 ? 1 : 0;
@@ -92,8 +519,6 @@ export function renderCompositingUnit(
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
-    const shouldClip = frames.length > 0 && frames.some((f) => f.clipChildren !== false);
-
     if (frames.length > 0 && state.framePolyProgram && state.framePolyBuffer) {
       // 2. Write frame polygon interiors into stencil buffer (and optional background fill)
       if (shouldClip) {
@@ -104,7 +529,7 @@ export function renderCompositingUnit(
       }
 
       for (const frame of frames) {
-        const fillVerts = triangulatePolygon(frame.polygon);
+        const fillVerts = getCachedFrameFillVerts(frame.polygon);
         if (fillVerts.length < 6) continue;
         const doFill = frame.fillBackground !== false;
         if (!doFill) {
@@ -152,9 +577,9 @@ export function renderCompositingUnit(
       gl.stencilMask(0xFF);
       gl.disable(gl.STENCIL_TEST);
 
-      // 4. Draw crisp frame borders ON TOP of clipped folder contents
+      // 4. Draw crisp frame borders ON TOP of clipped folder contents (cached geometry)
       for (const frame of frames) {
-        const borderVerts = buildFrameBorderTriangles(frame.polygon, frame.borderWidth || 3);
+        const borderVerts = getCachedFrameBorderVerts(frame.polygon, frame.borderWidth || 3);
         if (borderVerts.length < 6) continue;
         const [sr, sg, sb] = parseHexColor(frame.strokeColor || '#000000');
         drawFramePolygonTriangles(
@@ -200,17 +625,12 @@ export function renderCompositingUnit(
     const folderTarget = ensureFolderPingPong(state, gl, depth, viewportW, viewportH);
     if (!folderTarget) return;
 
-    folderTarget.activeIndex = 0;
-    const folderSurf = folderTarget.surfaces[0];
-    gl.bindFramebuffer(gl.FRAMEBUFFER, folderSurf.fbo);
-    gl.viewport(0, 0, viewportW, viewportH);
-    gl.disable(gl.STENCIL_TEST);
-    gl.clearColor(0.0, 0.0, 0.0, 0.0);
-    gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
-
-    renderNodeList(
+    const activeLayerId = state.currentOptions?.activeLayerId ?? state.currentOptions?.activeDraftLayerId ?? null;
+    const isActiveFolder = Boolean(activeLayerId && unit.containedLayerIds.has(activeLayerId));
+    renderFolderChildrenWithCache(
       state,
       gl,
+      baseLayer.id,
       baseNode.children,
       dimensions,
       grid,
@@ -220,8 +640,8 @@ export function renderCompositingUnit(
       transform,
       dpr,
       folderTarget,
-      depth + 1,
-      1.0
+      depth,
+      isActiveFolder
     );
 
     // Restore parent target framebuffer and blit isolated folder result

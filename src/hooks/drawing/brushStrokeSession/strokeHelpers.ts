@@ -7,7 +7,12 @@ import {
   LayerItem,
 } from '../../../types/editor';
 import { TILE_SIZE } from '../../../utils/tileEngine';
-import { calculateStrokeWidth, screenToCanvas, get2DContext } from '../../../utils/canvasUtils';
+import {
+  calculateStrokeWidth,
+  screenToCanvas,
+  get2DContext,
+  getGpu2DContext,
+} from '../../../utils/canvasUtils';
 import { enforceColorMode } from '../../../utils/colorUtils';
 import {
   BrushRenderOptions,
@@ -42,12 +47,18 @@ export function clearPredictedCanvasSurface(
   if (!state.isPredictedCanvasDirty) return;
   const pCanvas = getPredictedCanvas();
   if (pCanvas) {
-    const pCtx = get2DContext(pCanvas);
+    const pCtx = getGpu2DContext(pCanvas);
     if (pCtx) {
       pCtx.resetTransform();
-      pCtx.clearRect(0, 0, pCanvas.width, pCanvas.height);
+      const dirty = state.predictedDirtyBounds;
+      if (dirty && dirty.width > 0 && dirty.height > 0) {
+        pCtx.clearRect(dirty.x, dirty.y, dirty.width, dirty.height);
+      } else {
+        pCtx.clearRect(0, 0, pCanvas.width, pCanvas.height);
+      }
     }
   }
+  state.predictedDirtyBounds = null;
   state.isPredictedCanvasDirty = false;
 }
 
@@ -203,7 +214,7 @@ export function abortActiveStrokeSession(
     | undefined;
   let clearedActiveDraft = false;
   if (draftCanvas) {
-    const dCtx = get2DContext(draftCanvas);
+    const dCtx = getGpu2DContext(draftCanvas);
     if (dCtx) {
       if (draftCanvas.__clipSaved) {
         try {

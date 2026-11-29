@@ -282,7 +282,10 @@ export const DEFAULT_COMMAND_BAR_IDS: CommandActionId[] = [
   'toggle-quick-brushes',
 ];
 
-export const DEFAULT_QUICK_BRUSH_IDS: BrushPresetId[] = [
+export const DEFAULT_QUICK_BRUSH_IDS: BrushPresetId[] = [];
+
+/** Pre-added brushes that shipped before Quick Brush Panel defaulted to empty */
+export const LEGACY_DEFAULT_QUICK_BRUSH_IDS: BrushPresetId[] = [
   'g-pen',
   'real-g-pen',
   'pencil-hb-2b',
@@ -293,6 +296,13 @@ export const DEFAULT_QUICK_BRUSH_IDS: BrushPresetId[] = [
   'impasto-bristle-oil',
   'dry-bristle-rake',
 ];
+
+function isLegacyDefaultQuickBrushIds(brushIds: BrushPresetId[]): boolean {
+  return (
+    brushIds.length === LEGACY_DEFAULT_QUICK_BRUSH_IDS.length &&
+    brushIds.every((id, idx) => id === LEGACY_DEFAULT_QUICK_BRUSH_IDS[idx])
+  );
+}
 
 export function createDefaultQuickBrushPanelState(): QuickBrushPanelState {
   return {
@@ -1426,6 +1436,7 @@ export function createDefaultPersistedWorkspace(): PersistedWorkspaceState {
     navigatorPreviewMode: 'color',
     navigatorSplitRatio: DEFAULT_NAVIGATOR_SPLIT_RATIO,
     migratedPanels: [...AUTO_MIGRATED_PANELS],
+    migratedQuickBrushDefaults: true,
   };
 }
 
@@ -1471,7 +1482,18 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
     const quickAccessItems = sanitizeQuickAccessItems(parsed.quickAccessItems);
     const quickAccessViewMode: QuickAccessViewMode =
       parsed.quickAccessViewMode === 'list' ? 'list' : 'grid';
-    const quickBrushPanel = sanitizeQuickBrushPanelState(parsed.quickBrushPanel);
+    let quickBrushPanel = sanitizeQuickBrushPanelState(parsed.quickBrushPanel);
+    const alreadyMigratedQuickBrushDefaults = parsed.migratedQuickBrushDefaults === true;
+    let shouldPersistMigration = false;
+    if (!alreadyMigratedQuickBrushDefaults) {
+      if (isLegacyDefaultQuickBrushIds(quickBrushPanel.brushIds)) {
+        quickBrushPanel = {
+          ...quickBrushPanel,
+          brushIds: [],
+        };
+      }
+      shouldPersistMigration = true;
+    }
     const commandBarIds = sanitizeCommandBarIds(parsed.commandBarIds);
     const navigatorPreviewMode: NavigatorPreviewMode =
       parsed.navigatorPreviewMode === 'bw' || parsed.navigatorPreviewMode === 'split'
@@ -1482,7 +1504,7 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
         ? clampNavigatorSplitRatio(parsed.navigatorSplitRatio)
         : DEFAULT_NAVIGATOR_SPLIT_RATIO;
 
-    return {
+    const result: PersistedWorkspaceState = {
       version: 1,
       activePreset,
       layout,
@@ -1497,7 +1519,14 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
       navigatorPreviewMode,
       navigatorSplitRatio,
       migratedPanels: Array.from(existingMigrated),
+      migratedQuickBrushDefaults: true,
     };
+
+    if (shouldPersistMigration) {
+      saveWorkspaceState(result);
+    }
+
+    return result;
   } catch {
     return fallback;
   }

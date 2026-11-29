@@ -48,6 +48,9 @@ const CODE_SELECTIVE_UNDO: u8 = 0x06;
 const CODE_BRUSH_ASSET_DATA: u8 = 0x07;
 const CODE_BRUSH_ASSET_REQUEST: u8 = 0x08;
 const CODE_LAYER_MASK_DATA: u8 = 0x09;
+const CODE_CAMERA_SYNC: u8 = 0x0a;
+
+const MAX_CHAT_MESSAGE_CHARS: usize = 1000;
 
 const TILE_CODEC_EMPTY: u8 = 0;
 const TILE_CODEC_RAW: u8 = 1;
@@ -1651,8 +1654,56 @@ impl RoomState {
                 HandleTextOutcome::None
             }
 
-            // Ephemeral messages: monotonic seq stamped, broadcast immediately, not logged
-            "CURSOR_MOVE" | "CANVAS_PING" => {
+            "CHAT_MESSAGE" => {
+                let Some(peer) = self.peers.get(&client_id).cloned() else {
+                    self.send_access_denied(
+                        client_id,
+                        "FORBIDDEN",
+                        "Must join room before sending chat messages",
+                        None,
+                    );
+                    return HandleTextOutcome::None;
+                };
+                let Some(raw_text) = obj.get("text").and_then(|v| v.as_str()) else {
+                    return HandleTextOutcome::None;
+                };
+                let normalized = raw_text.replace("\r\n", "\n");
+                let clean_text: String = normalized
+                    .trim()
+                    .chars()
+                    .take(MAX_CHAT_MESSAGE_CHARS)
+                    .collect();
+                if clean_text.is_empty() {
+                    return HandleTextOutcome::None;
+                }
+                obj.insert("text".to_string(), serde_json::Value::String(clean_text));
+                obj.insert(
+                    "senderId".to_string(),
+                    serde_json::Value::String(peer.id.clone()),
+                );
+                obj.insert(
+                    "senderName".to_string(),
+                    serde_json::Value::String(peer.name.clone()),
+                );
+                if let Some(color) = peer.raw.get("color").and_then(|v| v.as_str()) {
+                    obj.insert(
+                        "senderColor".to_string(),
+                        serde_json::Value::String(color.to_string()),
+                    );
+                }
+                self.commit_and_broadcast_text(client_id, obj, true);
+                HandleTextOutcome::None
+            }
+
+            // Ephemeral read-only collaboration events (allowed for Host, Editor, and Viewer)
+            "CURSOR_MOVE" | "CANVAS_PING" | "CAMERA_SYNC_REQUEST" | "BRUSH_REQUEST"
+            | "BRUSH_SHARE" => {
+                if !self.peers.contains_key(&client_id)
+                    && msg_type != "CURSOR_MOVE"
+                    && msg_type != "CANVAS_PING"
+                {
+                    return HandleTextOutcome::None;
+                }
                 self.commit_and_broadcast_text(client_id, obj, false);
                 HandleTextOutcome::None
             }
@@ -1688,7 +1739,7 @@ impl RoomState {
             return;
         }
         let code = bin[2];
-        if !(CODE_STROKE_START..=CODE_LAYER_MASK_DATA).contains(&code) {
+        if !(CODE_STROKE_START..=CODE_CAMERA_SYNC).contains(&code) {
             return;
         }
         let payload_len = u32::from_le_bytes([bin[7], bin[8], bin[9], bin[10]]) as usize;
@@ -1785,12 +1836,14 @@ impl RoomState {
                 ParsedBinary::Ephemeral
             }
             CODE_BRUSH_ASSET_DATA => {
-                if self.can_mutate_canvas(client_id).is_err() {
+                if !self.peers.contains_key(&client_id) {
                     return;
                 }
                 ParsedBinary::LoggedOther
             }
-            CODE_CURSOR_MOVE | CODE_BRUSH_ASSET_REQUEST => ParsedBinary::Ephemeral,
+            CODE_CURSOR_MOVE | CODE_BRUSH_ASSET_REQUEST | CODE_CAMERA_SYNC => {
+                ParsedBinary::Ephemeral
+            }
             _ => return,
         };
 
@@ -4320,5 +4373,139 @@ mod tests {
                 .clone(),
         );
         assert!(!room.banned_peer_ids.contains("alice"));
+    }
+
+    #[test]
+    fn room_chat_follow_camera_and_brush_share_work_for_editors_and_viewers() {
+        let mut room = RoomState::new("Lesson".to_string());
+        let (host_tx, mut rx_host) = mpsc::channel::<Message>(64);
+        let (viewer_tx, mut rx_viewer) = mpsc::channel::<Message>(64);
+        let (unjoined_tx, mut rx_unjoined) = mpsc::channel::<Message>(16);
+
+        for (cid, tx) in [(1usize, host_tx), (2usize, viewer_tx), (3usize, unjoined_tx)] {
+            room.clients.insert(
+                cid,
+                ClientHandle {
+                    tx,
+                    kick: Arc::new(Notify::new()),
+                    live: true,
+                    sync_in_progress: false,
+                },
+            );
+        }
+
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "sensei", "name": "Sensei", "color": "#3b82f6", "isHost": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            2,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "student", "name": "Student", "color": "#10b981", "isHost": false }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        // Demote student to Viewer
+        room.handle_text_object(
+            1,
+            serde_json::json!({ "type": "PEER_ROLE_UPDATE", "targetPeerId": "student", "role": "viewer" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        assert_eq!(room.client_role(2), PeerRole::Viewer);
+        while rx_host.try_recv().is_ok() {}
+        while rx_viewer.try_recv().is_ok() {}
+        while rx_unjoined.try_recv().is_ok() {}
+
+        // 1. Unjoined socket cannot spam CHAT_MESSAGE
+        room.handle_text_object(
+            3,
+            serde_json::json!({ "type": "CHAT_MESSAGE", "id": "bad", "text": "spam" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let Message::Text(denied_chat) = rx_unjoined.try_recv().unwrap() else {
+            panic!("expected ACCESS_DENIED for unjoined chat");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&denied_chat).unwrap()["code"],
+            "FORBIDDEN"
+        );
+
+        // 2. Viewer sends CHAT_MESSAGE with spoofed senderName -> server stamps authoritative identity & relays
+        room.handle_text_object(
+            2,
+            serde_json::json!({
+                "type": "CHAT_MESSAGE",
+                "id": "chat-1",
+                "senderName": "SpoofedName",
+                "text": "  Great brush stroke!  ",
+                "timestamp": 1700000000000u64
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let Message::Text(relayed_chat) = rx_host.try_recv().unwrap() else {
+            panic!("expected relayed CHAT_MESSAGE");
+        };
+        let chat_json: serde_json::Value = serde_json::from_str(&relayed_chat).unwrap();
+        assert_eq!(chat_json["type"], "CHAT_MESSAGE");
+        assert_eq!(chat_json["senderId"], "student");
+        assert_eq!(chat_json["senderName"], "Student");
+        assert_eq!(chat_json["senderColor"], "#10b981");
+        assert_eq!(chat_json["text"], "Great brush stroke!");
+
+        // 3. Binary CODE_CAMERA_SYNC is accepted & relayed ephemerally (not stored in op_log)
+        let log_len_before = room.op_log.len();
+        let mut cam_pkt = vec![0u8; BINARY_HEADER_BYTES + 25];
+        cam_pkt[0] = BINARY_MAGIC_0;
+        cam_pkt[1] = BINARY_MAGIC_1;
+        cam_pkt[2] = CODE_CAMERA_SYNC;
+        cam_pkt[7..11].copy_from_slice(&(25u32).to_le_bytes());
+        room.handle_binary_frame(1, cam_pkt);
+        assert_eq!(room.op_log.len(), log_len_before);
+        let Message::Binary(relayed_cam) = rx_viewer.try_recv().unwrap() else {
+            panic!("expected relayed CODE_CAMERA_SYNC");
+        };
+        assert_eq!(relayed_cam[2], CODE_CAMERA_SYNC);
+
+        // 4. Viewer sends BRUSH_REQUEST and BRUSH_ASSET_DATA -> both accepted and relayed
+        room.handle_text_object(
+            2,
+            serde_json::json!({ "type": "BRUSH_REQUEST", "targetPeerId": "sensei" })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let Message::Text(relayed_req) = rx_host.try_recv().unwrap() else {
+            panic!("expected relayed BRUSH_REQUEST");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&relayed_req).unwrap()["type"],
+            "BRUSH_REQUEST"
+        );
+
+        let mut asset_pkt = vec![0u8; BINARY_HEADER_BYTES + 12];
+        asset_pkt[0] = BINARY_MAGIC_0;
+        asset_pkt[1] = BINARY_MAGIC_1;
+        asset_pkt[2] = CODE_BRUSH_ASSET_DATA;
+        asset_pkt[7..11].copy_from_slice(&(12u32).to_le_bytes());
+        room.handle_binary_frame(2, asset_pkt);
+        let Message::Binary(relayed_asset) = rx_host.try_recv().unwrap() else {
+            panic!("expected relayed CODE_BRUSH_ASSET_DATA from viewer");
+        };
+        assert_eq!(relayed_asset[2], CODE_BRUSH_ASSET_DATA);
     }
 }

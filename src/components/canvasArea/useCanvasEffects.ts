@@ -266,34 +266,59 @@ export function useCanvasEffects({
     brushSettings.preset,
   ]);
 
+  const shouldHideCursorRing =
+    isSpaceDown ||
+    isPanning ||
+    isRotating ||
+    isZoomDragging ||
+    isRotateModifier ||
+    isResizingBrush ||
+    heldModifierAction === 'brush-size' ||
+    heldModifierAction === 'pan' ||
+    heldModifierAction === 'rotate' ||
+    heldModifierAction === 'zoom-drag' ||
+    (tool !== 'brush' &&
+      tool !== 'decoration' &&
+      tool !== 'eraser' &&
+      tool !== 'liquify' &&
+      tool !== 'retouch' &&
+      tool !== 'select-pen' &&
+      tool !== 'select-eraser' &&
+      !isPaintUnfilled);
+  const shouldHideCursorRingRef = useRef(shouldHideCursorRing);
+  shouldHideCursorRingRef.current = shouldHideCursorRing;
+  const cursorToolRef = useRef(tool);
+  cursorToolRef.current = tool;
+
+  const showRingAtLocalPosRef = useRef<
+    ((x: number, y: number, tiltX?: number, tiltY?: number, twist?: number) => void) | null
+  >(null);
+
+  // Lightweight visibility toggle when Space/Shift/Alt/pan/rotate/tool changes (ZERO listener teardown!)
+  useEffect(() => {
+    if (!cursorRingRef.current) return;
+    if (shouldHideCursorRing) {
+      cursorRingRef.current.style.display = 'none';
+    } else if (lastPointerPosRef.current && showRingAtLocalPosRef.current) {
+      showRingAtLocalPosRef.current(lastPointerPosRef.current.x, lastPointerPosRef.current.y);
+    }
+  }, [shouldHideCursorRing, cursorRingRef, lastPointerPosRef]);
+
   useEffect(() => {
     const viewport = viewportRef.current;
     if (!viewport) return;
-
-    const shouldHideCursorRing =
-      isSpaceDown ||
-      isPanning ||
-      isRotating ||
-      isZoomDragging ||
-      isRotateModifier ||
-      isResizingBrush ||
-      heldModifierAction === 'brush-size' ||
-      heldModifierAction === 'pan' ||
-      heldModifierAction === 'rotate' ||
-      heldModifierAction === 'zoom-drag' ||
-      (tool !== 'brush' &&
-        tool !== 'decoration' &&
-        tool !== 'eraser' &&
-        tool !== 'liquify' &&
-        tool !== 'retouch' &&
-        tool !== 'select-pen' &&
-        tool !== 'select-eraser' &&
-        !isPaintUnfilled);
 
     let cachedRect: DOMRect | null = viewport.getBoundingClientRect();
     const updateRect = () => {
       if (viewport) cachedRect = viewport.getBoundingClientRect();
     };
+
+    let ringRafId: number | null = null;
+    let pendingRingX = 0;
+    let pendingRingY = 0;
+    let pendingTiltX: number | undefined;
+    let pendingTiltY: number | undefined;
+    let pendingTwist: number | undefined;
 
     const showRingAtLocalPos = (
       x: number,
@@ -355,15 +380,38 @@ export function useCanvasEffects({
         ring.style.display = 'block';
       }
     };
+    showRingAtLocalPosRef.current = showRingAtLocalPos;
 
-    // Immediately sync brush cursor ring visibility when Space/panning/tool state changes
-    if (cursorRingRef.current) {
-      if (shouldHideCursorRing) {
-        cursorRingRef.current.style.display = 'none';
-      } else if (lastPointerPosRef.current) {
-        showRingAtLocalPos(lastPointerPosRef.current.x, lastPointerPosRef.current.y);
+    const scheduleShowRing = (
+      x: number,
+      y: number,
+      tiltX?: number,
+      tiltY?: number,
+      twist?: number
+    ) => {
+      pendingRingX = x;
+      pendingRingY = y;
+      pendingTiltX = tiltX;
+      pendingTiltY = tiltY;
+      pendingTwist = twist;
+      if (ringRafId === null) {
+        if (typeof requestAnimationFrame === 'function') {
+          ringRafId = requestAnimationFrame(() => {
+            ringRafId = null;
+            if (shouldHideCursorRingRef.current) return;
+            showRingAtLocalPos(
+              pendingRingX,
+              pendingRingY,
+              pendingTiltX,
+              pendingTiltY,
+              pendingTwist
+            );
+          });
+        } else {
+          showRingAtLocalPos(x, y, tiltX, tiltY, twist);
+        }
       }
-    }
+    };
 
     window.addEventListener('resize', updateRect);
     window.addEventListener('scroll', updateRect, true);
@@ -376,7 +424,8 @@ export function useCanvasEffects({
       forceRefreshRect: boolean = false,
       tiltX?: number,
       tiltY?: number,
-      twist?: number
+      twist?: number,
+      immediate: boolean = false
     ) => {
       const ring = cursorRingRef.current;
       if (!ring) return;
@@ -397,35 +446,45 @@ export function useCanvasEffects({
 
       lastPointerPosRef.current = { x, y };
 
-      if (shouldHideCursorRing) {
+      if (shouldHideCursorRingRef.current) {
         ring.style.display = 'none';
         return;
       }
 
-      showRingAtLocalPos(x, y, tiltX, tiltY, twist);
+      if (immediate) {
+        showRingAtLocalPos(x, y, tiltX, tiltY, twist);
+      } else {
+        scheduleShowRing(x, y, tiltX, tiltY, twist);
+      }
     };
 
     const handleWindowPointerMove = (e: PointerEvent) => {
+      const curTool = cursorToolRef.current;
       if (
-        (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
+        (curTool === 'brush' || curTool === 'decoration' || curTool === 'eraser') &&
         shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
       ) {
         return;
       }
-      updateCursorRingCoords(e.clientX, e.clientY, false, e.tiltX, e.tiltY, e.twist);
+      updateCursorRingCoords(e.clientX, e.clientY, false, e.tiltX, e.tiltY, e.twist, false);
     };
 
     const handleViewportPointerEnterOrDown = (e: PointerEvent) => {
+      const curTool = cursorToolRef.current;
       if (
-        (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
+        (curTool === 'brush' || curTool === 'decoration' || curTool === 'eraser') &&
         shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
       ) {
         return;
       }
-      updateCursorRingCoords(e.clientX, e.clientY, true, e.tiltX, e.tiltY, e.twist);
+      updateCursorRingCoords(e.clientX, e.clientY, true, e.tiltX, e.tiltY, e.twist, true);
     };
 
     const handlePointerLeave = () => {
+      if (ringRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(ringRafId);
+        ringRafId = null;
+      }
       lastPointerPosRef.current = null;
       lastDirAnchorRef.current = null;
       hasDynamicDirRef.current = false;
@@ -453,11 +512,16 @@ export function useCanvasEffects({
         false,
         last.tiltX,
         last.tiltY,
-        last.twist
+        last.twist,
+        false
       );
     });
 
     return () => {
+      showRingAtLocalPosRef.current = null;
+      if (ringRafId !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(ringRafId);
+      }
       unsubscribeNativeTablet();
       window.removeEventListener('resize', updateRect);
       window.removeEventListener('scroll', updateRect, true);
@@ -467,7 +531,7 @@ export function useCanvasEffects({
       viewport.removeEventListener('pointerenter', handleViewportPointerEnterOrDown);
       viewport.removeEventListener('pointerleave', handlePointerLeave);
     };
-  }, [isSpaceDown, isPanning, isRotating, isZoomDragging, isRotateModifier, isResizingBrush, heldModifierAction, viewportRef, tool, isPaintUnfilled, hasOpenDocument]);
+  }, [viewportRef, hasOpenDocument]);
 
   // Dismiss quick palette on Escape and reset transient UI state on window blur / tab hide
   useEffect(() => {

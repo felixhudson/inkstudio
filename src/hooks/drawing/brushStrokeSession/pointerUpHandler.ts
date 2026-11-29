@@ -1,7 +1,7 @@
 import React from 'react';
 import { CanvasColorMode, VectorStroke } from '../../../types/editor';
 import { TileFormat } from '../../../utils/tileEngine';
-import { get2DContext, applyParametricTaper } from '../../../utils/canvasUtils';
+import { get2DContext, getGpu2DContext, applyParametricTaper } from '../../../utils/canvasUtils';
 import { computeClampedBakeDirtyRect } from '../../../engine/StrokePipeline';
 import { CubicBezierSegment } from '../../../engine/SplineGenerator';
 import { recoveryService } from '../../../services/recoveryService';
@@ -175,9 +175,17 @@ export function runPointerUp(
     const sampleIdx = Math.max(0, trail.length - 4);
     const pA = trail[sampleIdx];
     const pB = trail[trail.length - 1];
-    const dwellMs = Math.max(0, performance.now() - pB.t);
-    const dt = Math.max(1, pB.t - pA.t + dwellMs);
-    exitSpeed = Math.hypot(pB.x - pA.x, pB.y - pA.y) / dt;
+    // Match clock domain of trail timestamps (native Rust QPC uptime vs DOM performance.now())
+    const upTs =
+      e.timeStamp && Number.isFinite(e.timeStamp) && Math.abs(e.timeStamp - pB.t) < 60000
+        ? e.timeStamp
+        : performance.now();
+    const rawDwell = upTs - pB.t;
+    const dwellMs = rawDwell >= 0 && rawDwell < 10000 ? rawDwell : 0;
+    const dt = Math.max(1, Math.max(0, pB.t - pA.t) + dwellMs);
+    const safeZoom = Math.max(0.02, params.zoomRef.current || 1.0);
+    // Normalize exit speed to screen pixels / ms so 600 DPI zoomed-out manga pages match 100% zoom
+    exitSpeed = (Math.hypot(pB.x - pA.x, pB.y - pA.y) * safeZoom) / dt;
   }
 
   const hasActiveTaper = Boolean(bs.taper && bs.taper.inOutType !== 0);
@@ -211,7 +219,7 @@ export function runPointerUp(
     draftCanvas
   ) {
     state.deferredInitialDot = false;
-    const dCtx = get2DContext(draftCanvas);
+    const dCtx = getGpu2DContext(draftCanvas);
     if (dCtx) {
       const activeDrawCtx =
         state.isDualBrushStroke && state.dualPrimaryCanvas
@@ -386,7 +394,7 @@ export function runPointerUp(
     state.clearDraftRaf = null;
   }
   if (draftCanvas) {
-    const dCtx = get2DContext(draftCanvas);
+    const dCtx = getGpu2DContext(draftCanvas);
     if (dCtx) {
       if (draftCanvas.__clipSaved) {
         try {
@@ -478,11 +486,12 @@ export function runPointerUp(
   helpers.emitConstraintAxisChange(null);
 
   if (params.isMaskModeRef.current) {
-    params.onUpdateMaskThumbnailRef.current?.(currentLayerId);
-    grid.notifyChange(true);
+    // commitMaskModeStroke already bumped maskVersion and grid.notifyChange(true) already presented it;
+    // avoid double-bumping maskVersion which triggered a redundant second full-canvas mask upload!
+    params.onUpdateMaskThumbnailRef.current?.(currentLayerId, false, true);
   } else {
-    params.enqueueHistoryTask(() => {
-      params.onUpdateLayerThumbnail(currentLayerId);
-    });
+    // onUpdateLayerThumbnail is already debounced (900ms for >1MP canvases); invoke directly so
+    // flushPendingHistoryTasks() on rapid next pointerDown never blocks touchdown with thumbnail work!
+    params.onUpdateLayerThumbnail(currentLayerId);
   }
 }

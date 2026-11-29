@@ -719,6 +719,13 @@ export class TimelapseRecorderManager {
     let run: Promise<boolean> | null = null;
     run = (async (): Promise<boolean> => {
       try {
+        // Yield out of the synchronous React commit frame on large canvases so timelapse capture never hitches stroke commit
+        if (!force && dimensions.width * dimensions.height >= 12_000_000) {
+          await new Promise<void>((resolve) => setTimeout(resolve, 0));
+          if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
+            return false;
+          }
+        }
         const scale = Math.min(
           1,
           this.maxCaptureDim / Math.max(dimensions.width, dimensions.height)

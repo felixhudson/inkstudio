@@ -1,9 +1,20 @@
 import { CanvasColorMode } from './editor';
+import {
+  AppearanceConfig,
+  DEFAULT_APPEARANCE_CONFIG,
+  createAppearanceFromPreset,
+  migrateLegacyAccentToPigment,
+  normalizeHex6,
+  sanitizeAppearanceConfig,
+} from './appearance';
 import { safeLocalStorageSetItem } from '../utils/safeStorage';
 import {
   DEFAULT_INTERFACE_SCALE,
   clampInterfaceScale,
 } from '../utils/interfaceScale';
+
+export type { AppearanceConfig };
+export { DEFAULT_APPEARANCE_CONFIG };
 
 export type AnchorPosition =
   | 'center'
@@ -203,6 +214,7 @@ export interface AppSettings {
   modernAccent: ModernAccentColor;
   modernCustomColor: string;
   uiTone?: 'slate' | 'oled' | 'charcoal';
+  appearance: AppearanceConfig;
   interfaceScale: number;
   showCheckerboard: boolean;
   showCursorCoordinates: boolean;
@@ -268,6 +280,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   modernAccent: 'neutral',
   modernCustomColor: DEFAULT_ACCENT_HEX,
   uiTone: 'charcoal',
+  appearance: { ...DEFAULT_APPEARANCE_CONFIG },
   interfaceScale: DEFAULT_INTERFACE_SCALE,
   showCheckerboard: true,
   showCursorCoordinates: true,
@@ -439,6 +452,7 @@ export function loadAppSettings(): AppSettings {
     if (typeof localStorage === 'undefined' || typeof localStorage.getItem !== 'function') {
       return {
         ...DEFAULT_APP_SETTINGS,
+        appearance: { ...DEFAULT_APPEARANCE_CONFIG },
         shortcuts: {},
         modifierKeys: { ...DEFAULT_MODIFIER_KEY_SETTINGS },
         pressureCurve: {
@@ -470,6 +484,11 @@ export function loadAppSettings(): AppSettings {
       const validTone: 'slate' | 'oled' | 'charcoal' = ['slate', 'oled', 'charcoal'].includes(parsed.uiTone)
         ? parsed.uiTone
         : 'charcoal';
+      const validAppearance: AppearanceConfig = sanitizeAppearanceConfig(parsed.appearance, {
+        modernAccent: validAccent,
+        modernCustomColor: validCustomColor,
+        uiTone: validTone,
+      });
       const validInterfaceScale: number = clampInterfaceScale(parsed.interfaceScale);
       const validAutoOptimizePerformance: boolean =
         typeof parsed.autoOptimizePerformance === 'boolean'
@@ -614,6 +633,7 @@ export function loadAppSettings(): AppSettings {
         modernAccent: validAccent,
         modernCustomColor: validCustomColor,
         uiTone: validTone,
+        appearance: validAppearance,
         interfaceScale: validInterfaceScale,
         quickShapeEnabled: validQuickShapeEnabled,
         maxHistorySteps: validMaxHistorySteps,
@@ -649,6 +669,7 @@ export function loadAppSettings(): AppSettings {
     } else if (storedNickname) {
       return {
         ...DEFAULT_APP_SETTINGS,
+        appearance: { ...DEFAULT_APPEARANCE_CONFIG },
         userName: storedNickname,
         hasPromptedName: true,
         shortcuts: {},
@@ -664,12 +685,88 @@ export function loadAppSettings(): AppSettings {
   }
   return {
     ...DEFAULT_APP_SETTINGS,
+    appearance: { ...DEFAULT_APPEARANCE_CONFIG },
     shortcuts: {},
     modifierKeys: { ...DEFAULT_MODIFIER_KEY_SETTINGS },
     pressureCurve: {
       ...DEFAULT_PRESSURE_CURVE_SETTINGS,
       points: DEFAULT_PRESSURE_CURVE_SETTINGS.points.map(([x, y]) => [x, y] as PressureCurvePoint),
     },
+  };
+}
+
+/**
+ * Keeps legacy `modernAccent` / `modernCustomColor` / `uiTone` settings and the new
+ * `appearance` config bidirectionally synchronized while legacy settings UI still exists.
+ */
+export function reconcileAppearanceSettings(
+  prev: AppSettings,
+  next: AppSettings
+): AppSettings {
+  const appearanceChanged = next.appearance !== prev.appearance;
+  const legacyAccentChanged =
+    next.modernAccent !== prev.modernAccent || next.modernCustomColor !== prev.modernCustomColor;
+  const legacyToneChanged = next.uiTone !== prev.uiTone;
+
+  if (!appearanceChanged && (legacyAccentChanged || legacyToneChanged)) {
+    let nextAppearance: AppearanceConfig = { ...prev.appearance };
+
+    if (legacyToneChanged) {
+      if (next.uiTone === 'oled') {
+        nextAppearance = createAppearanceFromPreset('obsidian-oled', {
+          accent: nextAppearance.accent,
+          customAccentHex: nextAppearance.customAccentHex,
+        });
+      } else if (next.uiTone === 'slate') {
+        nextAppearance = createAppearanceFromPreset('graphite-atelier', {
+          lookPreset: 'custom',
+          baseLookPreset: 'graphite-atelier',
+          surfaceWarmth: -24,
+          accent: nextAppearance.accent,
+          customAccentHex: nextAppearance.customAccentHex,
+        });
+      } else {
+        nextAppearance = createAppearanceFromPreset('graphite-atelier', {
+          accent: nextAppearance.accent,
+          customAccentHex: nextAppearance.customAccentHex,
+        });
+      }
+    }
+
+    if (legacyAccentChanged) {
+      nextAppearance = {
+        ...nextAppearance,
+        accent: migrateLegacyAccentToPigment(next.modernAccent),
+        customAccentHex: normalizeHex6(next.modernCustomColor, nextAppearance.customAccentHex),
+      };
+    }
+
+    return {
+      ...next,
+      appearance: sanitizeAppearanceConfig(nextAppearance),
+    };
+  }
+
+  const sanitizedAppearance = sanitizeAppearanceConfig(next.appearance, {
+    modernAccent: next.modernAccent,
+    modernCustomColor: next.modernCustomColor,
+    uiTone: next.uiTone,
+  });
+
+  if (appearanceChanged) {
+    return {
+      ...next,
+      appearance: sanitizedAppearance,
+      modernCustomColor:
+        sanitizedAppearance.accent === 'custom'
+          ? sanitizedAppearance.customAccentHex
+          : next.modernCustomColor,
+    };
+  }
+
+  return {
+    ...next,
+    appearance: sanitizedAppearance,
   };
 }
 

@@ -582,7 +582,7 @@ export class StrokePipeline {
       if (cornerPlan) {
         // Walk a short, smooth sub-path from current stabilized tail -> corner apex -> target
         // in bounded steps (<= 10 screen px) so sharp corners never jump across lag in one straight line.
-        const clampedZoom = Math.max(0.15, Math.min(4.0, this.zoomScale));
+        const clampedZoom = Math.max(0.02, Math.min(8.0, this.zoomScale));
         const maxStepDoc = 10.0 / clampedZoom;
         const startX = cornerPlan.startX;
         const startY = cornerPlan.startY;
@@ -688,7 +688,7 @@ export class StrokePipeline {
       // so zero-length chords never collapse or skew Catmull-Rom tangents on fast strokes.
       if (this.stabilizerLevel > 0 && !isCorner && this.knotCount >= 1) {
         const lastKnot = this.knotCount === 1 ? this.knotP1 : this.knotP2;
-        const minKnotDoc = 0.25 / Math.max(0.15, Math.min(4.0, this.zoomScale));
+        const minKnotDoc = 0.25 / Math.max(0.02, Math.min(8.0, this.zoomScale));
         if (Math.hypot(outX - lastKnot.x, outY - lastKnot.y) < minKnotDoc) {
           continue;
         }
@@ -796,7 +796,7 @@ export class StrokePipeline {
     // 2. Low-latency provisional bridge from stabilized tail toward live raw stylus coordinate
     if (this.stabilizerLevel > 0) {
       const catchUp = this.stabilizer.getCatchUpTarget();
-      const clampedZoom = Math.max(0.15, Math.min(4.0, this.zoomScale));
+      const clampedZoom = Math.max(0.02, Math.min(8.0, this.zoomScale));
       const minBridgeDoc = 0.75 / clampedZoom;
       const maxBridgeDoc = Math.max(maxPredDist * 1.5, 28.0 / clampedZoom);
       const dxRaw = catchUp.x - this.scratchPrevPredPt.x;
@@ -849,12 +849,13 @@ export class StrokePipeline {
 
     // 3. Speculative lookahead strictly from hardware getPredictedEvents()
     if (predictedDocCoords && predictedDocCoords.length > 0) {
+      const minPredDoc = 0.5 / Math.max(0.02, Math.min(8.0, this.zoomScale));
       for (let i = 0; i < predictedDocCoords.length; i++) {
         const raw = predictedDocCoords[i];
         const dx = raw.x - this.scratchPrevPredPt.x;
         const dy = raw.y - this.scratchPrevPredPt.y;
         const dist = Math.hypot(dx, dy);
-        if (dist < 0.5 || dist > maxPredDist * 2.5) break;
+        if (dist < minPredDoc || dist > maxPredDist * 2.5) break;
         const clampedScale = dist > maxPredDist ? maxPredDist / dist : 1.0;
 
         this.scratchPredPt.x = this.scratchPrevPredPt.x + dx * clampedScale;
@@ -891,7 +892,7 @@ export class StrokePipeline {
       // curving gently through the 1st-stage guide point (s1) so curved tails close naturally without cutting short.
       if (this.stabilizerLevel > 0) {
         const catchUp = this.stabilizer.getCatchUpTarget();
-        const clampedZoom = Math.max(0.15, Math.min(4.0, this.zoomScale));
+        const clampedZoom = Math.max(0.02, Math.min(8.0, this.zoomScale));
         const minCatchUpDoc = 0.75 / clampedZoom;
         if (catchUp.lagDist > minCatchUpDoc) {
           const lagScreen = catchUp.lagDist * clampedZoom;

@@ -1,5 +1,6 @@
 import { Point, CanvasDimensions, BlendMode, LayerItem } from '../types/editor';
 import { evaluateFastSpline } from '../engine/BrushEngine';
+import { getActiveCssZoom } from './interfaceScale';
 
 export const CANVAS_2D_CONTEXT_OPTIONS: CanvasRenderingContext2DSettings = {
   alpha: true,
@@ -8,13 +9,33 @@ export const CANVAS_2D_CONTEXT_OPTIONS: CanvasRenderingContext2DSettings = {
 };
 
 /**
- * Standard 2D context retrieval with high-performance desynchronized hardware acceleration hints.
+ * GPU-accelerated 2D context options for display/draft/prediction canvases that are drawn to
+ * frequently (including WebGL drawImage blits) and uploaded to WebGL2 without per-frame CPU readback.
+ */
+export const CANVAS_2D_GPU_OPTIONS: CanvasRenderingContext2DSettings = {
+  alpha: true,
+  desynchronized: false,
+  willReadFrequently: false,
+};
+
+/**
+ * Standard 2D context retrieval with read-frequently CPU backing for pixel-readback canvases.
  */
 export function get2DContext(
   canvas: HTMLCanvasElement,
   options: CanvasRenderingContext2DSettings = CANVAS_2D_CONTEXT_OPTIONS
 ): CanvasRenderingContext2D | null {
   return canvas.getContext('2d', options);
+}
+
+/**
+ * Hardware-accelerated 2D context retrieval (`willReadFrequently: false`) to prevent synchronous
+ * GPU->CPU readback stalls during live WebGL brush blits and WebGL2 compositor uploads.
+ */
+export function getGpu2DContext(
+  canvas: HTMLCanvasElement
+): CanvasRenderingContext2D | null {
+  return canvas.getContext('2d', CANVAS_2D_GPU_OPTIONS);
 }
 
 /**
@@ -228,8 +249,9 @@ export function screenToCanvasInto(
   flipX: boolean = false,
   flipY: boolean = false
 ): void {
-  const vx = clientX - viewportRect.left;
-  const vy = clientY - viewportRect.top;
+  const cssZoom = getActiveCssZoom();
+  const vx = (clientX - viewportRect.left) / cssZoom;
+  const vy = (clientY - viewportRect.top) / cssZoom;
 
   const rx = vx - pan.x;
   const ry = vy - pan.y;
@@ -392,6 +414,19 @@ export function getReusableBakeCanvas(minWidth: number, minHeight: number): HTML
     _reusableBakeCanvas.height = Math.max(_reusableBakeCanvas.height, targetH);
   }
   return _reusableBakeCanvas;
+}
+
+/**
+ * Shrinks the reusable bake canvas immediately after an oversized sweeping stroke (> 2048x2048)
+ * so large 600 DPI manga canvases do not retain 100-384 MB of idle CPU backing RAM between strokes.
+ */
+export function trimOversizedBakeCanvas(): void {
+  if (!_reusableBakeCanvas) return;
+  const MAX_PERSISTENT_BAKE_PIXELS = 2048 * 2048;
+  if (_reusableBakeCanvas.width * _reusableBakeCanvas.height > MAX_PERSISTENT_BAKE_PIXELS) {
+    _reusableBakeCanvas.width = 0;
+    _reusableBakeCanvas.height = 0;
+  }
 }
 
 export function applyParametricTaper(

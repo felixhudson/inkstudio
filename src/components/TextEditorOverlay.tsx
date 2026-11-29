@@ -92,7 +92,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
 
   return (
     <div
-      className="absolute z-40 select-none"
+      className="absolute z-40 pointer-events-auto select-none"
       style={{
         left: `${x}px`,
         top: `${y}px`,

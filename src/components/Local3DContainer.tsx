@@ -13,6 +13,7 @@ import { calculatePerspectiveFromCamera } from '../utils/perspectiveMath';
 import {
   bake3DToRasterLayer,
   bake3DToLineAndTone,
+  configureSafeBakeRendererSize,
   createSafeWebGLRenderer,
   disposeThreeResources,
 } from '../services/bake3DService';
@@ -755,11 +756,13 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     host.replaceChildren();
     setWebglError(null);
 
-    const docAspect = dimensions.width / Math.max(1, dimensions.height);
+    const docW = Math.max(1, Math.round(dimensions.width));
+    const docH = Math.max(1, Math.round(dimensions.height));
+    const docAspect = docW / docH;
     const perf = performanceManager.getConfig();
     const MAX_PREVIEW = perf.preview3DMaxResolution || 1920;
-    let previewW = dimensions.width;
-    let previewH = dimensions.height;
+    let previewW = docW;
+    let previewH = docH;
     if (previewW > MAX_PREVIEW || previewH > MAX_PREVIEW) {
       if (previewW > previewH) {
         previewW = MAX_PREVIEW;
@@ -804,9 +807,8 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
     camera.lookAt(cameraTargetRef.current);
     cameraRef.current = camera;
 
-    // 3. Configure WebGL Renderer (Shadows + Filmic Tone Mapping)
-    renderer.setSize(previewW, previewH, false);
-    renderer.setPixelRatio(1);
+    // 3. Configure WebGL Renderer (Shadows + Filmic Tone Mapping + DrawingBuffer verification)
+    configureSafeBakeRendererSize(renderer, previewW, previewH);
     renderer.setClearColor(0x000000, 0);
     if ('toneMapping' in renderer) {
       renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -2039,7 +2041,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
 
   // Capture-phase guard: Alt+Left, Middle-click, or Right-click ALWAYS suppress TransformControls so camera control never gets blocked by gizmo rings
   const handleHostPointerDownCapture = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isInteractive) return;
+    if (!isInteractive || use3DStore.getState().isBaking) return;
     const tc = transformControlsRef.current;
     if (tc && (e.altKey || e.button !== 0)) {
       tc.enabled = false;
@@ -2049,7 +2051,7 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
 
   // Unified deterministic Pointer Down handler (obeys resolve3DPointerAction rules)
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (!isInteractive) return;
+    if (!isInteractive || use3DStore.getState().isBaking) return;
 
     const tc = transformControlsRef.current;
     const isGizmoHit = Boolean(tc && tc.enabled && (tc.dragging || tc.axis !== null));

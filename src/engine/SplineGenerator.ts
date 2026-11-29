@@ -241,15 +241,32 @@ export class SplineGenerator {
     this.segment.p0.tiltY = p1.tiltY ?? 0;
     this.segment.p0.twist = p1.twist ?? 0;
 
+    const minP = Math.min(p1.pressure, p2.pressure);
+    const maxP = Math.max(p1.pressure, p2.pressure);
+    const minW = Math.min(p1.width, p2.width);
+    const maxW = Math.max(p1.width, p2.width);
+
     this.segment.c1.x = p1.x + dx1;
     this.segment.c1.y = p1.y + dy1;
-    this.segment.c1.pressure = Math.max(0, Math.min(1, p1.pressure + (p2.pressure - p0.pressure) / 6.0));
-    this.segment.c1.width = Math.max(0.1, p1.width + (p2.width - p0.width) / 6.0);
+    this.segment.c1.pressure = Math.max(
+      minP,
+      Math.min(maxP, Math.max(0, Math.min(1, p1.pressure + (p2.pressure - p0.pressure) / 6.0)))
+    );
+    this.segment.c1.width = Math.max(
+      minW,
+      Math.min(maxW, Math.max(0.1, p1.width + (p2.width - p0.width) / 6.0))
+    );
 
     this.segment.c2.x = p2.x - dx2;
     this.segment.c2.y = p2.y - dy2;
-    this.segment.c2.pressure = Math.max(0, Math.min(1, p2.pressure - (p3.pressure - p1.pressure) / 6.0));
-    this.segment.c2.width = Math.max(0.1, p2.width - (p3.width - p1.width) / 6.0);
+    this.segment.c2.pressure = Math.max(
+      minP,
+      Math.min(maxP, Math.max(0, Math.min(1, p2.pressure - (p3.pressure - p1.pressure) / 6.0)))
+    );
+    this.segment.c2.width = Math.max(
+      minW,
+      Math.min(maxW, Math.max(0.1, p2.width - (p3.width - p1.width) / 6.0))
+    );
 
     this.segment.p3.x = p2.x;
     this.segment.p3.y = p2.y;

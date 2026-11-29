@@ -1230,7 +1230,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       {mode === 'affine' && (
         <div
           ref={containerRef}
-          className="absolute select-none z-30"
+          className="absolute select-none pointer-events-auto z-30"
           style={{
             left: `${session.x}px`,
             top: `${session.y}px`,
@@ -1668,7 +1668,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       {/* 3. Floating Transform Toolbar (Pinned below transform boundary) */}
       <div
         data-testid="transform-toolbar"
-        className="absolute z-40 bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-md shadow-2xl px-1.5 py-1 flex flex-col items-center gap-1 whitespace-nowrap select-none text-xs"
+        className="absolute z-40 pointer-events-auto bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-md shadow-2xl px-1.5 py-1 flex flex-col items-center gap-1 whitespace-nowrap select-none text-xs"
         style={{
           left: `${nonAffineBounds.minX + nonAffineBounds.width / 2}px`,
           top: `${nonAffineBounds.maxY}px`,

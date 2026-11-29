@@ -543,14 +543,6 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               <div className="flex items-center justify-between text-[10px] text-[#8a8a8a]">
                 <span className="uppercase tracking-wider">Pinned ({pinnedEntries.length})</span>
                 <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => workspaceStoreActions.resetQuickBrushPanelItems()}
-                    className="hover:text-amber-300 cursor-pointer"
-                    title="Restore default brushes"
-                  >
-                    Defaults
-                  </button>
                   {pinnedEntries.length > 0 && (
                     <button
                       type="button"

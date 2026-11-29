@@ -218,12 +218,14 @@ function createInitialCompositorState(
     lutTexture: null,
     lastLutKey: '',
     lastLutAdjMode: 0,
+    lutCacheByLayer: new Map(),
     stylesProgram: null,
     stylesQuadBuffer: null,
     layerFbo: null,
     layerTexture: null,
     layerFboWidth: 0,
     layerFboHeight: 0,
+    activeLayerFboSig: null,
     layerStylesOutFbo: null,
     uStylesLayerTextureLoc: null,
     uStylesViewportSizeLoc: null,
@@ -262,6 +264,13 @@ function createInitialCompositorState(
     folderPingPongs: [],
     belowActiveCacheFbo: null,
     aboveActiveCacheFbo: null,
+    folderBelowCacheFbo: null,
+    folderAboveCacheFbo: null,
+    folderCacheBelowSig: null,
+    folderCacheAboveSig: null,
+    folderCacheStats: { belowRebuilds: 0, aboveRebuilds: 0, cacheHits: 0 },
+    lastCameraSig: null,
+    isCameraMoving: false,
     stackCache: new LayerStackCacheTracker(),
     stackCacheStats: { belowRebuilds: 0, aboveRebuilds: 0, cacheHits: 0 },
     softProofProgram: null,
@@ -279,6 +288,9 @@ function createInitialCompositorState(
     fallbackIsoCanvas: null,
     fallbackDraftCanvas: null,
     draftUploadCanvas: null,
+    maskDownscaleCanvas: null,
+    maxTextureSize: 4096,
+    progressiveMipmapRafId: null,
     lastRenderedGrid: null,
     renderBackend,
     powerPreference,
@@ -374,6 +386,10 @@ export class ViewportCompositor {
     invalidateMaskTexture(this.state);
     this.state.draftNeedsFullUpload = true;
     this.state.lastDraftVersion = -1;
+    this.state.activeLayerFboSig = null;
+    this.state.folderCacheBelowSig = null;
+    this.state.folderCacheAboveSig = null;
+    this.state.lastCameraSig = null;
     this.state.stackCache.invalidateAll();
   }
 
@@ -392,11 +408,19 @@ export class ViewportCompositor {
     return { ...this.state.stackCacheStats };
   }
 
+  public getFolderCacheStats(): { belowRebuilds: number; aboveRebuilds: number; cacheHits: number } {
+    return { ...this.state.folderCacheStats };
+  }
+
   /**
    * Explicitly invalidate baked layer stack caches.
    */
   public invalidateStackCache(): void {
     this.state.stackCache.invalidateAll();
+    this.state.folderCacheBelowSig = null;
+    this.state.folderCacheAboveSig = null;
+    this.state.activeLayerFboSig = null;
+    this.state.lastCameraSig = null;
   }
 
   /**
@@ -423,6 +447,9 @@ export class ViewportCompositor {
       this.state.canvas.width = nextW;
       this.state.canvas.height = nextH;
       this.state.stackCache.invalidateAll();
+      this.state.folderCacheBelowSig = null;
+      this.state.folderCacheAboveSig = null;
+      this.state.activeLayerFboSig = null;
       if (this.state.gl) {
         this.state.gl.viewport(0, 0, this.state.canvas.width, this.state.canvas.height);
       }
@@ -561,6 +588,18 @@ export class ViewportCompositor {
       s.belowActiveCacheFbo = null;
       disposeFboSurface(gl, s.aboveActiveCacheFbo);
       s.aboveActiveCacheFbo = null;
+      disposeFboSurface(gl, s.folderBelowCacheFbo);
+      s.folderBelowCacheFbo = null;
+      disposeFboSurface(gl, s.folderAboveCacheFbo);
+      s.folderAboveCacheFbo = null;
+      s.folderCacheBelowSig = null;
+      s.folderCacheAboveSig = null;
+      s.lastCameraSig = null;
+      s.activeLayerFboSig = null;
+      for (const entry of s.lutCacheByLayer.values()) {
+        gl.deleteTexture(entry.texture);
+      }
+      s.lutCacheByLayer.clear();
       disposeFboSurface(gl, s.layerStylesOutFbo);
       s.layerStylesOutFbo = null;
       if (s.layerFbo) {
@@ -597,6 +636,15 @@ export class ViewportCompositor {
       s.draftUploadCanvas.width = 0;
       s.draftUploadCanvas.height = 0;
       s.draftUploadCanvas = null;
+    }
+    if (s.maskDownscaleCanvas) {
+      s.maskDownscaleCanvas.width = 0;
+      s.maskDownscaleCanvas.height = 0;
+      s.maskDownscaleCanvas = null;
+    }
+    if (s.progressiveMipmapRafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(s.progressiveMipmapRafId);
+      s.progressiveMipmapRafId = null;
     }
     s.layerVisScratch.clear();
     if (typeof s.canvas.removeEventListener === 'function') {

@@ -1,30 +1,142 @@
 @import "tailwindcss";
 
+@theme inline {
+  /* Semantic surface tokens (bg-ui-*, etc.) */
+  --color-ui-canvas-matte: var(--ui-canvas-matte);
+  --color-ui-void: var(--ui-bg-void);
+  --color-ui-panel: var(--ui-bg-panel);
+  --color-ui-header: var(--ui-bg-header);
+  --color-ui-control: var(--ui-bg-control);
+  --color-ui-control-hover: var(--ui-bg-control-hover);
+  --color-ui-control-active: var(--ui-bg-control-active);
+  --color-ui-input: var(--ui-bg-input);
+  --color-ui-elevated: var(--ui-bg-elevated);
+  --color-ui-floating: var(--ui-bg-floating);
+  --color-ui-overlay: var(--ui-bg-overlay);
+
+  /* Semantic border tokens (border-ui-*, ring-ui-*, divide-ui-*) */
+  --color-ui-subtle: var(--ui-border-subtle);
+  --color-ui-default: var(--ui-border-default);
+  --color-ui-strong: var(--ui-border-strong);
+  --color-ui-focus: var(--ui-border-focus);
+
+  /* Semantic text & icon tokens (text-ui-*, stroke-ui-*) */
+  --color-ui-primary: var(--ui-text-primary);
+  --color-ui-secondary: var(--ui-text-secondary);
+  --color-ui-muted: var(--ui-text-muted);
+  --color-ui-disabled: var(--ui-text-disabled);
+  --color-ui-icon: var(--ui-icon-default);
+  --color-ui-icon-muted: var(--ui-icon-muted);
+
+  /* Accent & semantic state tokens */
+  --color-ui-accent: var(--ui-accent);
+  --color-ui-accent-contrast: var(--ui-accent-contrast);
+  --color-ui-accent-subtle: var(--ui-accent-subtle);
+  --color-ui-accent-hover: var(--ui-accent-hover);
+  --color-ui-accent-border: var(--ui-accent-border);
+  --color-ui-danger: var(--ui-danger);
+  --color-ui-warning: var(--ui-warning);
+  --color-ui-success: var(--ui-success);
+
+  /* Geometry, density, typography & elevation */
+  --radius-ui-xs: var(--ui-radius-xs);
+  --radius-ui-sm: var(--ui-radius-sm);
+  --radius-ui-md: var(--ui-radius-md);
+  --radius-ui-lg: var(--ui-radius-lg);
+
+  --spacing-ui-gap: var(--ui-panel-gap);
+  --spacing-ui-pad: var(--ui-panel-padding);
+  --spacing-ui-control: var(--ui-control-height);
+  --spacing-ui-row: var(--ui-row-height);
+
+  --font-ui-sans: var(--ui-font-sans);
+  --font-ui-mono: var(--ui-font-mono);
+
+  --shadow-ui-floating: var(--ui-shadow-floating);
+  --shadow-ui-popover: var(--ui-shadow-popover);
+}
+
 :root {
-  --bg-canvas: #161616;
-  --bg-panel: #202020;
-  --bg-hover: #2c2c2c;
-  --text-primary: #e5e5e5;
-  --text-muted: #8a8a8a;
+  color-scheme: dark;
 
-  --accent: #e5e5e5;
-  --accent-rgb: 229, 229, 229;
-  --accent-contrast: #161616;
-  --accent-subtle: rgba(229, 229, 229, 0.14);
-  --accent-border: rgba(229, 229, 229, 0.32);
+  /* Default pre-hydration semantic tokens (Graphite Atelier — achromatic neutral charcoal) */
+  --ui-canvas-matte: #161616;
+  --ui-bg-void: #161616;
+  --ui-bg-panel: #202020;
+  --ui-bg-header: #1b1b1b;
+  --ui-bg-control: #272727;
+  --ui-bg-control-hover: #2c2c2c;
+  --ui-bg-control-active: #313131;
+  --ui-bg-input: #181818;
+  --ui-bg-elevated: #2a2a2a;
+  --ui-bg-floating: rgba(42, 42, 42, 0.96);
+  --ui-bg-overlay: rgba(8, 8, 10, 0.72);
 
-  /* Aliases for secondary modals */
-  --modern-accent: var(--accent);
-  --modern-accent-rgb: var(--accent-rgb);
-  --modern-accent-subtle: var(--accent-subtle);
-  --modern-accent-border: var(--accent-border);
-  --modern-accent-hover: rgba(229, 229, 229, 0.2);
+  --ui-border-subtle: rgba(255, 255, 255, 0.063);
+  --ui-border-default: rgba(255, 255, 255, 0.111);
+  --ui-border-strong: rgba(255, 255, 255, 0.202);
+  --ui-border-focus: rgba(229, 229, 229, 0.58);
+
+  --ui-text-primary: #e5e5e5;
+  --ui-text-secondary: #b9b9b9;
+  --ui-text-muted: #8a8a8a;
+  --ui-text-disabled: #575757;
+  --ui-icon-default: #cacaca;
+  --ui-icon-muted: #8a8a8a;
+
+  --ui-accent: #e5e5e5;
+  --ui-accent-rgb: 229, 229, 229;
+  --ui-accent-contrast: #161616;
+  --ui-accent-subtle: rgba(229, 229, 229, 0.14);
+  --ui-accent-hover: rgba(229, 229, 229, 0.22);
+  --ui-accent-border: rgba(229, 229, 229, 0.34);
+  --ui-danger: #e76761;
+  --ui-warning: #e1a948;
+  --ui-success: #73bb83;
+
+  --ui-radius-xs: 3px;
+  --ui-radius-sm: 4px;
+  --ui-radius-md: 5px;
+  --ui-radius-lg: 8px;
+  --ui-panel-gap: 1px;
+  --ui-panel-padding: 8px;
+  --ui-control-height: 26px;
+  --ui-row-height: 28px;
+  --ui-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --ui-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, ui-monospace, monospace;
+  --ui-icon-stroke: 1.5;
+  --ui-floating-opacity: 0.96;
+  --ui-shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.32);
+  --ui-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.36);
+
+  /* Backward-compatible legacy variable aliases */
+  --bg-canvas: var(--ui-bg-void);
+  --bg-panel: var(--ui-bg-panel);
+  --bg-hover: var(--ui-bg-control-hover);
+  --text-primary: var(--ui-text-primary);
+  --text-muted: var(--ui-text-muted);
+
+  --accent: var(--ui-accent);
+  --accent-rgb: var(--ui-accent-rgb);
+  --accent-contrast: var(--ui-accent-contrast);
+  --accent-subtle: var(--ui-accent-subtle);
+  --accent-border: var(--ui-accent-border);
+
+  --modern-accent: var(--ui-accent);
+  --modern-accent-rgb: var(--ui-accent-rgb);
+  --modern-accent-subtle: var(--ui-accent-subtle);
+  --modern-accent-border: var(--ui-accent-border);
+  --modern-accent-hover: var(--ui-accent-hover);
   --modern-accent-glow: transparent;
-  --modern-bg-base: #161616;
-  --modern-bg-surface: #202020;
-  --modern-bg-elevated: #2c2c2c;
-  --modern-bg-input: #161616;
-  --modern-border: transparent;
+  --modern-bg-base: var(--ui-bg-void);
+  --modern-bg-surface: var(--ui-bg-panel);
+  --modern-bg-elevated: var(--ui-bg-elevated);
+  --modern-bg-input: var(--ui-bg-input);
+  --modern-border: var(--ui-border-subtle);
+}
+
+:root[data-color-scheme="light"] {
+  color-scheme: light;
 }
 
 @layer base {
@@ -50,9 +162,9 @@
     width: 100%;
     height: 100%;
     overflow: hidden;
-    background-color: var(--bg-canvas);
-    color: var(--text-primary);
-    font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+    background-color: var(--ui-bg-void);
+    color: var(--ui-text-primary);
+    font-family: var(--ui-font-sans);
     font-size: 12px;
     line-height: 1.35;
     -webkit-font-smoothing: antialiased;
@@ -87,12 +199,12 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: #2c2c2c;
+  background: var(--ui-bg-control-hover);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: #3d3d3d;
+  background: var(--ui-bg-control-active);
 }
 
 /* Minimalist range sliders */
@@ -102,7 +214,7 @@ input[type="range"] {
   background: transparent;
   cursor: pointer;
   height: 16px;
-  accent-color: var(--accent);
+  accent-color: var(--ui-accent);
 }
 
 input[type="range"]:focus {
@@ -111,14 +223,14 @@ input[type="range"]:focus {
 
 input[type="range"]::-webkit-slider-runnable-track {
   height: 3px;
-  background: #2c2c2c;
+  background: var(--ui-bg-control-hover);
   border: none;
   border-radius: 9999px;
 }
 
 input[type="range"]::-moz-range-track {
   height: 3px;
-  background: #2c2c2c;
+  background: var(--ui-bg-control-hover);
   border: none;
   border-radius: 9999px;
 }
@@ -128,7 +240,7 @@ input[type="range"]::-webkit-slider-thumb {
   appearance: none;
   width: 10px;
   height: 10px;
-  background: var(--accent);
+  background: var(--ui-accent);
   border: none;
   border-radius: 9999px;
   margin-top: -3.5px;
@@ -142,7 +254,7 @@ input[type="range"]:hover::-webkit-slider-thumb {
 input[type="range"]::-moz-range-thumb {
   width: 10px;
   height: 10px;
-  background: var(--accent);
+  background: var(--ui-accent);
   border: none;
   border-radius: 9999px;
   transition: transform 0.1s ease;
@@ -153,32 +265,34 @@ input[type="range"]:hover::-moz-range-thumb {
 }
 
 input[type="checkbox"] {
-  accent-color: var(--accent);
+  accent-color: var(--ui-accent);
 }
 
-/* Minimalist inputs & selects */
-input[type="text"],
-input[type="number"],
-select,
-textarea {
-  background-color: #161616;
-  color: #e5e5e5;
-  border: none;
-  border-radius: 4px;
-  outline: none;
-  touch-action: none;
-}
+@layer base {
+  /* Minimalist inputs & selects */
+  input[type="text"],
+  input[type="number"],
+  select,
+  textarea {
+    background-color: var(--ui-bg-input);
+    color: var(--ui-text-primary);
+    border: none;
+    border-radius: var(--ui-radius-sm);
+    outline: none;
+    touch-action: none;
+  }
 
-input[type="text"],
-input[type="number"],
-textarea {
-  user-select: text;
-  -webkit-user-select: text;
-}
+  input[type="text"],
+  input[type="number"],
+  textarea {
+    user-select: text;
+    -webkit-user-select: text;
+  }
 
-input[type="text"]:focus,
-input[type="number"]:focus,
-select:focus,
-textarea:focus {
-  box-shadow: 0 0 0 1px var(--accent-border);
+  input[type="text"]:focus,
+  input[type="number"]:focus,
+  select:focus,
+  textarea:focus {
+    box-shadow: 0 0 0 1px var(--ui-border-focus);
+  }
 }

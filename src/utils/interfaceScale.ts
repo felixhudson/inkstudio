@@ -28,6 +28,19 @@ export function getActiveNativeWebviewZoom(): number {
 }
 
 /**
+ * Returns the active root CSS `zoom` factor in web mode (1.0 when at 100% or when Tauri native
+ * WebView zoom is active). Used to keep the WebGL2/2D viewport compositor and pointer-to-canvas
+ * transforms aligned with CSS-zoomed artboard overlays (including the 3D viewport stage).
+ */
+export function getActiveCssZoom(): number {
+  if (typeof document === 'undefined' || !document.documentElement) return 1;
+  const raw = document.documentElement.style?.zoom;
+  if (!raw) return 1;
+  const parsed = parseFloat(String(raw));
+  return Number.isFinite(parsed) && parsed > 0.25 && parsed < 4 ? parsed : 1;
+}
+
+/**
  * Resets internal interface scale tracking state (primarily for unit tests).
  */
 export function resetInterfaceScaleState(): void {

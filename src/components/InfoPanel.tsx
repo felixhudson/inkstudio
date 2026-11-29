@@ -5,6 +5,7 @@ import { ThemePreset, hexToRgb } from '../types/settings';
 import { useDocumentStore, useToolStore, uiStoreActions } from '../stores';
 import { documentStore } from '../utils/documentStore';
 import { performanceManager } from '../utils/performanceManager';
+import { recoveryService } from '../services/recoveryService';
 import {
   ArtworkTimeTracker,
   artworkTimeTracker,
@@ -126,6 +127,7 @@ export const InfoPanel: React.FC<InfoPanelProps> = React.memo(
     useEffect(() => {
       let active = true;
       const updateMem = async () => {
+        if (recoveryService.getIsDrawingActive()) return;
         const t = await performanceManager.getMemoryTelemetry();
         if (!active) return;
         const usedMb =

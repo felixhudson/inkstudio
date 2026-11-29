@@ -1,6 +1,6 @@
 import React from 'react';
 import { Point, isBrushLikeTool } from '../../../types/editor';
-import { calculateStrokeWidth, get2DContext } from '../../../utils/canvasUtils';
+import { calculateStrokeWidth, getGpu2DContext } from '../../../utils/canvasUtils';
 import { PaintReservoir, LayerPixelSampler } from '../../../utils/colorMixingEngine';
 import { detectWhitePaperGround } from '../../../utils/pigmentEngine';
 import {
@@ -98,7 +98,7 @@ export function runPointerDown(
     state.clearDraftRaf = null;
   }
 
-  const draftCtx = get2DContext(draftCanvas);
+  const draftCtx = getGpu2DContext(draftCanvas);
   if (!draftCtx) return;
 
   const isEraser = currentTool === 'eraser';
@@ -351,10 +351,10 @@ export function runPointerDown(
   const maxInitY =
     isShiftLine && prevStrokeEnd ? Math.max(startPoint.y, prevStrokeEnd.y) : startPoint.y;
   state.dirtyRect = {
-    minX: Math.max(0, Math.floor(minInitX - r)),
-    minY: Math.max(0, Math.floor(minInitY - r)),
-    maxX: Math.min(dims.width, Math.ceil(maxInitX + r)),
-    maxY: Math.min(dims.height, Math.ceil(maxInitY + r)),
+    minX: Math.floor(minInitX - r),
+    minY: Math.floor(minInitY - r),
+    maxX: Math.ceil(maxInitX + r),
+    maxY: Math.ceil(maxInitY + r),
   };
   pipeline.expandDirtyRectBounds(
     state.dirtyRect.minX,

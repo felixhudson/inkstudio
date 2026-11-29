@@ -186,15 +186,13 @@ export function canSingleUnitBakeWithBlendMode(unit: CompositingUnit): BlendMode
 }
 
 /**
- * Partitions the visible layer stack into `below`, `active`, and `above` slices relative to `activeLayerId`.
+ * Partitions an already-flattened bottom-to-top CompositingUnit sequence into
+ * `below`, `active`, and `above` slices relative to `activeLayerId`.
  */
-export function partitionLayerStack(
-  layers: LayerItem[],
+export function partitionUnitsForActiveLayer(
+  units: CompositingUnit[],
   activeLayerId?: string | null
 ): LayerStackPartition {
-  const tree = buildLayerTree(layers);
-  const units = flattenLayerTreeToUnits(tree, 1.0);
-
   let activeIdx = -1;
   if (activeLayerId) {
     for (let i = 0; i < units.length; i++) {
@@ -271,4 +269,16 @@ export function partitionLayerStack(
     aboveStrategy: 'mixed',
     aboveCacheBlendMode: 'normal',
   };
+}
+
+/**
+ * Partitions the visible layer stack into `below`, `active`, and `above` slices relative to `activeLayerId`.
+ */
+export function partitionLayerStack(
+  layers: LayerItem[],
+  activeLayerId?: string | null
+): LayerStackPartition {
+  const tree = buildLayerTree(layers);
+  const units = flattenLayerTreeToUnits(tree, 1.0);
+  return partitionUnitsForActiveLayer(units, activeLayerId);
 }

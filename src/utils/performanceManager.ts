@@ -358,10 +358,12 @@ export function computeRecommendedSettings(
     preview3DAntialias = true;
     profileLabel = 'Auto (Workstation)';
   } else {
-    // 16 GB class
+    // 16 GB class — use 'high' (512 slices) when WebGL2 supports >=512 array layers so
+    // multi-layer 600 DPI manga canvases don't thrash TEXTURE_2D_ARRAY LRU eviction mid-frame!
     percent = 60;
     undoRamSteps = 18;
-    gpuTexturePoolPreset = hasDiscreteGpu ? 'high' : 'balanced';
+    const supportsHighPool = (hw.activeWebGl?.maxArrayLayers ?? 0) >= 512;
+    gpuTexturePoolPreset = hasDiscreteGpu || supportsHighPool ? 'high' : 'balanced';
     viewportResolutionScale = 'capped-2x';
     preview3DMaxResolution = 1920;
     preview3DAntialias = true;
