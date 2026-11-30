@@ -19,6 +19,11 @@ import { flushLiveDualSecondaryGpuBatch } from './liveSegmentEmitter';
 import { StrokeSessionHelpers, StrokeSessionState } from './types';
 import { StrokeHistoryToolType } from './pointerUpSpecialCommit';
 
+export interface RasterPostPresentResult {
+  sentTileCount: number;
+  pendingTileFlush: boolean;
+}
+
 export function createRasterPostPresentWork(
   grid: SparseTileGrid,
   beforeSnapshot: Map<string, { format: TileFormat; data: Uint8Array | null }>,
@@ -29,12 +34,22 @@ export function createRasterPostPresentWork(
   strokeIdForHistory: string | undefined,
   enqueueHistoryTask: (task: () => void) => void,
   pushHistoryStep: PushHistoryStepFn
-): () => void {
+): () => RasterPostPresentResult {
   return () => {
     const tileDeltas = grid.computeDeltasFromSnapshot(beforeSnapshot, currentLayerId);
-    // Authoritative raster synchronization: emit LZ4 BINARY_TILE immediately before STROKE_FINISH
-    if (tileDeltas.length > 0 && multiplayerService.isConnected()) {
-      multiplayerService.sendTileDeltas(tileDeltas, grid);
+    let sentTileCount = 0;
+    let pendingTileFlush = false;
+    // Authoritative raster synchronization: emit LZ4 BINARY_TILE before STROKE_FINISH
+    if (multiplayerService.isConnected()) {
+      if (tileDeltas.length > 0) {
+        const res = multiplayerService.sendTileDeltas(tileDeltas, grid, {
+          strokeId: strokeIdForHistory,
+        });
+        sentTileCount = res.tileCount;
+        pendingTileFlush = res.pending;
+      } else if (strokeIdForHistory) {
+        multiplayerService.markStrokeTileCommit(strokeIdForHistory, 0, currentLayerId);
+      }
     }
     enqueueHistoryTask(() => {
       pushHistoryStep(
@@ -50,6 +65,7 @@ export function createRasterPostPresentWork(
         strokeIdForHistory
       );
     });
+    return { sentTileCount, pendingTileFlush };
   };
 }
 
@@ -99,7 +115,7 @@ export interface DirectDraftCommitParams {
   pushHistoryStep: PushHistoryStepFn;
 }
 
-export function commitDirectDraftToTiles(opts: DirectDraftCommitParams): () => void {
+export function commitDirectDraftToTiles(opts: DirectDraftCommitParams): () => RasterPostPresentResult {
   const {
     state,
     helpers,

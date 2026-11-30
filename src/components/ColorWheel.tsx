@@ -70,7 +70,7 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width: w, height: h } = entry.contentRect;
@@ -386,7 +386,7 @@ export const ColorWheel: React.FC<ColorWheelProps> = ({
         type="button"
         onClick={() => setWheelMode((m) => (m === 'square' ? 'triangle' : 'square'))}
         title={`Switch to ${wheelMode === 'square' ? 'Triangle' : 'Square'} Mode`}
-        className="absolute bottom-1 right-1.5 w-5 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+        className="absolute bottom-1 right-1.5 w-5 h-5 rounded-ui-xs flex items-center justify-center text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
       >
         {wheelMode === 'square' ? (
           <Play className="w-2.5 h-2.5 rotate-90 fill-current" />

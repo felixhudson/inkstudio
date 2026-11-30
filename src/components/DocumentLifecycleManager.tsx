@@ -635,6 +635,9 @@ export function useDocumentLifecycle({
           coverUrl: doc.previewDataUrl || doc.layers[0]?.thumbnailUrl,
           isStarred: options?.isStarred ?? false,
           fileType: openedExt || undefined,
+          width: doc.dimensions?.width,
+          height: doc.dimensions?.height,
+          dpi: doc.dimensions?.dpi,
           isSaved: true,
           handle: fileHandle,
         }).catch(console.warn);
@@ -1044,6 +1047,9 @@ export function useDocumentLifecycle({
           coverUrl: info.previewDataUrl || docLayers[0]?.thumbnailUrl,
           isStarred: false,
           fileType: info.extension,
+          width: targetDoc.dimensions?.width,
+          height: targetDoc.dimensions?.height,
+          dpi: targetDoc.dimensions?.dpi,
           isSaved: true,
           handle: info.handle,
         }).catch(console.warn);
@@ -1144,6 +1150,9 @@ export function useDocumentLifecycle({
         coverUrl: info.previewDataUrl || layers[0]?.thumbnailUrl,
         isStarred: false,
         fileType: info.extension,
+        width: dimensions.width,
+        height: dimensions.height,
+        dpi: dimensions.dpi,
         isSaved: true,
         handle: info.handle,
       }).catch(console.warn);

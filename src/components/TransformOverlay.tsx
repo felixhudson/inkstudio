@@ -1569,7 +1569,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                           handleResetPinRotation(pin.id);
                         }}
                         title={`Drag to rotate joint (${Math.round(pin.rotation)}°, Shift snaps 15°, double-click resets)`}
-                        className="absolute w-2.5 h-2.5 rounded-full bg-amber-400 border border-[#161616] shadow-md cursor-alias hover:scale-125 transition-transform pointer-events-auto"
+                        className="absolute w-2.5 h-2.5 rounded-full bg-amber-400 border border-black shadow-md cursor-alias hover:scale-125 transition-transform pointer-events-auto"
                         style={{
                           left: `${knobX}px`,
                           top: `${knobY}px`,
@@ -1578,7 +1578,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                       />
                       {Math.abs(pin.rotation) >= 0.5 && (
                         <div
-                          className="absolute px-1 py-0.5 rounded bg-[#161616]/90 border border-amber-400/40 text-amber-300 font-mono text-[9px] whitespace-nowrap pointer-events-none"
+                          className="absolute px-1 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-warning/50 text-ui-warning shadow-ui-floating font-ui-mono tabular-nums text-[9px] whitespace-nowrap pointer-events-none"
                           style={{
                             left: '0px',
                             top: `${-ringRadiusPx - 14}px`,
@@ -1603,7 +1603,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                     className={`absolute rounded-full shadow-md cursor-grab active:cursor-grabbing hover:scale-125 transition-transform pointer-events-auto flex items-center justify-center ${
                       isSelected
                         ? 'w-3.5 h-3.5 bg-amber-400 border-2 border-white ring-2 ring-amber-400/40'
-                        : 'w-3 h-3 bg-cyan-400 border-2 border-[#141414] ring-1 ring-white/80'
+                        : 'w-3 h-3 bg-cyan-400 border-2 border-black ring-1 ring-white/80'
                     }`}
                     style={{
                       left: '0px',
@@ -1611,7 +1611,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                       transform: 'translate(-50%, -50%)',
                     }}
                   >
-                    <div className="w-1 h-1 rounded-full bg-[#141414]" />
+                    <div className="w-1 h-1 rounded-full bg-black" />
                   </div>
                 </div>
               );
@@ -1646,7 +1646,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                       : cageState.phase === 'edit'
                         ? isSelected
                           ? 'bg-amber-300 border-white'
-                          : 'bg-amber-400 border-[#161616]'
+                          : 'bg-amber-400 border-black'
                         : isSelected
                           ? 'bg-cyan-300 border-white ring-2 ring-cyan-400/40'
                           : 'bg-white border-cyan-500'
@@ -1668,7 +1668,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       {/* 3. Floating Transform Toolbar (Pinned below transform boundary) */}
       <div
         data-testid="transform-toolbar"
-        className="absolute z-40 pointer-events-auto bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-md shadow-2xl px-1.5 py-1 flex flex-col items-center gap-1 whitespace-nowrap select-none text-xs"
+        className="absolute z-40 pointer-events-auto bg-ui-floating border border-ui-default rounded-ui-md shadow-ui-floating px-1.5 py-1 flex flex-col items-center gap-1 whitespace-nowrap select-none text-xs text-ui-primary"
         style={{
           left: `${nonAffineBounds.minX + nonAffineBounds.width / 2}px`,
           top: `${nonAffineBounds.maxY}px`,
@@ -1679,15 +1679,15 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
       >
         {/* Row 1: Mode Switchers + Apply / Cancel + Flip / Reset */}
         <div className="flex items-center space-x-1.5">
-          <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.06]">
+          <div className="flex items-center space-x-0.5 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
             <button
               type="button"
               onClick={() => handleSwitchMode('affine')}
               title="Free Transform (Affine Scale & Rotate)"
-              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+              className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium cursor-pointer transition-colors ${
                 mode === 'affine'
-                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                  ? 'bg-ui-accent text-ui-accent-contrast'
+                  : 'text-ui-muted hover:text-ui-primary'
               }`}
             >
               Free
@@ -1697,10 +1697,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               type="button"
               onClick={() => handleSwitchMode('perspective')}
               title="Perspective Quad (4-Point Homography)"
-              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+              className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium cursor-pointer transition-colors ${
                 mode === 'perspective'
-                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                  ? 'bg-ui-accent text-ui-accent-contrast'
+                  : 'text-ui-muted hover:text-ui-primary'
               }`}
             >
               Perspective
@@ -1710,10 +1710,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               type="button"
               onClick={() => handleSwitchMode('mesh')}
               title="Mesh Warp (Catmull-Rom Bicubic Lattice)"
-              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+              className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium cursor-pointer transition-colors ${
                 mode === 'mesh'
-                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                  ? 'bg-ui-accent text-ui-accent-contrast'
+                  : 'text-ui-muted hover:text-ui-primary'
               }`}
             >
               Mesh
@@ -1724,10 +1724,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               data-testid="transform-mode-puppet"
               onClick={() => handleSwitchMode('puppet')}
               title="Puppet Warp (Place joint pins to bend limbs, tilt head & adjust cloak folds)"
-              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+              className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium cursor-pointer transition-colors ${
                 mode === 'puppet'
-                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                  ? 'bg-ui-accent text-ui-accent-contrast'
+                  : 'text-ui-muted hover:text-ui-primary'
               }`}
             >
               Puppet
@@ -1738,24 +1738,24 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               data-testid="transform-mode-cage"
               onClick={() => handleSwitchMode('cage')}
               title="Cage Transform (Deform artwork inside an editable polygon cage)"
-              className={`px-2 py-0.5 rounded text-[11px] font-medium cursor-pointer transition-colors ${
+              className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium cursor-pointer transition-colors ${
                 mode === 'cage'
-                  ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                  ? 'bg-ui-accent text-ui-accent-contrast'
+                  : 'text-ui-muted hover:text-ui-primary'
               }`}
             >
               Cage
             </button>
           </div>
 
-          <div className="w-px h-4 bg-white/[0.08]" />
+          <div className="w-px h-4 bg-ui-subtle" />
 
           {/* Apply */}
           <button
             type="button"
             onClick={onApply}
             title="Apply Transform (Enter)"
-            className="px-2.5 py-1 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded text-[11px] font-medium cursor-pointer transition-opacity"
+            className="px-2.5 py-1 bg-ui-accent text-ui-accent-contrast hover:opacity-90 rounded-ui-sm text-[11px] font-medium cursor-pointer transition-opacity"
           >
             Apply
           </button>
@@ -1765,22 +1765,22 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             type="button"
             onClick={onCancel}
             title="Cancel Transform (Esc)"
-            className="px-2 py-1 bg-[#2c2c2c] hover:bg-[#383838] text-[#e5e5e5] rounded text-[11px] cursor-pointer transition-colors"
+            className="px-2 py-1 bg-ui-control hover:bg-ui-control-hover text-ui-primary rounded-ui-sm text-[11px] cursor-pointer transition-colors"
           >
             Cancel
           </button>
 
-          <div className="w-px h-4 bg-white/[0.08]" />
+          <div className="w-px h-4 bg-ui-subtle" />
 
           {/* Flip Horizontal */}
           <button
             type="button"
             onClick={handleFlipH}
             title="Flip Horizontal"
-            className={`p-1 rounded transition-colors cursor-pointer ${
+            className={`p-1 rounded-ui-xs transition-colors cursor-pointer ${
               session.flipH
-                ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                ? 'bg-ui-accent-subtle text-ui-accent'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             <FlipHorizontal className="w-3.5 h-3.5" />
@@ -1791,10 +1791,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             type="button"
             onClick={handleFlipV}
             title="Flip Vertical"
-            className={`p-1 rounded transition-colors cursor-pointer ${
+            className={`p-1 rounded-ui-xs transition-colors cursor-pointer ${
               session.flipV
-                ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                ? 'bg-ui-accent-subtle text-ui-accent'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             <FlipVertical className="w-3.5 h-3.5" />
@@ -1805,7 +1805,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             type="button"
             onClick={handleReset}
             title="Reset Transform"
-            className="p-1 text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] rounded transition-colors cursor-pointer"
+            className="p-1 text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover rounded-ui-xs transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3.5 h-3.5" />
           </button>
@@ -1813,17 +1813,17 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
 
         {/* Row 2: Mesh Grid Density */}
         {mode === 'mesh' && (
-          <div className="flex items-center space-x-1 pt-0.5 border-t border-white/[0.06] w-full justify-center text-[11px] text-[#8a8a8a]">
+          <div className="flex items-center space-x-1 pt-0.5 border-t border-ui-subtle w-full justify-center text-[11px] text-ui-muted">
             <span>Grid</span>
             {[3, 4, 5, 6, 8].map((size) => (
               <button
                 type="button"
                 key={size}
                 onClick={() => handleChangeMeshGrid(size)}
-                className={`px-1.5 py-0.5 rounded cursor-pointer transition-colors ${
+                className={`px-1.5 py-0.5 rounded-ui-xs font-ui-mono tabular-nums cursor-pointer transition-colors ${
                   (session.meshCols || 4) === size
-                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] font-medium'
-                    : 'hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                    ? 'bg-ui-accent-subtle text-ui-accent font-medium'
+                    : 'hover:text-ui-primary hover:bg-ui-control-hover'
                 }`}
               >
                 {size}x{size}
@@ -1834,9 +1834,9 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
 
         {/* Row 2: Puppet Warp Controls */}
         {mode === 'puppet' && (
-          <div className="flex items-center space-x-1.5 pt-0.5 border-t border-white/[0.06] w-full justify-center text-[10px] text-[#8a8a8a]">
+          <div className="flex items-center space-x-1.5 pt-0.5 border-t border-ui-subtle w-full justify-center text-[10px] text-ui-muted">
             {/* Rigidity */}
-            <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.05]">
+            <div className="flex items-center space-x-0.5 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
               {(['rigid', 'normal', 'distort'] as const).map((rMode) => (
                 <button
                   type="button"
@@ -1849,10 +1849,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                         ? 'Normal (Balanced ARAP smooth bending)'
                         : 'Distort (Elastic similarity stretch for cloaks & stylization)'
                   }
-                  className={`px-1.5 py-0.5 rounded capitalize cursor-pointer transition-colors ${
+                  className={`px-1.5 py-0.5 rounded-ui-xs capitalize cursor-pointer transition-colors ${
                     (session.puppet?.rigidity ?? 'normal') === rMode
-                      ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                      ? 'bg-ui-control-active text-ui-primary font-medium'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   {rMode}
@@ -1861,17 +1861,17 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             </div>
 
             {/* Density */}
-            <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.05]">
+            <div className="flex items-center space-x-0.5 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
               {(['coarse', 'normal', 'fine'] as const).map((dMode) => (
                 <button
                   type="button"
                   key={dMode}
                   onClick={() => handleChangePuppetMeshParams(dMode, currentExpansion)}
                   title={`Mesh Density: ${dMode}`}
-                  className={`px-1.5 py-0.5 rounded capitalize cursor-pointer transition-colors ${
+                  className={`px-1.5 py-0.5 rounded-ui-xs capitalize cursor-pointer transition-colors ${
                     (session.puppet?.density ?? 'normal') === dMode
-                      ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                      ? 'bg-ui-control-active text-ui-primary font-medium'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   {dMode === 'coarse' ? 'Low' : dMode === 'normal' ? 'Med' : 'Fine'}
@@ -1881,25 +1881,25 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
 
             {/* Expansion */}
             <div
-              className="flex items-center space-x-0.5 bg-[#161616] px-1 py-0.5 rounded border border-white/[0.05]"
+              className="flex items-center space-x-0.5 bg-ui-input px-1 py-0.5 rounded-ui-sm border border-ui-subtle"
               title="Mesh Expansion padding around silhouette"
             >
-              <span className="text-[#777]">Exp</span>
+              <span className="text-ui-muted">Exp</span>
               <button
                 type="button"
                 onClick={() => stepExpansion(-1)}
-                className="px-1 hover:text-white cursor-pointer"
+                className="px-1 text-ui-muted hover:text-ui-primary cursor-pointer"
                 title="Decrease mesh expansion"
               >
                 -
               </button>
-              <span className="font-mono text-[#e5e5e5] min-w-[24px] text-center">
+              <span className="font-ui-mono tabular-nums text-ui-primary min-w-[24px] text-center">
                 {currentExpansion}px
               </span>
               <button
                 type="button"
                 onClick={() => stepExpansion(1)}
-                className="px-1 hover:text-white cursor-pointer"
+                className="px-1 text-ui-muted hover:text-ui-primary cursor-pointer"
                 title="Increase mesh expansion"
               >
                 +
@@ -1911,10 +1911,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               type="button"
               onClick={handleTogglePuppetShowMesh}
               title="Show / Hide Mesh Wireframe"
-              className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+              className={`px-1.5 py-0.5 rounded-ui-xs flex items-center gap-1 cursor-pointer transition-colors ${
                 session.puppet?.showMesh !== false
-                  ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                  ? 'bg-ui-accent-subtle text-ui-accent'
+                  : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
               <Grid className="w-3 h-3" />
@@ -1924,13 +1924,13 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             {/* Selected Pin Depth & Delete Controls */}
             {selectedPin && (
               <>
-                <div className="w-px h-3.5 bg-white/[0.08]" />
+                <div className="w-px h-3.5 bg-ui-subtle" />
                 <div className="flex items-center space-x-0.5">
                   <button
                     type="button"
                     onClick={() => handleAdjustPinDepth(selectedPin.id, -1)}
                     title="Send Pin Depth Backward (limb behind)"
-                    className="p-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] cursor-pointer"
+                    className="p-0.5 rounded-ui-xs hover:bg-ui-control-hover hover:text-ui-primary cursor-pointer"
                   >
                     <ArrowDown className="w-3 h-3" />
                   </button>
@@ -1938,12 +1938,12 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                     type="button"
                     onClick={() => handleAdjustPinDepth(selectedPin.id, 1)}
                     title="Bring Pin Depth Forward (limb in front)"
-                    className="p-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] cursor-pointer"
+                    className="p-0.5 rounded-ui-xs hover:bg-ui-control-hover hover:text-ui-primary cursor-pointer"
                   >
                     <ArrowUp className="w-3 h-3" />
                   </button>
                   {selectedPin.depth !== 0 && (
-                    <span className="font-mono text-[9px] text-cyan-300 px-0.5">
+                    <span className="font-ui-mono tabular-nums text-[9px] text-ui-accent px-0.5">
                       Z{selectedPin.depth > 0 ? `+${selectedPin.depth}` : selectedPin.depth}
                     </span>
                   )}
@@ -1951,7 +1951,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                     type="button"
                     onClick={() => handleResetPinRotation(selectedPin.id)}
                     title="Reset selected pin rotation to 0°"
-                    className="px-1 py-0.5 rounded font-mono text-[10px] hover:bg-[#2c2c2c] text-amber-300 cursor-pointer"
+                    className="px-1 py-0.5 rounded-ui-xs font-ui-mono tabular-nums text-[10px] hover:bg-ui-control-hover text-ui-warning cursor-pointer"
                   >
                     {Math.round(selectedPin.rotation)}°
                   </button>
@@ -1959,7 +1959,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                     type="button"
                     onClick={() => handleDeletePuppetPin(selectedPin.id)}
                     title="Remove Selected Pin (Del)"
-                    className="p-0.5 rounded text-[#8a8a8a] hover:text-rose-400 hover:bg-[#2c2c2c] cursor-pointer"
+                    className="p-0.5 rounded-ui-xs text-ui-muted hover:text-ui-danger hover:bg-ui-control-hover cursor-pointer"
                   >
                     <Trash2 className="w-3 h-3" />
                   </button>
@@ -1967,20 +1967,20 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               </>
             )}
 
-            <div className="w-px h-3.5 bg-white/[0.08]" />
+            <div className="w-px h-3.5 bg-ui-subtle" />
 
             {puppetPins.length === 0 ? (
-              <span className="text-cyan-300/90 px-1">Click artwork to place joint pins</span>
+              <span className="text-ui-secondary px-1">Click artwork to place joint pins</span>
             ) : (
               <div className="flex items-center space-x-1">
-                <span className="font-mono text-[#cccccc]">
+                <span className="font-ui-mono tabular-nums text-ui-secondary">
                   {puppetPins.length} {puppetPins.length === 1 ? 'pin' : 'pins'}
                 </span>
                 <button
                   type="button"
                   onClick={handleClearPuppetPins}
                   title="Clear All Pins"
-                  className="px-1.5 py-0.5 rounded hover:bg-[#2c2c2c] hover:text-rose-400 cursor-pointer transition-colors"
+                  className="px-1.5 py-0.5 rounded-ui-xs hover:bg-ui-control-hover hover:text-ui-danger cursor-pointer transition-colors"
                 >
                   Clear
                 </button>
@@ -1991,17 +1991,17 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
 
         {/* Row 2: Cage Transform Controls */}
         {mode === 'cage' && cageState && (
-          <div className="flex items-center space-x-1.5 pt-0.5 border-t border-white/[0.06] w-full justify-center text-[10px] text-[#8a8a8a]">
-            <div className="flex items-center space-x-0.5 bg-[#161616] p-0.5 rounded border border-white/[0.05]">
+          <div className="flex items-center space-x-1.5 pt-0.5 border-t border-ui-subtle w-full justify-center text-[10px] text-ui-muted">
+            <div className="flex items-center space-x-0.5 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
               <button
                 type="button"
                 disabled={!cageState.closed && cageState.points.length < 3}
                 onClick={() => handleSetCagePhase('deform')}
                 title="Deform Mode: Drag cage vertices or edges to smoothly warp pixels"
-                className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40 ${
+                className={`px-1.5 py-0.5 rounded-ui-xs flex items-center gap-1 cursor-pointer transition-colors disabled:opacity-40 ${
                   cageState.phase === 'deform'
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                    ? 'bg-ui-control-active text-ui-primary font-medium'
+                    : 'text-ui-muted hover:text-ui-primary'
                 }`}
               >
                 <Move className="w-3 h-3" />
@@ -2011,10 +2011,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                 type="button"
                 onClick={() => handleSetCagePhase('edit')}
                 title="Edit Cage: Reshape rest cage, click edges to add points, right-click points to delete"
-                className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+                className={`px-1.5 py-0.5 rounded-ui-xs flex items-center gap-1 cursor-pointer transition-colors ${
                   cageState.phase === 'edit'
-                    ? 'bg-amber-500/20 text-amber-300 font-medium'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                    ? 'bg-ui-warning/15 text-ui-warning font-medium'
+                    : 'text-ui-muted hover:text-ui-primary'
                 }`}
               >
                 <PenTool className="w-3 h-3" />
@@ -2028,7 +2028,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
                 disabled={cageState.points.length < 3}
                 onClick={handleCloseCage}
                 title="Close Cage Polygon"
-                className="px-1.5 py-0.5 rounded bg-emerald-500/20 text-emerald-300 hover:bg-emerald-500/30 disabled:opacity-40 flex items-center gap-1 cursor-pointer"
+                className="px-1.5 py-0.5 rounded-ui-xs bg-ui-success/15 text-ui-success hover:bg-ui-success/25 disabled:opacity-40 flex items-center gap-1 cursor-pointer tabular-nums"
               >
                 <Check className="w-3 h-3" />
                 <span>Close ({cageState.points.length})</span>
@@ -2039,7 +2039,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               type="button"
               onClick={handleStartRedrawCage}
               title="Draw a custom polygon cage around a specific region (head, arm, cloak)"
-              className="px-1.5 py-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] cursor-pointer transition-colors"
+              className="px-1.5 py-0.5 rounded-ui-xs hover:bg-ui-control-hover hover:text-ui-primary cursor-pointer transition-colors"
             >
               Redraw
             </button>
@@ -2048,7 +2048,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               type="button"
               onClick={handleAutoFitCage}
               title="Auto-fit tight silhouette cage around artwork"
-              className="px-1.5 py-0.5 rounded hover:bg-[#2c2c2c] hover:text-[#e5e5e5] flex items-center gap-1 cursor-pointer transition-colors"
+              className="px-1.5 py-0.5 rounded-ui-xs hover:bg-ui-control-hover hover:text-ui-primary flex items-center gap-1 cursor-pointer transition-colors"
             >
               <Sparkles className="w-3 h-3" />
               <span>Auto Fit</span>
@@ -2058,10 +2058,10 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
               type="button"
               onClick={handleToggleCageMesh}
               title="Show / Hide Internal Cage Mesh"
-              className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+              className={`px-1.5 py-0.5 rounded-ui-xs flex items-center gap-1 cursor-pointer transition-colors ${
                 cageState.showMesh
-                  ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                  ? 'bg-ui-accent-subtle text-ui-accent'
+                  : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
               <Grid className="w-3 h-3" />
@@ -2069,7 +2069,7 @@ export const TransformOverlay: React.FC<TransformOverlayProps> = ({
             </button>
 
             {!cageState.closed && (
-              <span className="text-amber-300/90 px-1">
+              <span className="text-ui-warning px-1">
                 {cageState.points.length < 3
                   ? 'Click to place cage vertices'
                   : 'Click first vertex or Close to deform'}

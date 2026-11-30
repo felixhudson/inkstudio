@@ -4,6 +4,8 @@ import {
   AnimationSyncMessage,
   BrushAssetDataMessage,
   BrushAssetRequestMessage,
+  BrushProfileDataMessage,
+  BrushProfileRequestMessage,
   BrushRequestMessage,
   BrushShareMessage,
   CameraSyncMessage,
@@ -11,12 +13,14 @@ import {
   CanvasPingMessage,
   CanvasResizeMessage,
   ChatMessage,
+  CollabDiagnostics,
   CollabPeer,
   CollabPeerCamera,
   CollabRole,
   CursorMoveMessage,
   DocSyncResponseMessage,
   LayerActionMessage,
+  LayerChecksumEntry,
   LayerClearableField,
   LayerMaskDataMessage,
   LayerTreeSyncMessage,
@@ -28,10 +32,12 @@ import {
   PeerUnbanMessage,
   PerspectiveRulerSyncMessage,
   SelectiveUndoMessage,
+  StateChecksumAuditMessage,
   StraightRulerSyncMessage,
   StrokeChunkMessage,
   StrokeFinishMessage,
   StrokeStartMessage,
+  TileResyncRequestMessage,
   TileStreamMessage,
   WireLayerItem,
 } from '../types/multiplayer';
@@ -50,18 +56,28 @@ import { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import { ResizeCanvasOptions } from '../types/settings';
 import {
   SparseTileGrid,
+  TILE_CODEC_EMPTY,
+  TILE_CODEC_SUBRECT_LZ4,
   TileBuffer,
   parseTileKey,
   serializeTileBuffer,
-  deserializeTileBufferStrict,
+  serializeTileBatchAsync,
+  serializeTileSubRectPatch,
+  deserializeTilePacketStrict,
+  deserializeMixedTilePacketBatchAsync,
 } from '../utils/tileEngine';
 import {
+  BrushProfileDynamicOverrides,
+  CanonicalBrushProfile,
   MAX_BRUSH_ASSET_BYTES,
+  applyBrushProfileOverrides,
+  computeBrushProfileHash,
   isAllowedBrushAssetMime,
   isValidBrushAssetHash,
   prepareBrushSettingsForWire,
   sanitizeBrushAssetRefs,
 } from '../utils/brushAssetSync';
+import { CollabDiagnosticsTracker } from '../utils/collabDiagnostics';
 import { lz4CompressBlock, lz4DecompressBlock } from '../utils/lz4';
 import {
   MAX_SYNC_CANVAS_DIM,
@@ -76,12 +92,12 @@ import {
   sanitizeWireLayerTree,
   serializeLayerForWire,
 } from '../utils/collabSyncUtils';
-import { CollabTransportKind, ICollabTransport } from './collabTransport';
+import { CollabSendOptions, CollabTransportKind, ICollabTransport } from './collabTransport';
 import { normalizeRoomCode, normalizeRoomSecret } from './webrtcSignaling';
 
 type MessageHandler = (msg: MultiplayerMessage) => void;
 
-// Binary Message Codes
+// Binary Message Codes (must stay 100% aligned with webrtcHostHub.ts & src-tauri/src/server.rs)
 export const BINARY_MAGIC_0 = 0x49; // 'I'
 export const BINARY_MAGIC_1 = 0x4e; // 'N'
 
@@ -95,6 +111,51 @@ export const CODE_BRUSH_ASSET_DATA = 0x07;
 export const CODE_BRUSH_ASSET_REQUEST = 0x08;
 export const CODE_LAYER_MASK_DATA = 0x09;
 export const CODE_CAMERA_SYNC = 0x0a;
+export const CODE_BRUSH_PROFILE_DATA = 0x0b;
+export const CODE_BRUSH_PROFILE_REQUEST = 0x0c;
+export const CODE_STROKE_CHUNK_V2 = 0x0d;
+export const CODE_PING = 0x0e;
+export const CODE_PONG = 0x0f;
+
+// Slim binary STROKE_START v2 format constants (first payload byte 0x02 != JSON '{' 0x7b)
+export const STROKE_START_BINARY_VERSION = 0x02;
+const STROKE_START_FLAG_IS_CORNER = 0x01;
+const STROKE_START_FLAG_HAS_TILT_TWIST = 0x02;
+const STROKE_START_FLAG_COLOR_RGB24 = 0x04;
+const STROKE_START_FLAG_COLOR_STR = 0x08;
+const STROKE_START_FLAG_HAS_SIZE = 0x10;
+const STROKE_START_FLAG_HAS_OPACITY = 0x20;
+
+// Compact STROKE_CHUNK v2 marker & point flags (0x8002 cannot collide with legacy V1 sIdLen <= 256)
+export const STROKE_CHUNK_V2_MARKER = 0x8002;
+const CHUNK_PT_IS_CORNER = 0x01;
+const CHUNK_PT_ABSOLUTE = 0x02;
+const CHUNK_PT_HAS_TILT_TWIST = 0x04;
+const CHUNK_PT_PRESSURE_SAME = 0x08;
+const CHUNK_PT_WIDTH_SAME = 0x10;
+
+// Adaptive stroke point thinning thresholds (network emission only; zero impact on local rendering)
+const THIN_MIN_DIST_PX = 0.35;
+const THIN_MIN_DIST_SQ = THIN_MIN_DIST_PX * THIN_MIN_DIST_PX;
+const THIN_MIN_PRESSURE_DELTA = 0.005;
+const THIN_MIN_WIDTH_DELTA = 0.25;
+const THIN_COLLINEAR_MAX_DEV_PX = 0.2;
+const THIN_COLLINEAR_MAX_SEG_PX = 24;
+
+// Brush profile cache & wire limits
+const BRUSH_PROFILE_FLAG_LZ4 = 0x01;
+const MAX_BRUSH_PROFILE_BYTES = 256 * 1024;
+const MAX_CACHED_BRUSH_PROFILES = 256;
+const MAX_PENDING_PROFILE_STROKES = 16;
+const MAX_PENDING_PROFILE_CHUNKS = 64;
+const PROFILE_MISS_FALLBACK_MS = 500;
+const PROFILE_REQUEST_COOLDOWN_MS = 3000;
+
+// Lightweight RTT ping cadence
+const PING_INTERVAL_MS = 5000;
+const PING_INITIAL_DELAY_MS = 1000;
+const PING_PAYLOAD_BYTES = 12; // [pingId: u32 LE, sendMs: f64 LE]
+const RGB24_HEX_RE = /^#([0-9a-f]{2})([0-9a-f]{2})([0-9a-f]{2})$/;
 
 const CAMERA_FLAG_FLIP_X = 0x01;
 const CAMERA_FLAG_FLIP_Y = 0x02;
@@ -114,6 +175,548 @@ const STROKE_CHUNK_POINT_STRIDE = 20;
 const MAX_TILE_COORD = 4096;
 const WS_CONNECT_TIMEOUT_MS = 15000;
 const STATE_SYNC_THROTTLE_MS = 33;
+export const LAYER_PROP_THROTTLE_MS = 40;
+const MAX_OUTGOING_BUFFERED_BYTES = 2 * 1024 * 1024;
+
+/** Continuous slider/color layer properties eligible for trailing-edge coalescing. */
+const CONTINUOUS_LAYER_UPDATE_KEYS = new Set<string>([
+  'opacity',
+  'toneFrequency',
+  'toneAngle',
+  'toneDensity',
+  'monoThreshold',
+  'layerColor',
+  'layerSubColor',
+  'adjustmentData',
+  'styles',
+]);
+const OUTGOING_TILE_BATCH_SIZE = 16;
+const INCOMING_TILE_BATCH_SIZE = 32;
+const TILE_PACKET_HEADER_BYTES = 14;
+
+/** Maximum tiles encoded/decoded synchronously on the main thread before offloading to Rust/Worker batch codecs. */
+export const SYNC_TILE_CODEC_THRESHOLD = 4;
+
+// Shared module-level UTF-8 codecs (eliminates per-packet TextEncoder/TextDecoder allocations)
+const sharedTextEncoder = new TextEncoder();
+const sharedTextDecoder = new TextDecoder();
+
+export interface OutgoingTileEntry {
+  layerId: string;
+  tile: TileBuffer;
+  /** Optional prior tile bytes for computing a compact `TILE_CODEC_SUBRECT_LZ4` patch when base tile is already known remotely. */
+  beforeData?: Uint8Array | null;
+}
+
+export interface SendTileDeltasResult {
+  tileCount: number;
+  pending: boolean;
+}
+
+type OutgoingTileQueueJob =
+  | {
+      kind: 'tiles';
+      entries: OutgoingTileEntry[];
+      cursor: number;
+      targetPeerId?: string | number;
+      strokeId?: string;
+      onFlushed?: () => void;
+    }
+  | {
+      kind: 'barrier';
+      strokeId?: string;
+      run: () => void;
+    };
+
+type IncomingQueueEntry =
+  | {
+      kind: 'tile';
+      layerId: string;
+      tilePacket: Uint8Array;
+      tileKey: string;
+      serverSeq: number;
+    }
+  | {
+      kind: 'message';
+      msg: MultiplayerMessage;
+    };
+
+interface StrokeCommitMetadata {
+  expectedTileCount: number;
+  pending: boolean;
+  layerId?: string;
+}
+
+interface PendingProfileStroke {
+  profileHash: string;
+  start: StrokeStartMessage;
+  overrides: BrushProfileDynamicOverrides;
+  chunks: StrokeChunkMessage[];
+  finish?: StrokeFinishMessage;
+  timer: ReturnType<typeof setTimeout>;
+}
+
+const BYPASS_INCOMING_TILE_QUEUE_TYPES = new Set<string>([
+  'CURSOR_MOVE',
+  'CAMERA_SYNC',
+  'CAMERA_SYNC_REQUEST',
+  'STROKE_START',
+  'STROKE_CHUNK',
+  'CHAT_MESSAGE',
+  'CANVAS_PING',
+  'BRUSH_ASSET_DATA',
+  'BRUSH_ASSET_REQUEST',
+  'BRUSH_PROFILE_DATA',
+  'BRUSH_PROFILE_REQUEST',
+  'BRUSH_REQUEST',
+  'BRUSH_SHARE',
+]);
+
+export function hex32ToBytes16(hex: string): Uint8Array | null {
+  if (!isValidBrushAssetHash(hex)) return null;
+  const out = new Uint8Array(16);
+  for (let i = 0; i < 16; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+export function bytes16ToHex32(bytes: Uint8Array): string {
+  let hex = '';
+  for (let i = 0; i < 16; i++) {
+    hex += bytes[i].toString(16).padStart(2, '0');
+  }
+  return hex;
+}
+
+function quantizeTilt(v?: number): number {
+  return Math.max(-90, Math.min(90, Math.round(v ?? 0)));
+}
+
+function quantizeTwistByte(v?: number): number {
+  return Math.max(0, Math.min(255, Math.round(((((v ?? 0) % 360) + 360) % 360) * (255 / 360))));
+}
+
+function quantizePressureU16(p?: number): number {
+  const clamped = Number.isFinite(p) ? Math.max(0, Math.min(1, p as number)) : 0.5;
+  return Math.round(clamped * 65535);
+}
+
+function quantizeWidthU16(w?: number): number {
+  const clamped = Number.isFinite(w) ? Math.max(0.1, Math.min(2000, w as number)) : 1;
+  return Math.max(1, Math.min(65535, Math.round(clamped * 16)));
+}
+
+/**
+ * Light sub-pixel and collinear point thinning strictly for network STROKE_CHUNK emission.
+ * Skips redundant micro-jitter points (`< 0.35 px` and `< 0.005` pressure delta) and strictly
+ * collinear interior points (`< 0.2 px` perpendicular deviation) while always preserving
+ * corners (`isCorner`) and the chunk's final endpoint.
+ */
+export function thinStrokeChunkPoints(
+  points: ReadonlyArray<Point>,
+  prevEmittedPoint?: Point | null
+): Point[] {
+  if (points.length === 0) return [];
+
+  // Stage 1: Sub-pixel / redundant sample filter
+  const stage1: Point[] = [];
+  let lastKept: Point | null = prevEmittedPoint ?? null;
+
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+
+    if (!lastKept || pt.isCorner) {
+      stage1.push(pt);
+      lastKept = pt;
+      continue;
+    }
+
+    const dx = pt.x - lastKept.x;
+    const dy = pt.y - lastKept.y;
+    const distSq = dx * dx + dy * dy;
+    const dp = Math.abs((pt.pressure ?? 0.5) - (lastKept.pressure ?? 0.5));
+    const dw = Math.abs((pt.width ?? 1) - (lastKept.width ?? 1));
+    const tiltChanged =
+      Math.abs((pt.tiltX ?? 0) - (lastKept.tiltX ?? 0)) >= 2 ||
+      Math.abs((pt.tiltY ?? 0) - (lastKept.tiltY ?? 0)) >= 2 ||
+      Math.abs((pt.twist ?? 0) - (lastKept.twist ?? 0)) >= 4;
+
+    if (
+      distSq < THIN_MIN_DIST_SQ &&
+      dp < THIN_MIN_PRESSURE_DELTA &&
+      dw < THIN_MIN_WIDTH_DELTA &&
+      !tiltChanged
+    ) {
+      continue;
+    }
+
+    stage1.push(pt);
+    lastKept = pt;
+  }
+
+  if (stage1.length <= 2) return stage1;
+
+  // Stage 2: Light collinear interior thinning (always preserves first and last points)
+  const out: Point[] = [stage1[0]];
+  for (let i = 1; i < stage1.length - 1; i++) {
+    const a = out[out.length - 1];
+    const b = stage1[i];
+    const c = stage1[i + 1];
+
+    if (b.isCorner) {
+      out.push(b);
+      continue;
+    }
+
+    const abx = b.x - a.x;
+    const aby = b.y - a.y;
+    const acx = c.x - a.x;
+    const acy = c.y - a.y;
+    const acLenSq = acx * acx + acy * acy;
+    if (acLenSq <= 1e-6 || acLenSq > THIN_COLLINEAR_MAX_SEG_PX * THIN_COLLINEAR_MAX_SEG_PX) {
+      out.push(b);
+      continue;
+    }
+
+    const t = (abx * acx + aby * acy) / acLenSq;
+    if (t <= 0 || t >= 1) {
+      out.push(b);
+      continue;
+    }
+
+    const cross = Math.abs(abx * acy - aby * acx);
+    const perpDist = cross / Math.sqrt(acLenSq);
+    const interpPressure = (a.pressure ?? 0.5) + ((c.pressure ?? 0.5) - (a.pressure ?? 0.5)) * t;
+    const interpWidth = (a.width ?? 1) + ((c.width ?? 1) - (a.width ?? 1)) * t;
+    const tiltDiff =
+      Math.abs((b.tiltX ?? 0) - (a.tiltX ?? 0)) >= 2 ||
+      Math.abs((b.tiltY ?? 0) - (a.tiltY ?? 0)) >= 2 ||
+      Math.abs((b.twist ?? 0) - (a.twist ?? 0)) >= 4;
+
+    if (
+      perpDist < THIN_COLLINEAR_MAX_DEV_PX &&
+      Math.abs((b.pressure ?? 0.5) - interpPressure) < THIN_MIN_PRESSURE_DELTA &&
+      Math.abs((b.width ?? 1) - interpWidth) < THIN_MIN_WIDTH_DELTA &&
+      !tiltDiff
+    ) {
+      continue;
+    }
+
+    out.push(b);
+  }
+  out.push(stage1[stage1.length - 1]);
+  return out;
+}
+
+/**
+ * Encodes a compact quantized/delta STROKE_CHUNK v2 payload:
+ * `[sIdLen: u8, sId, pIdLen: u8, pId, pointCount: u16, points...]`
+ * Each point:
+ * - `flags: u8` (corner, absolute f32 vs i16 1/16px delta, optional tilt/twist, same-pressure, same-width)
+ * - Position: anchor/jump `f32 x, f32 y` (8B) OR delta `i16 dx16, i16 dy16` (4B)
+ * - Pressure (unless same): `u16` (0..65535)
+ * - Width (unless same): `u16` (1/16 px)
+ * - Tilt/twist (only when non-zero): `tiltX: i8, tiltY: i8, twist: u8` (3B)
+ */
+export function encodeStrokeChunkV2Payload(
+  strokeId: string,
+  peerId: string,
+  points: ReadonlyArray<Point>
+): Uint8Array | null {
+  if (points.length === 0 || points.length > MAX_STROKE_CHUNK_POINTS) return null;
+  const strokeIdBytes = sharedTextEncoder.encode(strokeId);
+  const peerIdBytes = sharedTextEncoder.encode(peerId);
+  if (
+    strokeIdBytes.length === 0 ||
+    strokeIdBytes.length > 255 ||
+    peerIdBytes.length === 0 ||
+    peerIdBytes.length > 255
+  ) {
+    return null;
+  }
+
+  // Worst-case size: 4 header + ids + points * (1 + 8 + 2 + 2 + 3 = 16)
+  const maxBytes = 4 + strokeIdBytes.length + peerIdBytes.length + points.length * 16;
+  const buf = new Uint8Array(maxBytes);
+  const view = new DataView(buf.buffer, buf.byteOffset, buf.byteLength);
+
+  let offset = 0;
+  buf[offset++] = strokeIdBytes.length;
+  buf.set(strokeIdBytes, offset);
+  offset += strokeIdBytes.length;
+
+  buf[offset++] = peerIdBytes.length;
+  buf.set(peerIdBytes, offset);
+  offset += peerIdBytes.length;
+
+  const countOffset = offset;
+  offset += 2;
+
+  let written = 0;
+  let prevX = 0;
+  let prevY = 0;
+  let prevQPressure = -1;
+  let prevQWidth = -1;
+
+  for (let i = 0; i < points.length; i++) {
+    const pt = points[i];
+    if (!Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+
+    const tx = quantizeTilt(pt.tiltX);
+    const ty = quantizeTilt(pt.tiltY);
+    const tw = quantizeTwistByte(pt.twist);
+    const hasTiltTwist = tx !== 0 || ty !== 0 || tw !== 0;
+    const qPressure = quantizePressureU16(pt.pressure);
+    const qWidth = quantizeWidthU16(pt.width);
+
+    let isAbsolute = written === 0;
+    let dx16 = 0;
+    let dy16 = 0;
+    if (!isAbsolute) {
+      dx16 = Math.round((pt.x - prevX) * 16);
+      dy16 = Math.round((pt.y - prevY) * 16);
+      if (dx16 < -32768 || dx16 > 32767 || dy16 < -32768 || dy16 > 32767) {
+        isAbsolute = true;
+      }
+    }
+
+    const pressureSame = written > 0 && qPressure === prevQPressure;
+    const widthSame = written > 0 && qWidth === prevQWidth;
+
+    let flags = 0;
+    if (pt.isCorner) flags |= CHUNK_PT_IS_CORNER;
+    if (isAbsolute) flags |= CHUNK_PT_ABSOLUTE;
+    if (hasTiltTwist) flags |= CHUNK_PT_HAS_TILT_TWIST;
+    if (pressureSame) flags |= CHUNK_PT_PRESSURE_SAME;
+    if (widthSame) flags |= CHUNK_PT_WIDTH_SAME;
+
+    buf[offset++] = flags;
+    if (isAbsolute) {
+      view.setFloat32(offset, pt.x, true);
+      view.setFloat32(offset + 4, pt.y, true);
+      offset += 8;
+      // Track exact f32-reconstructed anchor so delta chain never drifts
+      prevX = Math.fround(pt.x);
+      prevY = Math.fround(pt.y);
+    } else {
+      view.setInt16(offset, dx16, true);
+      view.setInt16(offset + 2, dy16, true);
+      offset += 4;
+      prevX += dx16 / 16;
+      prevY += dy16 / 16;
+    }
+
+    if (!pressureSame) {
+      view.setUint16(offset, qPressure, true);
+      offset += 2;
+      prevQPressure = qPressure;
+    }
+    if (!widthSame) {
+      view.setUint16(offset, qWidth, true);
+      offset += 2;
+      prevQWidth = qWidth;
+    }
+    if (hasTiltTwist) {
+      view.setInt8(offset, tx);
+      view.setInt8(offset + 1, ty);
+      view.setUint8(offset + 2, tw);
+      offset += 3;
+    }
+    written += 1;
+  }
+
+  if (written === 0) return null;
+  view.setUint16(countOffset, written, true);
+  return buf.subarray(0, offset);
+}
+
+/**
+ * Strictly validates and decodes a compact STROKE_CHUNK v2 payload.
+ * Returns null on truncated/oversized buffers, missing initial anchor, or corrupt coordinates.
+ */
+export function decodeStrokeChunkV2Payload(payloadBytes: Uint8Array): StrokeChunkMessage | null {
+  const len = payloadBytes.byteLength;
+  if (len < 6) return null;
+  const view = new DataView(payloadBytes.buffer, payloadBytes.byteOffset, len);
+
+  let offset = 0;
+  const sIdLen = payloadBytes[offset++];
+  if (sIdLen === 0 || offset + sIdLen + 3 > len) return null;
+  const strokeId = sharedTextDecoder.decode(payloadBytes.subarray(offset, offset + sIdLen));
+  offset += sIdLen;
+
+  const pIdLen = payloadBytes[offset++];
+  if (pIdLen === 0 || offset + pIdLen + 2 > len) return null;
+  const peerId = sharedTextDecoder.decode(payloadBytes.subarray(offset, offset + pIdLen));
+  offset += pIdLen;
+
+  const pointCount = view.getUint16(offset, true);
+  offset += 2;
+  if (pointCount === 0 || pointCount > MAX_STROKE_CHUNK_POINTS) return null;
+
+  const points: Point[] = [];
+  let prevX = 0;
+  let prevY = 0;
+  let prevPressure = 0.5;
+  let prevWidth = 1;
+
+  for (let i = 0; i < pointCount; i++) {
+    if (offset >= len) return null;
+    const flags = payloadBytes[offset++];
+    const isCorner = (flags & CHUNK_PT_IS_CORNER) !== 0;
+    const isAbsolute = (flags & CHUNK_PT_ABSOLUTE) !== 0;
+    const hasTiltTwist = (flags & CHUNK_PT_HAS_TILT_TWIST) !== 0;
+    const pressureSame = (flags & CHUNK_PT_PRESSURE_SAME) !== 0;
+    const widthSame = (flags & CHUNK_PT_WIDTH_SAME) !== 0;
+
+    // First point must establish an absolute f32 anchor and initial pressure/width
+    if (i === 0 && (!isAbsolute || pressureSame || widthSame)) {
+      return null;
+    }
+
+    let x: number;
+    let y: number;
+    if (isAbsolute) {
+      if (offset + 8 > len) return null;
+      x = view.getFloat32(offset, true);
+      y = view.getFloat32(offset + 4, true);
+      offset += 8;
+      if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+      prevX = x;
+      prevY = y;
+    } else {
+      if (offset + 4 > len) return null;
+      const dx16 = view.getInt16(offset, true);
+      const dy16 = view.getInt16(offset + 2, true);
+      offset += 4;
+      x = prevX + dx16 / 16;
+      y = prevY + dy16 / 16;
+      prevX = x;
+      prevY = y;
+    }
+
+    let pressure = prevPressure;
+    if (!pressureSame) {
+      if (offset + 2 > len) return null;
+      pressure = view.getUint16(offset, true) / 65535;
+      offset += 2;
+      prevPressure = pressure;
+    }
+
+    let width = prevWidth;
+    if (!widthSame) {
+      if (offset + 2 > len) return null;
+      width = Math.max(0.1, Math.min(2000, view.getUint16(offset, true) / 16));
+      offset += 2;
+      prevWidth = width;
+    }
+
+    let tiltX = 0;
+    let tiltY = 0;
+    let twist = 0;
+    if (hasTiltTwist) {
+      if (offset + 3 > len) return null;
+      tiltX = view.getInt8(offset);
+      tiltY = view.getInt8(offset + 1);
+      twist = (view.getUint8(offset + 2) * 360) / 255;
+      offset += 3;
+    }
+
+    points.push({
+      x,
+      y,
+      pressure,
+      width,
+      tiltX,
+      tiltY,
+      twist,
+      isCorner,
+    });
+  }
+
+  // Reject trailing unparsed garbage bytes
+  if (offset !== len || points.length === 0) return null;
+
+  return {
+    type: 'STROKE_CHUNK',
+    senderId: peerId,
+    strokeId,
+    peerId,
+    points,
+  };
+}
+
+function cloneTileBufferForAsyncSend(tile: TileBuffer): TileBuffer {
+  if (tile.data === null) {
+    return { ...tile, data: null };
+  }
+  const copy = new Uint8Array(tile.data.byteLength);
+  copy.set(tile.data);
+  return {
+    ...tile,
+    data: copy,
+  };
+}
+
+function peekTileDeltaHeader(
+  buf: ArrayBuffer
+): {
+  layerId: string;
+  tilePacket: Uint8Array;
+  tileKey: string;
+  serverSeq: number;
+} | null {
+  if (buf.byteLength < 11 || buf.byteLength > MAX_BINARY_PACKET_BYTES) return null;
+  const view = new DataView(buf);
+  if (view.getUint8(0) !== BINARY_MAGIC_0 || view.getUint8(1) !== BINARY_MAGIC_1) return null;
+  if (view.getUint8(2) !== CODE_TILE_DELTA) return null;
+
+  const serverSeq = view.getUint32(3, true);
+  const payloadLen = view.getUint32(7, true);
+  if (payloadLen > MAX_BINARY_PACKET_BYTES || 11 + payloadLen > buf.byteLength || payloadLen < 2) {
+    return null;
+  }
+
+  const payloadBytes = new Uint8Array(buf, 11, payloadLen);
+  const pView = new DataView(buf, 11, payloadLen);
+  const layerIdLen = pView.getUint16(0, true);
+  if (
+    layerIdLen === 0 ||
+    layerIdLen > 256 ||
+    2 + layerIdLen + TILE_PACKET_HEADER_BYTES > payloadLen
+  ) {
+    return null;
+  }
+
+  const layerId = sharedTextDecoder.decode(payloadBytes.subarray(2, 2 + layerIdLen));
+  const tilePacket = payloadBytes.subarray(2 + layerIdLen);
+  const tView = new DataView(tilePacket.buffer, tilePacket.byteOffset, tilePacket.byteLength);
+  const tileX = tView.getInt32(0, true);
+  const tileY = tView.getInt32(4, true);
+  const formatCode = tView.getUint8(8);
+  const codec = tView.getUint8(13);
+
+  if (
+    tileX < 0 ||
+    tileY < 0 ||
+    tileX >= MAX_TILE_COORD ||
+    tileY >= MAX_TILE_COORD ||
+    (formatCode !== 1 && formatCode !== 2 && formatCode !== 4) ||
+    codec < TILE_CODEC_EMPTY ||
+    codec > TILE_CODEC_SUBRECT_LZ4
+  ) {
+    return null;
+  }
+
+  return {
+    layerId,
+    tilePacket,
+    tileKey: `${layerId}:${tileX}:${tileY}`,
+    serverSeq,
+  };
+}
 
 const TOOL_TYPES_LIST: ToolType[] = [
   'brush',
@@ -897,6 +1500,106 @@ function sanitizeIncomingJsonBody(
       } as BrushShareMessage;
     }
 
+    case 'STATE_CHECKSUM_AUDIT': {
+      const auditSeq =
+        typeof msg.auditSeq === 'number' && Number.isSafeInteger(msg.auditSeq) && msg.auditSeq >= 0
+          ? msg.auditSeq
+          : 0;
+      const docHash =
+        typeof msg.docHash === 'number' && Number.isFinite(msg.docHash)
+          ? msg.docHash >>> 0
+          : null;
+      if (docHash === null || !Array.isArray(msg.layers)) return null;
+
+      const layers: LayerChecksumEntry[] = [];
+      const limit = Math.min(msg.layers.length, 512);
+      for (let i = 0; i < limit; i++) {
+        const rawEntry = msg.layers[i] as Record<string, unknown> | null;
+        if (!rawEntry || typeof rawEntry !== 'object') continue;
+        if (typeof rawEntry.layerId !== 'string' || !rawEntry.layerId || rawEntry.layerId.length > 256) {
+          continue;
+        }
+        if (typeof rawEntry.hash !== 'number' || !Number.isFinite(rawEntry.hash)) continue;
+        const tileCount =
+          typeof rawEntry.tileCount === 'number' &&
+          Number.isInteger(rawEntry.tileCount) &&
+          rawEntry.tileCount >= 0 &&
+          rawEntry.tileCount <= 65536
+            ? rawEntry.tileCount
+            : 0;
+
+        let tileDigests: Record<string, number> | undefined;
+        if (rawEntry.tileDigests && typeof rawEntry.tileDigests === 'object' && !Array.isArray(rawEntry.tileDigests)) {
+          const digestsObj = rawEntry.tileDigests as Record<string, unknown>;
+          const keys = Object.keys(digestsObj);
+          if (keys.length <= 512) {
+            const cleanDigests: Record<string, number> = {};
+            let count = 0;
+            for (let k = 0; k < keys.length; k++) {
+              const coord = keys[k];
+              if (!/^\d{1,4}:\d{1,4}$/.test(coord)) continue;
+              const val = digestsObj[coord];
+              if (typeof val === 'number' && Number.isFinite(val)) {
+                cleanDigests[coord] = val >>> 0;
+                count += 1;
+              }
+            }
+            if (count > 0) tileDigests = cleanDigests;
+          }
+        }
+
+        layers.push({
+          layerId: rawEntry.layerId,
+          hash: rawEntry.hash >>> 0,
+          tileCount,
+          ...(tileDigests ? { tileDigests } : {}),
+        });
+      }
+
+      const targetPeerId =
+        typeof msg.targetPeerId === 'string' || typeof msg.targetPeerId === 'number'
+          ? String(msg.targetPeerId).trim().slice(0, 128)
+          : undefined;
+      return {
+        type: 'STATE_CHECKSUM_AUDIT',
+        senderId,
+        auditSeq,
+        docHash,
+        layers,
+        ...(targetPeerId ? { targetPeerId } : {}),
+      } as StateChecksumAuditMessage;
+    }
+
+    case 'TILE_RESYNC_REQUEST': {
+      const targetPeerId =
+        typeof msg.targetPeerId === 'string' || typeof msg.targetPeerId === 'number'
+          ? String(msg.targetPeerId).trim().slice(0, 128)
+          : undefined;
+      const tileKeys = Array.isArray(msg.tileKeys)
+        ? msg.tileKeys
+            .filter(
+              (k): k is string =>
+                typeof k === 'string' && k.length > 0 && k.length <= 280 && k.split(':').length === 3
+            )
+            .slice(0, 256)
+        : undefined;
+      const layerIds = Array.isArray(msg.layerIds)
+        ? msg.layerIds
+            .filter((id): id is string => typeof id === 'string' && id.length > 0 && id.length <= 256)
+            .slice(0, 32)
+        : undefined;
+      if ((!tileKeys || tileKeys.length === 0) && (!layerIds || layerIds.length === 0)) {
+        return null;
+      }
+      return {
+        type: 'TILE_RESYNC_REQUEST',
+        senderId,
+        ...(targetPeerId ? { targetPeerId } : {}),
+        ...(tileKeys && tileKeys.length > 0 ? { tileKeys } : {}),
+        ...(layerIds && layerIds.length > 0 ? { layerIds } : {}),
+      } as TileResyncRequestMessage;
+    }
+
     default:
       return msg as unknown as MultiplayerMessage;
   }
@@ -921,36 +1624,473 @@ class MultiplayerService {
   private lamportClock = 0;
   private lastServerSeq = 0;
 
-  // Track already-broadcast brush asset hashes, tile versions, and tile delta batches
+  // Track already-broadcast brush asset hashes, per-peer unicast asset deliveries, tile versions, and tile delta batches
   private sentAssetHashes: Set<string> = new Set();
+  private sentAssetHashesByPeer: Map<string, Set<string>> = new Map();
   private sentTileVersions: Map<string, number> = new Map();
+  private knownRemoteBaseTiles: Set<string> = new Set();
   private sentDeltaBatches: WeakSet<TileDelta[]> = new WeakSet();
 
-  // Throttling for cursor movement (max 60fps)
+  // Content-addressed BrushSettings profile caching (shrinks repeated STROKE_START to ~60-78 bytes)
+  private brushProfileCache: Map<string, CanonicalBrushProfile> = new Map();
+  private sentBrushProfileHashes: Set<string> = new Set();
+  private peerMetaById: Map<string, { name: string; color: string }> = new Map();
+  private inFlightProfileRequests: Map<string, number> = new Map();
+  private pendingProfileStrokes: Map<string, PendingProfileStroke> = new Map();
+
+  // Last emitted network point per active stroke for adaptive point thinning
+  private lastEmittedStrokePoints: Map<string, Point> = new Map();
+
+  // Lightweight network diagnostics & RTT ping/pong tracker
+  private diagnostics = new CollabDiagnosticsTracker();
+  private nextPingId = 1;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private initialPingTimer: ReturnType<typeof setTimeout> | null = null;
+  private localDroppedEphemeralCount = 0;
+
+  // Connection generation epoch to safely cancel in-flight async codec jobs on disconnect/reconnect
+  private connectionEpoch = 0;
+
+  // Ordered FIFO outgoing tile & stroke-commit barrier queue
+  private outgoingTileQueue: OutgoingTileQueueJob[] = [];
+  private outgoingTileFlushInFlight = false;
+  private outgoingTileTimer: ReturnType<typeof setTimeout> | null = null;
+  private strokeCommitMeta: Map<string, StrokeCommitMetadata> = new Map();
+
+  // Ordered FIFO incoming burst tile decoder queue
+  private incomingQueue: IncomingQueueEntry[] = [];
+  private incomingDrainInFlight = false;
+  private incomingDrainScheduled = false;
+  private incomingSyncTilesThisFrame = 0;
+  private incomingSyncResetHandle: ReturnType<typeof setTimeout> | number | null = null;
+  private incomingSyncResetUsesRaf = false;
+
+  // Throttling for cursor movement (max 60fps) & active stroke cursor suppression
   private lastCursorSendTime = 0;
   private pendingCursor: { x: number; y: number; isDrawing: boolean; tool: ToolType } | null = null;
   private cursorThrottleRaf: number | null = null;
+  private activeStrokeId: string | null = null;
+  private activeStrokeTool: ToolType = 'brush';
+  private lastMutationTxAt = 0;
 
   // Throttling for real-time Follow Camera updates (~20Hz with trailing flush)
   private lastCameraSendTime = 0;
   private pendingCamera: Omit<CollabPeerCamera, 'updatedAt'> | null = null;
   private cameraThrottleTimer: ReturnType<typeof setTimeout> | null = null;
 
-  // Trailing-edge throttles for high-frequency ruler / animation drag updates (~30Hz)
+  // Trailing-edge throttles for high-frequency ruler / animation / layer property drag updates (~25-30Hz)
   private perspectiveThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingPerspectiveRuler: PerspectiveRuler | null | undefined = undefined;
   private straightThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingStraightRuler: StraightRuler | null | undefined = undefined;
   private animationThrottleTimer: ReturnType<typeof setTimeout> | null = null;
   private pendingAnimationTimeline: AnimationTimeline | null | undefined = undefined;
+  private pendingLayerOpacities: Map<string, number> = new Map();
+  private layerOpacityThrottleTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+  private pendingLayerUpdates: Map<string, Partial<WireLayerItem>> = new Map();
+  private layerUpdateThrottleTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
 
   public clearSentAssetHashes(): void {
     this.sentAssetHashes.clear();
+    this.sentAssetHashesByPeer.clear();
+    this.sentBrushProfileHashes.clear();
+  }
+
+  public clearBrushProfileCache(): void {
+    this.brushProfileCache.clear();
+    this.sentBrushProfileHashes.clear();
+    this.inFlightProfileRequests.clear();
+    this.clearPendingProfileStrokes();
+  }
+
+  public clearSentTileVersions(): void {
+    this.sentTileVersions.clear();
+    this.knownRemoteBaseTiles.clear();
+  }
+
+  public clearPeerDedupeState(peerId: string | number): void {
+    this.sentAssetHashesByPeer.delete(String(peerId));
+  }
+
+  public hasSentAssetToRoom(hash: string): boolean {
+    return this.sentAssetHashes.has(hash);
+  }
+
+  public hasSentAssetToPeer(peerId: string | number, hash: string): boolean {
+    return this.sentAssetHashesByPeer.get(String(peerId))?.has(hash) ?? false;
+  }
+
+  public hasCachedBrushProfile(hash: string): boolean {
+    return this.brushProfileCache.has(hash);
+  }
+
+  public getCachedBrushProfile(hash: string): CanonicalBrushProfile | null {
+    const existing = this.brushProfileCache.get(hash);
+    if (!existing) return null;
+    // Refresh LRU recency
+    this.brushProfileCache.delete(hash);
+    this.brushProfileCache.set(hash, existing);
+    return existing;
+  }
+
+  public registerBrushProfile(hash: string, profile: CanonicalBrushProfile): void {
+    if (!isValidBrushAssetHash(hash)) return;
+    if (this.brushProfileCache.has(hash)) {
+      this.brushProfileCache.delete(hash);
+    } else if (this.brushProfileCache.size >= MAX_CACHED_BRUSH_PROFILES) {
+      const oldest = this.brushProfileCache.keys().next().value;
+      if (oldest !== undefined) {
+        this.brushProfileCache.delete(oldest);
+      }
+    }
+    this.brushProfileCache.set(hash, profile);
   }
 
   public clearSyncDedupeCaches(): void {
     this.sentAssetHashes.clear();
+    this.sentAssetHashesByPeer.clear();
+    this.sentBrushProfileHashes.clear();
     this.sentTileVersions.clear();
+    this.knownRemoteBaseTiles.clear();
+    this.incomingSyncTilesThisFrame = 0;
+  }
+
+  private clearPendingProfileStrokes(): void {
+    for (const pending of this.pendingProfileStrokes.values()) {
+      clearTimeout(pending.timer);
+    }
+    this.pendingProfileStrokes.clear();
+  }
+
+  private pruneKnownBaseTilesForLayer(layerId: string): void {
+    if (!layerId) return;
+    const prefix = `${layerId}:`;
+    for (const key of this.knownRemoteBaseTiles) {
+      if (key.startsWith(prefix)) {
+        this.knownRemoteBaseTiles.delete(key);
+      }
+    }
+  }
+
+  private flushPendingProfileStroke(strokeId: string, profile?: CanonicalBrushProfile): void {
+    const pending = this.pendingProfileStrokes.get(strokeId);
+    if (!pending) return;
+    this.pendingProfileStrokes.delete(strokeId);
+    clearTimeout(pending.timer);
+
+    const startMsg: StrokeStartMessage = profile
+      ? {
+          ...pending.start,
+          brushSettings: applyBrushProfileOverrides(profile.baseSettings, pending.overrides),
+          ...(profile.assetRefs ? { brushAssetRefs: profile.assetRefs } : {}),
+          brushProfileCacheMiss: false,
+        }
+      : {
+          ...pending.start,
+          brushProfileCacheMiss: false,
+        };
+
+    this.dispatchOrQueueIncomingMessage(startMsg);
+    for (let i = 0; i < pending.chunks.length; i++) {
+      this.dispatchOrQueueIncomingMessage(pending.chunks[i]);
+    }
+    if (pending.finish) {
+      this.dispatchOrQueueIncomingMessage(pending.finish);
+    }
+  }
+
+  private resolvePendingStrokesForProfile(hash: string, profile: CanonicalBrushProfile): void {
+    const matchingIds: string[] = [];
+    for (const [strokeId, pending] of this.pendingProfileStrokes.entries()) {
+      if (pending.profileHash === hash) {
+        matchingIds.push(strokeId);
+      }
+    }
+    for (let i = 0; i < matchingIds.length; i++) {
+      this.flushPendingProfileStroke(matchingIds[i], profile);
+    }
+  }
+
+  private recordPeerMeta(peerId: string | number | undefined, name?: string, color?: string): void {
+    if (peerId === undefined || peerId === null) return;
+    const key = String(peerId);
+    if (!key) return;
+    const existing = this.peerMetaById.get(key);
+    const nextName = name && name.trim() ? name.trim().slice(0, 64) : existing?.name || 'Peer';
+    const nextColor = color && color.trim() ? color.trim().slice(0, 32) : existing?.color || '#38bdf8';
+    this.peerMetaById.set(key, { name: nextName, color: nextColor });
+  }
+
+  private startPingLoop(): void {
+    this.stopPingLoop();
+    const epoch = this.connectionEpoch;
+    this.initialPingTimer = setTimeout(() => {
+      this.initialPingTimer = null;
+      if (this.connectionEpoch !== epoch || !this.isConnected()) return;
+      this.sendPingProbe();
+    }, PING_INITIAL_DELAY_MS);
+    this.pingTimer = setInterval(() => {
+      if (this.connectionEpoch !== epoch || !this.isConnected()) {
+        this.stopPingLoop();
+        return;
+      }
+      this.sendPingProbe();
+    }, PING_INTERVAL_MS);
+  }
+
+  private stopPingLoop(): void {
+    if (this.initialPingTimer !== null) {
+      clearTimeout(this.initialPingTimer);
+      this.initialPingTimer = null;
+    }
+    if (this.pingTimer !== null) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+  }
+
+  public sendPingProbe(): void {
+    if (!this.isConnected()) return;
+    const pingId = this.nextPingId >>> 0;
+    this.nextPingId = ((this.nextPingId + 1) >>> 0) || 1;
+    const nowMs =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    this.diagnostics.registerPing(pingId, nowMs);
+
+    const packet = new Uint8Array(11 + PING_PAYLOAD_BYTES);
+    const view = new DataView(packet.buffer);
+    view.setUint8(0, BINARY_MAGIC_0);
+    view.setUint8(1, BINARY_MAGIC_1);
+    view.setUint8(2, CODE_PING);
+    view.setUint32(3, 0, true);
+    view.setUint32(7, PING_PAYLOAD_BYTES, true);
+    view.setUint32(11, pingId, true);
+    view.setFloat64(15, nowMs, true);
+
+    this.sendBinary(packet, undefined, { ephemeral: true });
+  }
+
+  private sendPongEcho(pingId: number, clientSendMs: number): void {
+    if (!this.isConnected()) return;
+    const packet = new Uint8Array(11 + PING_PAYLOAD_BYTES);
+    const view = new DataView(packet.buffer);
+    view.setUint8(0, BINARY_MAGIC_0);
+    view.setUint8(1, BINARY_MAGIC_1);
+    view.setUint8(2, CODE_PONG);
+    view.setUint32(3, 0, true);
+    view.setUint32(7, PING_PAYLOAD_BYTES, true);
+    view.setUint32(11, pingId >>> 0, true);
+    view.setFloat64(15, clientSendMs, true);
+
+    this.sendBinary(packet, undefined, { ephemeral: true });
+  }
+
+  public getActiveTileQueueDepth(): number {
+    let depth = 0;
+    for (let i = 0; i < this.outgoingTileQueue.length; i++) {
+      const job = this.outgoingTileQueue[i];
+      if (job.kind === 'tiles') {
+        depth += Math.max(0, job.entries.length - job.cursor);
+      }
+    }
+    for (let i = 0; i < this.incomingQueue.length; i++) {
+      if (this.incomingQueue[i].kind === 'tile') {
+        depth += 1;
+      }
+    }
+    return depth;
+  }
+
+  public getDiagnosticsSnapshot(): CollabDiagnostics {
+    const kind = this.getTransportKind();
+    const transportFamily: 'ws' | 'webrtc' | null =
+      kind === 'ws' ? 'ws' : kind === 'webrtc-host' || kind === 'webrtc-guest' ? 'webrtc' : null;
+    const transportDropped = this.transport?.getDroppedEphemeralCount?.() ?? 0;
+    return this.diagnostics.getSnapshot({
+      transport: transportFamily,
+      tileQueueDepth: this.getActiveTileQueueDepth(),
+      droppedEphemeralCount: transportDropped + this.localDroppedEphemeralCount,
+    });
+  }
+
+  public async refreshIceCandidateType(): Promise<void> {
+    if (!this.transport || !this.transport.isOpen() || !this.transport.getActiveIceCandidateType) {
+      this.diagnostics.setIceCandidateType(null);
+      return;
+    }
+    const candidateType = await this.transport.getActiveIceCandidateType();
+    this.diagnostics.setIceCandidateType(candidateType);
+  }
+
+  public recordAuditResult(status: 'ok' | 'resyncing'): void {
+    this.diagnostics.recordAuditResult(status);
+  }
+
+  public getLastMutationTxAt(): number {
+    return this.lastMutationTxAt;
+  }
+
+  public hasActiveLocalStroke(): boolean {
+    return this.activeStrokeId !== null;
+  }
+
+  public resetDiagnostics(): void {
+    this.diagnostics.reset();
+    this.localDroppedEphemeralCount = 0;
+    this.lastMutationTxAt = 0;
+  }
+
+  private clearLayerPropThrottlesForLayer(layerId: string): void {
+    const opTimer = this.layerOpacityThrottleTimers.get(layerId);
+    if (opTimer !== undefined) {
+      clearTimeout(opTimer);
+      this.layerOpacityThrottleTimers.delete(layerId);
+    }
+    this.pendingLayerOpacities.delete(layerId);
+
+    const updTimer = this.layerUpdateThrottleTimers.get(layerId);
+    if (updTimer !== undefined) {
+      clearTimeout(updTimer);
+      this.layerUpdateThrottleTimers.delete(layerId);
+    }
+    this.pendingLayerUpdates.delete(layerId);
+  }
+
+  private clearAllLayerPropThrottles(): void {
+    for (const timer of this.layerOpacityThrottleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.layerOpacityThrottleTimers.clear();
+    this.pendingLayerOpacities.clear();
+    for (const timer of this.layerUpdateThrottleTimers.values()) {
+      clearTimeout(timer);
+    }
+    this.layerUpdateThrottleTimers.clear();
+    this.pendingLayerUpdates.clear();
+  }
+
+  private clearIncomingSyncBudgetTimer(): void {
+    if (this.incomingSyncResetHandle !== null) {
+      if (this.incomingSyncResetUsesRaf) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.incomingSyncResetHandle as number);
+        } else if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(this.incomingSyncResetHandle as number);
+        }
+      } else {
+        clearTimeout(this.incomingSyncResetHandle as ReturnType<typeof setTimeout>);
+      }
+      this.incomingSyncResetHandle = null;
+      this.incomingSyncResetUsesRaf = false;
+    }
+  }
+
+  private scheduleIncomingSyncBudgetReset(): void {
+    if (this.incomingSyncResetHandle !== null) return;
+    const reset = () => {
+      this.incomingSyncResetHandle = null;
+      this.incomingSyncResetUsesRaf = false;
+      this.incomingSyncTilesThisFrame = 0;
+    };
+    const rafFn =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame
+        : typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame.bind(window)
+          : null;
+    if (rafFn) {
+      this.incomingSyncResetUsesRaf = true;
+      this.incomingSyncResetHandle = rafFn(reset);
+    } else {
+      this.incomingSyncResetUsesRaf = false;
+      this.incomingSyncResetHandle = setTimeout(reset, 16);
+    }
+  }
+
+  private resetAsyncTilePipelines(): void {
+    this.connectionEpoch++;
+    this.stopPingLoop();
+    this.clearPendingProfileStrokes();
+    this.lastEmittedStrokePoints.clear();
+    this.outgoingTileQueue.length = 0;
+    this.outgoingTileFlushInFlight = false;
+    if (this.outgoingTileTimer !== null) {
+      clearTimeout(this.outgoingTileTimer);
+      this.outgoingTileTimer = null;
+    }
+    this.strokeCommitMeta.clear();
+    this.incomingQueue.length = 0;
+    this.incomingDrainInFlight = false;
+    this.incomingDrainScheduled = false;
+    this.incomingSyncTilesThisFrame = 0;
+    this.clearIncomingSyncBudgetTimer();
+  }
+
+  public hasPendingIncomingTilesForLayer(layerId: string): boolean {
+    if (!layerId) return false;
+    for (let i = 0; i < this.incomingQueue.length; i++) {
+      const entry = this.incomingQueue[i];
+      if (entry.kind === 'tile' && entry.layerId === layerId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  public hasPendingOutgoingTilesForStroke(strokeId: string): boolean {
+    if (!strokeId) return false;
+    const meta = this.strokeCommitMeta.get(strokeId);
+    if (meta?.pending) return true;
+    for (let i = 0; i < this.outgoingTileQueue.length; i++) {
+      const job = this.outgoingTileQueue[i];
+      if (job.kind === 'tiles' && job.strokeId === strokeId) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private hasPendingOutgoingTilesForLayer(layerId: string): boolean {
+    if (!layerId) return false;
+    for (let i = 0; i < this.outgoingTileQueue.length; i++) {
+      const job = this.outgoingTileQueue[i];
+      if (job.kind === 'tiles') {
+        for (let k = job.cursor; k < job.entries.length; k++) {
+          if (job.entries[k].layerId === layerId) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  public markStrokeTileCommit(strokeId: string, expectedTileCount: number, layerId?: string): void {
+    if (!strokeId) return;
+    this.strokeCommitMeta.set(strokeId, {
+      expectedTileCount: Math.max(0, Math.floor(expectedTileCount)),
+      pending: false,
+      layerId,
+    });
+  }
+
+  /**
+   * Registers a callback to execute strictly after all pending outgoing BINARY_TILE
+   * packets for `strokeId` have been serialized and pushed into the transport.
+   * Returns `true` if queued asynchronously, or `false` if no tiles are pending
+   * (in which case the caller can proceed immediately synchronously).
+   */
+  public enqueueAfterStrokeTiles(strokeId: string, callback: () => void): boolean {
+    if (!strokeId || !this.hasPendingOutgoingTilesForStroke(strokeId)) {
+      return false;
+    }
+    this.outgoingTileQueue.push({
+      kind: 'barrier',
+      strokeId,
+      run: callback,
+    });
+    this.kickOutgoingTilePump();
+    return true;
   }
 
   public getNextLamport(): number {
@@ -1023,21 +2163,268 @@ class MultiplayerService {
     return this.ws ? this.ws.bufferedAmount : 0;
   }
 
-  private handleIncomingBinaryPayload(buf: ArrayBuffer): void {
-    const parsed = this.decodeBinaryPacket(buf);
-    if (!parsed) return;
-    if (buf.byteLength >= 7) {
-      const serverSeq = new DataView(buf).getUint32(3, true);
-      if (serverSeq > 0) {
-        parsed.seq = serverSeq;
-        this.updateServerSeq(serverSeq);
+  private scheduleIncomingDrain(): void {
+    if (this.incomingDrainScheduled || this.incomingDrainInFlight) return;
+    this.incomingDrainScheduled = true;
+    const epoch = this.connectionEpoch;
+    queueMicrotask(() => {
+      this.incomingDrainScheduled = false;
+      if (this.connectionEpoch !== epoch) return;
+      void this.drainIncomingQueue(epoch);
+    });
+  }
+
+  private async drainIncomingQueue(epoch: number): Promise<void> {
+    if (this.incomingDrainInFlight) return;
+    this.incomingDrainInFlight = true;
+    try {
+      while (this.incomingQueue.length > 0 && this.connectionEpoch === epoch) {
+        const head = this.incomingQueue[0];
+        if (head.kind === 'message') {
+          this.incomingQueue.shift();
+          this.notifyHandlers(head.msg);
+          continue;
+        }
+
+        // Collect a contiguous batch of raw tile frames for parallel off-main-thread decompression
+        const tileBatch: Array<{
+          layerId: string;
+          tilePacket: Uint8Array;
+          tileKey: string;
+          serverSeq: number;
+        }> = [];
+        while (
+          this.incomingQueue.length > 0 &&
+          tileBatch.length < INCOMING_TILE_BATCH_SIZE &&
+          this.incomingQueue[0].kind === 'tile'
+        ) {
+          const item = this.incomingQueue.shift() as Extract<IncomingQueueEntry, { kind: 'tile' }>;
+          tileBatch.push(item);
+        }
+
+        if (tileBatch.length === 0) continue;
+
+        const decodedPackets = await deserializeMixedTilePacketBatchAsync(
+          tileBatch.map((it) => ({ layerId: it.layerId, packet: it.tilePacket }))
+        );
+
+        if (this.connectionEpoch !== epoch) return;
+
+        for (let i = 0; i < decodedPackets.length; i++) {
+          const decoded = decodedPackets[i];
+          const meta = tileBatch[i];
+          if (!decoded) continue;
+          if (decoded.kind === 'full') {
+            const tile = decoded.tile;
+            if (
+              tile.tileX < 0 ||
+              tile.tileY < 0 ||
+              tile.tileX >= MAX_TILE_COORD ||
+              tile.tileY >= MAX_TILE_COORD
+            ) {
+              continue;
+            }
+            const tileKey = `${meta.layerId}:${tile.tileX}:${tile.tileY}`;
+            if (tile.data !== null) {
+              this.knownRemoteBaseTiles.add(tileKey);
+            } else {
+              this.knownRemoteBaseTiles.delete(tileKey);
+            }
+            const msg: TileStreamMessage = {
+              type: 'BINARY_TILE',
+              layerId: meta.layerId,
+              tileX: tile.tileX,
+              tileY: tile.tileY,
+              format: tile.format,
+              version: tile.version,
+              data: tile.data,
+              ...(meta.serverSeq > 0 ? { seq: meta.serverSeq } : {}),
+            };
+            this.notifyHandlers(msg);
+          } else {
+            if (
+              decoded.tileX < 0 ||
+              decoded.tileY < 0 ||
+              decoded.tileX >= MAX_TILE_COORD ||
+              decoded.tileY >= MAX_TILE_COORD
+            ) {
+              continue;
+            }
+            const msg: TileStreamMessage = {
+              type: 'BINARY_TILE',
+              layerId: meta.layerId,
+              tileX: decoded.tileX,
+              tileY: decoded.tileY,
+              format: decoded.format,
+              version: decoded.version,
+              data: null,
+              subRect: decoded.subRect,
+              ...(meta.serverSeq > 0 ? { seq: meta.serverSeq } : {}),
+            };
+            this.notifyHandlers(msg);
+          }
+        }
+      }
+    } catch (err) {
+      console.error('[Multiplayer] Incoming tile batch drain failed:', err);
+    } finally {
+      this.incomingDrainInFlight = false;
+      if (this.incomingQueue.length > 0 && this.connectionEpoch === epoch) {
+        this.scheduleIncomingDrain();
       }
     }
-    this.notifyHandlers(parsed);
+  }
+
+  private dispatchOrQueueIncomingMessage(msg: MultiplayerMessage): void {
+    const queueActive = this.incomingDrainInFlight || this.incomingQueue.length > 0;
+    if (!queueActive || BYPASS_INCOMING_TILE_QUEUE_TYPES.has(msg.type)) {
+      this.notifyHandlers(msg);
+      return;
+    }
+    this.incomingQueue.push({ kind: 'message', msg });
+    this.scheduleIncomingDrain();
+  }
+
+  private handleIncomingBinaryPayload(buf: ArrayBuffer): void {
+    if (buf.byteLength < 11 || buf.byteLength > MAX_BINARY_PACKET_BYTES) return;
+    this.diagnostics.recordRx(buf.byteLength);
+    const view = new DataView(buf);
+    if (view.getUint8(0) !== BINARY_MAGIC_0 || view.getUint8(1) !== BINARY_MAGIC_1) return;
+
+    const code = view.getUint8(2);
+    const serverSeq = view.getUint32(3, true);
+
+    // Fast-path lightweight RTT ping/pong control packets (never enter tile queue or op handlers)
+    if (code === CODE_PING || code === CODE_PONG) {
+      const payloadLen = view.getUint32(7, true);
+      if (payloadLen !== PING_PAYLOAD_BYTES || 11 + payloadLen > buf.byteLength) return;
+      const pingId = view.getUint32(11, true);
+      const clientSendMs = view.getFloat64(15, true);
+      if (code === CODE_PING) {
+        this.sendPongEcho(pingId, clientSendMs);
+      } else {
+        const nowMs =
+          typeof performance !== 'undefined' && typeof performance.now === 'function'
+            ? performance.now()
+            : Date.now();
+        this.diagnostics.recordPong(pingId, nowMs, clientSendMs);
+      }
+      return;
+    }
+
+    if (code === CODE_TILE_DELTA) {
+      const queueActive = this.incomingDrainInFlight || this.incomingQueue.length > 0;
+      const shouldOffload =
+        queueActive || this.incomingSyncTilesThisFrame >= SYNC_TILE_CODEC_THRESHOLD;
+
+      if (shouldOffload) {
+        const peeked = peekTileDeltaHeader(buf);
+        if (!peeked) return;
+        this.updateLamport(serverSeq);
+        if (serverSeq > 0) {
+          this.updateServerSeq(serverSeq);
+        }
+        this.incomingQueue.push({
+          kind: 'tile',
+          layerId: peeked.layerId,
+          tilePacket: peeked.tilePacket,
+          tileKey: peeked.tileKey,
+          serverSeq: peeked.serverSeq,
+        });
+        this.scheduleIncomingDrain();
+        return;
+      }
+
+      this.incomingSyncTilesThisFrame++;
+      this.scheduleIncomingSyncBudgetReset();
+    }
+
+    const parsed = this.decodeBinaryPacket(buf);
+    if (!parsed) return;
+    if (serverSeq > 0) {
+      parsed.seq = serverSeq;
+      this.updateServerSeq(serverSeq);
+    }
+
+    // Profile cache-miss buffering & automatic recovery
+    if (parsed.type === 'BRUSH_PROFILE_DATA') {
+      const cached = this.getCachedBrushProfile(parsed.hash);
+      if (cached) {
+        this.resolvePendingStrokesForProfile(parsed.hash, cached);
+      }
+      this.dispatchOrQueueIncomingMessage(parsed);
+      return;
+    }
+
+    if (parsed.type === 'BRUSH_PROFILE_REQUEST') {
+      const matchesMe =
+        parsed.targetPeerId === undefined ||
+        (this.currentPeer !== null && String(parsed.targetPeerId) === String(this.currentPeer.id));
+      if (matchesMe && this.hasCachedBrushProfile(parsed.hash)) {
+        this.sendBrushProfileData(parsed.hash, parsed.senderId);
+      }
+      this.dispatchOrQueueIncomingMessage(parsed);
+      return;
+    }
+
+    if (parsed.type === 'STROKE_START' && parsed.brushProfileCacheMiss && parsed.brushProfileHash) {
+      const hash = parsed.brushProfileHash;
+      const now = Date.now();
+      const lastReq = this.inFlightProfileRequests.get(hash) ?? 0;
+      if (now - lastReq >= PROFILE_REQUEST_COOLDOWN_MS) {
+        this.inFlightProfileRequests.set(hash, now);
+        this.sendBrushProfileRequest(hash, parsed.peerId);
+      }
+
+      if (this.pendingProfileStrokes.size >= MAX_PENDING_PROFILE_STROKES) {
+        const oldestKey = this.pendingProfileStrokes.keys().next().value;
+        if (oldestKey !== undefined) {
+          this.flushPendingProfileStroke(oldestKey);
+        }
+      }
+      const existingPending = this.pendingProfileStrokes.get(parsed.strokeId);
+      if (existingPending) {
+        clearTimeout(existingPending.timer);
+      }
+      const strokeId = parsed.strokeId;
+      const timer = setTimeout(() => {
+        this.flushPendingProfileStroke(strokeId);
+      }, PROFILE_MISS_FALLBACK_MS);
+
+      this.pendingProfileStrokes.set(strokeId, {
+        profileHash: hash,
+        start: parsed,
+        overrides: {
+          color: parsed.brushSettings.color,
+          size: parsed.brushSettings.size,
+          opacity: parsed.brushSettings.opacity,
+        },
+        chunks: [],
+        timer,
+      });
+      return;
+    }
+
+    if (parsed.type === 'STROKE_CHUNK' && this.pendingProfileStrokes.has(parsed.strokeId)) {
+      const pending = this.pendingProfileStrokes.get(parsed.strokeId)!;
+      if (pending.chunks.length < MAX_PENDING_PROFILE_CHUNKS) {
+        pending.chunks.push(parsed);
+      }
+      return;
+    }
+
+    if (parsed.type === 'STROKE_FINISH' && this.pendingProfileStrokes.has(parsed.strokeId)) {
+      const pending = this.pendingProfileStrokes.get(parsed.strokeId)!;
+      pending.finish = parsed;
+      return;
+    }
+
+    this.dispatchOrQueueIncomingMessage(parsed);
   }
 
   private handleIncomingTextPayload(rawText: string): void {
     if (rawText.length > MAX_JSON_MESSAGE_CHARS) return;
+    this.diagnostics.recordRx(rawText.length);
     const raw = JSON.parse(rawText) as unknown;
     const sanitized = sanitizeIncomingJsonMessage(raw);
     if (!sanitized) return;
@@ -1048,7 +2435,22 @@ class MultiplayerService {
     if (typeof remoteLamport === 'number' && Number.isFinite(remoteLamport)) {
       this.updateLamport(remoteLamport);
     }
-    this.notifyHandlers(sanitized);
+
+    // Track peer metadata & remote tile base invalidation
+    if (sanitized.type === 'PEER_JOINED' && sanitized.peer) {
+      this.recordPeerMeta(sanitized.peer.id, sanitized.peer.name, sanitized.peer.color);
+    } else if (sanitized.type === 'JOIN_ACCEPTED' && Array.isArray(sanitized.peers)) {
+      for (let i = 0; i < sanitized.peers.length; i++) {
+        const p = sanitized.peers[i];
+        this.recordPeerMeta(p.id, p.name, p.color);
+      }
+    } else if (sanitized.type === 'LAYER_CLEAR' || sanitized.type === 'LAYER_DELETE') {
+      this.pruneKnownBaseTilesForLayer(sanitized.layerId);
+    } else if (sanitized.type === 'CANVAS_RESIZE' || sanitized.type === 'DOC_SYNC_RESPONSE') {
+      this.knownRemoteBaseTiles.clear();
+    }
+
+    this.dispatchOrQueueIncomingMessage(sanitized);
   }
 
   private detachTransportQuietly(): void {
@@ -1072,6 +2474,7 @@ class MultiplayerService {
   }
 
   private closeSocketQuietly(): void {
+    this.resetAsyncTilePipelines();
     this.detachTransportQuietly();
     if (!this.ws) return;
     const closingWs = this.ws;
@@ -1127,6 +2530,7 @@ class MultiplayerService {
 
     const unsubClose = transport.onClose((reason) => {
       if (this.transport === transport) {
+        this.stopPingLoop();
         this.transport = null;
         this.transportUnsubs = [];
         this.closeHandlers.forEach((h) => h(reason));
@@ -1162,6 +2566,10 @@ class MultiplayerService {
         ...(isReconnect ? { isReconnect: true } : {}),
         ...(resumeSeq !== undefined ? { sinceSeq: resumeSeq } : {}),
       });
+    }
+
+    if (transport.isOpen()) {
+      this.startPingLoop();
     }
   }
 
@@ -1253,42 +2661,27 @@ class MultiplayerService {
             ...(isReconnect ? { isReconnect: true } : {}),
             ...(resumeSeq !== undefined ? { sinceSeq: resumeSeq } : {}),
           });
+          this.startPingLoop();
           settleResolve();
         };
 
-        ws.onmessage = async (event) => {
+        ws.onmessage = (event) => {
           if (this.ws !== ws) return;
           try {
-            if (event.data instanceof ArrayBuffer || event.data instanceof Blob) {
-              const buf =
-                event.data instanceof ArrayBuffer
-                  ? event.data
-                  : await event.data.arrayBuffer();
-              const parsed = this.decodeBinaryPacket(buf);
-              if (parsed) {
-                if (buf.byteLength >= 7) {
-                  const serverSeq = new DataView(buf).getUint32(3, true);
-                  if (serverSeq > 0) {
-                    parsed.seq = serverSeq;
-                    this.updateServerSeq(serverSeq);
-                  }
+            if (event.data instanceof ArrayBuffer) {
+              this.handleIncomingBinaryPayload(event.data);
+            } else if (typeof Blob !== 'undefined' && event.data instanceof Blob) {
+              const epoch = this.connectionEpoch;
+              void event.data.arrayBuffer().then((buf) => {
+                if (this.ws !== ws || this.connectionEpoch !== epoch) return;
+                try {
+                  this.handleIncomingBinaryPayload(buf);
+                } catch (err) {
+                  console.error('[Multiplayer] Failed to parse binary blob:', err);
                 }
-                this.notifyHandlers(parsed);
-              }
+              });
             } else if (typeof event.data === 'string') {
-              if (event.data.length > MAX_JSON_MESSAGE_CHARS) return;
-              const raw = JSON.parse(event.data) as unknown;
-              const sanitized = sanitizeIncomingJsonMessage(raw);
-              if (sanitized) {
-                if (typeof sanitized.seq === 'number') {
-                  this.updateServerSeq(sanitized.seq);
-                }
-                const remoteLamport = (sanitized as { lamport?: unknown }).lamport;
-                if (typeof remoteLamport === 'number' && Number.isFinite(remoteLamport)) {
-                  this.updateLamport(remoteLamport);
-                }
-                this.notifyHandlers(sanitized);
-              }
+              this.handleIncomingTextPayload(event.data);
             }
           } catch (err) {
             console.error('[Multiplayer] Failed to parse message:', err, event.data);
@@ -1298,6 +2691,7 @@ class MultiplayerService {
         ws.onclose = (ev) => {
           if (this.ws === ws) {
             this.ws = null;
+            this.stopPingLoop();
           }
           if (!settled) {
             const detail = ev.reason ? `: ${ev.reason}` : '';
@@ -1351,15 +2745,28 @@ class MultiplayerService {
         // ignore close errors
       }
     }
+    this.resetAsyncTilePipelines();
     this.currentPeer = null;
     this.localRole = 'editor';
     this.lastServerSeq = 0;
     this.sentAssetHashes.clear();
+    this.sentAssetHashesByPeer.clear();
+    this.sentBrushProfileHashes.clear();
+    this.brushProfileCache.clear();
+    this.peerMetaById.clear();
+    this.inFlightProfileRequests.clear();
     this.sentTileVersions.clear();
+    this.knownRemoteBaseTiles.clear();
+    this.diagnostics.reset();
+    this.localDroppedEphemeralCount = 0;
+    this.clearAllLayerPropThrottles();
     if (this.cursorThrottleRaf) {
       cancelAnimationFrame(this.cursorThrottleRaf);
       this.cursorThrottleRaf = null;
     }
+    this.pendingCursor = null;
+    this.activeStrokeId = null;
+    this.activeStrokeTool = 'brush';
     if (this.cameraThrottleTimer) {
       clearTimeout(this.cameraThrottleTimer);
       this.cameraThrottleTimer = null;
@@ -1398,33 +2805,92 @@ class MultiplayerService {
   }
 
   public sendMessage(msg: MultiplayerMessage) {
+    const isNonMutation =
+      msg.type === 'CURSOR_MOVE' ||
+      msg.type === 'CANVAS_PING' ||
+      msg.type === 'STATE_CHECKSUM_AUDIT' ||
+      msg.type === 'TILE_RESYNC_REQUEST' ||
+      msg.type === 'CAMERA_SYNC_REQUEST' ||
+      msg.type === 'CHAT_MESSAGE' ||
+      msg.type === 'BRUSH_ASSET_REQUEST' ||
+      msg.type === 'BRUSH_PROFILE_REQUEST';
     if (this.transport && this.transport.isOpen()) {
       if (!msg.senderId && this.currentPeer) {
         msg.senderId = this.currentPeer.id;
       }
-      this.transport.sendText(JSON.stringify(msg));
+      const encoded = JSON.stringify(msg);
+      this.diagnostics.recordTx(encoded.length);
+      if (!isNonMutation) this.lastMutationTxAt = Date.now();
+      this.transport.sendText(encoded);
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
       if (!msg.senderId && this.currentPeer) {
         msg.senderId = this.currentPeer.id;
       }
-      this.ws.send(JSON.stringify(msg));
+      const encoded = JSON.stringify(msg);
+      this.diagnostics.recordTx(encoded.length);
+      if (!isNonMutation) this.lastMutationTxAt = Date.now();
+      this.ws.send(encoded);
     }
   }
 
-  public sendBinary(buffer: ArrayBuffer | Uint8Array, targetPeerId?: string | number) {
+  public sendBinary(
+    buffer: ArrayBuffer | Uint8Array,
+    targetPeerId?: string | number,
+    options?: CollabSendOptions
+  ) {
+    const byteLength = buffer.byteLength;
+    const u8 = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+    const opcode =
+      u8.byteLength >= 3 && u8[0] === BINARY_MAGIC_0 && u8[1] === BINARY_MAGIC_1 ? u8[2] : -1;
+    const isNonMutation =
+      opcode === CODE_CURSOR_MOVE ||
+      opcode === CODE_CAMERA_SYNC ||
+      opcode === CODE_PING ||
+      opcode === CODE_PONG ||
+      opcode === CODE_BRUSH_ASSET_REQUEST ||
+      opcode === CODE_BRUSH_PROFILE_REQUEST;
     if (this.transport && this.transport.isOpen()) {
+      this.diagnostics.recordTx(byteLength);
+      if (!isNonMutation) this.lastMutationTxAt = Date.now();
       if (targetPeerId !== undefined && this.transport.sendBinaryTo) {
-        this.transport.sendBinaryTo(targetPeerId, buffer);
+        this.transport.sendBinaryTo(targetPeerId, buffer, options);
         return;
       }
-      this.transport.sendBinary(buffer);
+      this.transport.sendBinary(buffer, options);
       return;
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+      if (options?.ephemeral && this.ws.bufferedAmount > MAX_OUTGOING_BUFFERED_BYTES) {
+        this.localDroppedEphemeralCount += 1;
+        return;
+      }
+      this.diagnostics.recordTx(byteLength);
+      if (!isNonMutation) this.lastMutationTxAt = Date.now();
       this.ws.send(buffer as any);
     }
+  }
+
+  public beginPeerSnapshot(targetPeerId: string | number): number | undefined {
+    if (!this.transport || !this.transport.isOpen()) return undefined;
+    const res = this.transport.beginPeerSnapshot?.(targetPeerId);
+    return typeof res === 'number' ? res : undefined;
+  }
+
+  public finishPeerSnapshot(targetPeerId: string | number, snapshotSeq?: number): void {
+    if (!this.transport || !this.transport.isOpen()) return;
+    this.transport.finishPeerSnapshot?.(targetPeerId, snapshotSeq);
+  }
+
+  public canIncrementalCatchUp(sinceSeq: number): boolean {
+    if (!this.transport || !this.transport.isOpen()) return false;
+    return this.transport.canIncrementalCatchUp?.(sinceSeq) ?? false;
+  }
+
+  public replayIncrementalToPeer(targetPeerId: string | number, sinceSeq: number): boolean {
+    if (!this.transport || !this.transport.isOpen()) return false;
+    return this.transport.replayIncrementalToPeer?.(targetPeerId, sinceSeq) ?? false;
   }
 
   private notifyHandlers(msg: MultiplayerMessage) {
@@ -1449,24 +2915,173 @@ class MultiplayerService {
     const payloadLen = view.getUint32(7, true);
     if (payloadLen > MAX_BINARY_PACKET_BYTES || 11 + payloadLen > buf.byteLength) return null;
     const payloadBytes = new Uint8Array(buf, 11, payloadLen);
-    const decoder = new TextDecoder();
+    const decoder = sharedTextDecoder;
 
     switch (code) {
       case CODE_STROKE_START: {
+        // Compact binary slim STROKE_START v2 (first byte 0x02, never collides with JSON '{' 0x7b)
+        if (payloadBytes.byteLength >= 1 && payloadBytes[0] === STROKE_START_BINARY_VERSION) {
+          if (payloadBytes.byteLength < 22) return null;
+          const pView = new DataView(
+            payloadBytes.buffer,
+            payloadBytes.byteOffset,
+            payloadBytes.byteLength
+          );
+          const flags = payloadBytes[1];
+          const profileHash = bytes16ToHex32(payloadBytes.subarray(2, 18));
+          const toolCode = payloadBytes[18];
+          const tool: ToolType = TOOL_TYPES_LIST[toolCode] || 'brush';
+
+          let offset = 19;
+          const layerIdLen = payloadBytes[offset++];
+          if (layerIdLen === 0 || offset + layerIdLen + 2 > payloadBytes.byteLength) return null;
+          const layerId = decoder.decode(payloadBytes.subarray(offset, offset + layerIdLen));
+          offset += layerIdLen;
+
+          const strokeIdLen = payloadBytes[offset++];
+          if (strokeIdLen === 0 || strokeIdLen > 128 || offset + strokeIdLen + 1 > payloadBytes.byteLength) {
+            return null;
+          }
+          const strokeId = decoder.decode(payloadBytes.subarray(offset, offset + strokeIdLen));
+          offset += strokeIdLen;
+
+          const peerIdLen = payloadBytes[offset++];
+          if (peerIdLen === 0 || peerIdLen > 128 || offset + peerIdLen + 12 > payloadBytes.byteLength) {
+            return null;
+          }
+          const peerId = decoder.decode(payloadBytes.subarray(offset, offset + peerIdLen));
+          offset += peerIdLen;
+
+          const x = pView.getFloat32(offset, true);
+          const y = pView.getFloat32(offset + 4, true);
+          const pressure = pView.getUint16(offset + 8, true) / 65535;
+          const width = Math.max(0.1, Math.min(2000, pView.getUint16(offset + 10, true) / 16));
+          offset += 12;
+          if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+
+          let tiltX = 0;
+          let tiltY = 0;
+          let twist = 0;
+          if ((flags & STROKE_START_FLAG_HAS_TILT_TWIST) !== 0) {
+            if (offset + 3 > payloadBytes.byteLength) return null;
+            tiltX = pView.getInt8(offset);
+            tiltY = pView.getInt8(offset + 1);
+            twist = (payloadBytes[offset + 2] * 360) / 255;
+            offset += 3;
+          }
+
+          let color = '#000000';
+          if ((flags & STROKE_START_FLAG_COLOR_RGB24) !== 0) {
+            if (offset + 3 > payloadBytes.byteLength) return null;
+            color =
+              '#' +
+              payloadBytes[offset].toString(16).padStart(2, '0') +
+              payloadBytes[offset + 1].toString(16).padStart(2, '0') +
+              payloadBytes[offset + 2].toString(16).padStart(2, '0');
+            offset += 3;
+          } else if ((flags & STROKE_START_FLAG_COLOR_STR) !== 0) {
+            if (offset + 1 > payloadBytes.byteLength) return null;
+            const colorLen = payloadBytes[offset++];
+            if (colorLen === 0 || colorLen > 64 || offset + colorLen > payloadBytes.byteLength) {
+              return null;
+            }
+            color = decoder.decode(payloadBytes.subarray(offset, offset + colorLen));
+            offset += colorLen;
+          }
+
+          let size = 10;
+          if ((flags & STROKE_START_FLAG_HAS_SIZE) !== 0) {
+            if (offset + 4 > payloadBytes.byteLength) return null;
+            const rawSize = pView.getFloat32(offset, true);
+            offset += 4;
+            if (!Number.isFinite(rawSize)) return null;
+            size = Math.max(0.5, Math.min(2000, rawSize));
+          }
+
+          let opacity = 1;
+          if ((flags & STROKE_START_FLAG_HAS_OPACITY) !== 0) {
+            if (offset + 2 > payloadBytes.byteLength) return null;
+            const rawOp10k = pView.getUint16(offset, true);
+            offset += 2;
+            if (rawOp10k > 10000) return null;
+            opacity = rawOp10k / 10000;
+          }
+
+          if (offset !== payloadBytes.byteLength) return null;
+
+          const cachedProfile = this.getCachedBrushProfile(profileHash);
+          const overrides: BrushProfileDynamicOverrides = { color, size, opacity };
+          const resolvedSettings: BrushSettings = cachedProfile
+            ? applyBrushProfileOverrides(cachedProfile.baseSettings, overrides)
+            : ({
+                size,
+                minSizeFactor: 0.1,
+                color,
+                opacity,
+                flow: 1,
+                spacing: 0.1,
+                usePressure: true,
+                smoothing: true,
+                stabilization: 0,
+                hardness: 0.9,
+              } as BrushSettings);
+          const peerMeta = this.peerMetaById.get(peerId);
+
+          return {
+            type: 'STROKE_START',
+            senderId: peerId,
+            strokeId,
+            peerId,
+            peerName: peerMeta?.name || 'Peer',
+            peerColor: peerMeta?.color || '#38bdf8',
+            layerId,
+            brushSettings: resolvedSettings,
+            ...(cachedProfile?.assetRefs ? { brushAssetRefs: cachedProfile.assetRefs } : {}),
+            brushProfileHash: profileHash,
+            ...(cachedProfile ? {} : { brushProfileCacheMiss: true }),
+            tool,
+            startPoint: {
+              x,
+              y,
+              pressure,
+              width,
+              ...((flags & STROKE_START_FLAG_HAS_TILT_TWIST) !== 0
+                ? { tiltX, tiltY, twist }
+                : {}),
+              ...((flags & STROKE_START_FLAG_IS_CORNER) !== 0 ? { isCorner: true } : {}),
+            },
+          } as StrokeStartMessage;
+        }
+
+        // Legacy & full-profile JSON STROKE_START
         const jsonStr = decoder.decode(payloadBytes);
         const data = JSON.parse(jsonStr);
         const safeSettings = sanitizeRemoteBrushSettings(data?.brushSettings);
         if (!safeSettings || !isValidRemotePoint(data?.startPoint)) return null;
+        const safeAssetRefs = sanitizeBrushAssetRefs(data.brushAssetRefs);
+        const computedProfile = computeBrushProfileHash(safeSettings, safeAssetRefs);
+        const effectiveProfileHash = isValidBrushAssetHash(data.brushProfileHash)
+          ? data.brushProfileHash
+          : computedProfile.hash;
+        this.registerBrushProfile(computedProfile.hash, computedProfile.canonicalProfile);
+        if (effectiveProfileHash !== computedProfile.hash) {
+          this.registerBrushProfile(effectiveProfileHash, computedProfile.canonicalProfile);
+        }
+        const peerName = String(data.peerName || 'Peer').slice(0, 64);
+        const peerColor = String(data.peerColor || '#38bdf8').slice(0, 32);
+        this.recordPeerMeta(data.peerId, peerName, peerColor);
+
         return {
           type: 'STROKE_START',
           senderId: data.peerId,
           strokeId: String(data.strokeId || '').slice(0, 128),
           peerId: data.peerId,
-          peerName: String(data.peerName || 'Peer').slice(0, 64),
-          peerColor: String(data.peerColor || '#38bdf8').slice(0, 32),
+          peerName,
+          peerColor,
           layerId: String(data.layerId || '').slice(0, 256),
           brushSettings: safeSettings,
-          brushAssetRefs: sanitizeBrushAssetRefs(data.brushAssetRefs),
+          brushAssetRefs: safeAssetRefs,
+          brushProfileHash: effectiveProfileHash,
           tool: TOOL_TYPES_LIST.includes(data.tool) ? data.tool : 'brush',
           startPoint: {
             ...data.startPoint,
@@ -1481,12 +3096,16 @@ class MultiplayerService {
       }
 
       case CODE_STROKE_CHUNK: {
-        // Format: [strokeIdLen: u16, strokeId, peerIdLen: u16, peerId, pointCount: u16, points (20B each)...]
-        let offset = 0;
         if (payloadBytes.byteLength < 6) return null;
         const pView = new DataView(payloadBytes.buffer, payloadBytes.byteOffset, payloadBytes.byteLength);
+        const firstWord = pView.getUint16(0, true);
+        if (firstWord === STROKE_CHUNK_V2_MARKER) {
+          return decodeStrokeChunkV2Payload(payloadBytes.subarray(2));
+        }
 
-        const sIdLen = pView.getUint16(offset, true);
+        // Legacy V1 Format: [strokeIdLen: u16, strokeId, peerIdLen: u16, peerId, pointCount: u16, points (20B each)...]
+        let offset = 0;
+        const sIdLen = firstWord;
         offset += 2;
         if (sIdLen > 256 || offset + sIdLen + 4 > payloadBytes.byteLength) return null;
         const strokeId = decoder.decode(payloadBytes.subarray(offset, offset + sIdLen));
@@ -1542,9 +3161,95 @@ class MultiplayerService {
         } as StrokeChunkMessage;
       }
 
+      case CODE_STROKE_CHUNK_V2: {
+        return decodeStrokeChunkV2Payload(payloadBytes);
+      }
+
+      case CODE_BRUSH_PROFILE_DATA: {
+        // Format: [hashLen: u8 (32), hashUtf8 (32B), flags: u8, (if LZ4: rawLen: u32 LE), jsonBytes...]
+        if (payloadBytes.byteLength < 35) return null;
+        const hashLen = payloadBytes[0];
+        if (hashLen !== 32 || 1 + hashLen + 1 >= payloadBytes.byteLength) return null;
+        const hash = decoder.decode(payloadBytes.subarray(1, 33));
+        if (!isValidBrushAssetHash(hash)) return null;
+
+        const flags = payloadBytes[33];
+        let jsonBytes: Uint8Array;
+        if ((flags & BRUSH_PROFILE_FLAG_LZ4) !== 0) {
+          if (payloadBytes.byteLength < 39) return null;
+          const pView = new DataView(
+            payloadBytes.buffer,
+            payloadBytes.byteOffset,
+            payloadBytes.byteLength
+          );
+          const uncompressedLen = pView.getUint32(34, true);
+          if (uncompressedLen === 0 || uncompressedLen > MAX_BRUSH_PROFILE_BYTES) return null;
+          const decompressed = lz4DecompressBlock(
+            payloadBytes.subarray(38),
+            uncompressedLen,
+            MAX_BRUSH_PROFILE_BYTES
+          );
+          if (!decompressed) return null;
+          jsonBytes = decompressed;
+        } else {
+          const rawLen = payloadBytes.byteLength - 34;
+          if (rawLen === 0 || rawLen > MAX_BRUSH_PROFILE_BYTES) return null;
+          jsonBytes = payloadBytes.subarray(34);
+        }
+
+        const parsedObj = JSON.parse(decoder.decode(jsonBytes)) as {
+          settings?: unknown;
+          assetRefs?: unknown;
+        };
+        const safeSettings = sanitizeRemoteBrushSettings(parsedObj?.settings);
+        if (!safeSettings) return null;
+        const safeRefs = sanitizeBrushAssetRefs(parsedObj?.assetRefs);
+        const computed = computeBrushProfileHash(safeSettings, safeRefs);
+        if (computed.hash !== hash) return null;
+
+        this.registerBrushProfile(hash, computed.canonicalProfile);
+        return {
+          type: 'BRUSH_PROFILE_DATA',
+          hash,
+          brushSettings: computed.canonicalProfile.baseSettings,
+          ...(computed.canonicalProfile.assetRefs
+            ? { brushAssetRefs: computed.canonicalProfile.assetRefs }
+            : {}),
+        } as BrushProfileDataMessage;
+      }
+
+      case CODE_BRUSH_PROFILE_REQUEST: {
+        const jsonStr = decoder.decode(payloadBytes);
+        const data = JSON.parse(jsonStr);
+        if (!isValidBrushAssetHash(data?.hash)) return null;
+        const reqSenderId =
+          typeof data.senderId === 'string' || typeof data.senderId === 'number'
+            ? data.senderId
+            : undefined;
+        return {
+          type: 'BRUSH_PROFILE_REQUEST',
+          ...(reqSenderId !== undefined ? { senderId: reqSenderId } : {}),
+          hash: data.hash,
+          targetPeerId: data.targetPeerId,
+        } as BrushProfileRequestMessage;
+      }
+
       case CODE_STROKE_FINISH: {
         const jsonStr = decoder.decode(payloadBytes);
         const data = JSON.parse(jsonStr);
+        const expectedTileCount =
+          typeof data.expectedTileCount === 'number' &&
+          Number.isInteger(data.expectedTileCount) &&
+          data.expectedTileCount >= 0 &&
+          data.expectedTileCount <= 65536
+            ? data.expectedTileCount
+            : undefined;
+        const commitSeq =
+          typeof data.commitSeq === 'number' &&
+          Number.isSafeInteger(data.commitSeq) &&
+          data.commitSeq >= 0
+            ? data.commitSeq
+            : undefined;
         return {
           type: 'STROKE_FINISH',
           senderId: data.peerId,
@@ -1554,11 +3259,13 @@ class MultiplayerService {
           endPoint: data.endPoint,
           dirtyRect: data.dirtyRect,
           vectorStroke: data.vectorStroke,
+          ...(expectedTileCount !== undefined ? { expectedTileCount } : {}),
+          ...(commitSeq !== undefined ? { commitSeq } : {}),
         } as StrokeFinishMessage;
       }
 
       case CODE_TILE_DELTA: {
-        // Format: [layerIdLen: u16, layerId, lz4SerializedTileBuffer...]
+        // Format: [layerIdLen: u16, layerId, serializedTilePacket (EMPTY|RAW|LZ4|SOLID|SUBRECT_LZ4)...]
         let offset = 0;
         if (payloadBytes.byteLength < 2) return null;
         const pView = new DataView(payloadBytes.buffer, payloadBytes.byteOffset, payloadBytes.byteLength);
@@ -1571,25 +3278,53 @@ class MultiplayerService {
         offset += layerIdLen;
 
         const tilePacket = payloadBytes.subarray(offset);
-        const tile = deserializeTileBufferStrict(layerId, tilePacket);
+        const decoded = deserializeTilePacketStrict(layerId, tilePacket);
+        if (!decoded) return null;
+
+        if (decoded.kind === 'full') {
+          const tile = decoded.tile;
+          if (
+            tile.tileX < 0 ||
+            tile.tileY < 0 ||
+            tile.tileX >= MAX_TILE_COORD ||
+            tile.tileY >= MAX_TILE_COORD
+          ) {
+            return null;
+          }
+          const tileKey = `${layerId}:${tile.tileX}:${tile.tileY}`;
+          if (tile.data !== null) {
+            this.knownRemoteBaseTiles.add(tileKey);
+          } else {
+            this.knownRemoteBaseTiles.delete(tileKey);
+          }
+          return {
+            type: 'BINARY_TILE',
+            layerId,
+            tileX: tile.tileX,
+            tileY: tile.tileY,
+            format: tile.format,
+            version: tile.version,
+            data: tile.data,
+          } as TileStreamMessage;
+        }
+
         if (
-          !tile ||
-          tile.tileX < 0 ||
-          tile.tileY < 0 ||
-          tile.tileX >= MAX_TILE_COORD ||
-          tile.tileY >= MAX_TILE_COORD
+          decoded.tileX < 0 ||
+          decoded.tileY < 0 ||
+          decoded.tileX >= MAX_TILE_COORD ||
+          decoded.tileY >= MAX_TILE_COORD
         ) {
           return null;
         }
-
         return {
           type: 'BINARY_TILE',
           layerId,
-          tileX: tile.tileX,
-          tileY: tile.tileY,
-          format: tile.format,
-          version: tile.version,
-          data: tile.data,
+          tileX: decoded.tileX,
+          tileY: decoded.tileY,
+          format: decoded.format,
+          version: decoded.version,
+          data: null,
+          subRect: decoded.subRect,
         } as TileStreamMessage;
       }
 
@@ -1635,8 +3370,13 @@ class MultiplayerService {
         const jsonStr = decoder.decode(payloadBytes);
         const data = JSON.parse(jsonStr);
         if (!isValidBrushAssetHash(data?.hash)) return null;
+        const reqSenderId =
+          typeof data.senderId === 'string' || typeof data.senderId === 'number'
+            ? data.senderId
+            : undefined;
         return {
           type: 'BRUSH_ASSET_REQUEST',
+          ...(reqSenderId !== undefined ? { senderId: reqSenderId } : {}),
           hash: data.hash,
           targetPeerId: data.targetPeerId,
         } as BrushAssetRequestMessage;
@@ -1821,9 +3561,8 @@ class MultiplayerService {
     if (!isValidBrushAssetHash(hash) || !isAllowedBrushAssetMime(mime)) return;
     if (bytes.byteLength === 0 || bytes.byteLength > MAX_BRUSH_ASSET_BYTES) return;
 
-    const encoder = new TextEncoder();
-    const hashBytes = encoder.encode(hash);
-    const mimeBytes = encoder.encode(mime);
+    const hashBytes = sharedTextEncoder.encode(hash);
+    const mimeBytes = sharedTextEncoder.encode(mime);
     const payloadSize = 1 + hashBytes.length + 1 + mimeBytes.length + bytes.byteLength;
     const packet = new Uint8Array(11 + payloadSize);
     const view = new DataView(packet.buffer);
@@ -1843,14 +3582,29 @@ class MultiplayerService {
     offset += mimeBytes.length;
     packet.set(bytes, offset);
 
+    if (targetPeerId !== undefined) {
+      const peerKey = String(targetPeerId);
+      let peerSet = this.sentAssetHashesByPeer.get(peerKey);
+      if (!peerSet) {
+        peerSet = new Set();
+        this.sentAssetHashesByPeer.set(peerKey, peerSet);
+      }
+      peerSet.add(hash);
+    } else {
+      this.sentAssetHashes.add(hash);
+    }
+
     this.sendBinary(packet, targetPeerId);
   }
 
   public sendBrushAssetRequest(hash: string, targetPeerId?: string | number) {
     if (!this.isConnected() || !isValidBrushAssetHash(hash)) return;
 
-    const encoder = new TextEncoder();
-    const payloadBytes = encoder.encode(JSON.stringify({ hash, targetPeerId }));
+    const payloadObj: Record<string, unknown> = { hash, targetPeerId };
+    if (this.currentPeer?.id !== undefined) {
+      payloadObj.senderId = this.currentPeer.id;
+    }
+    const payloadBytes = sharedTextEncoder.encode(JSON.stringify(payloadObj));
     const packet = new Uint8Array(11 + payloadBytes.length);
     const view = new DataView(packet.buffer);
     view.setUint8(0, BINARY_MAGIC_0);
@@ -1863,6 +3617,225 @@ class MultiplayerService {
     this.sendBinary(packet);
   }
 
+  public sendBrushProfileData(hash: string, targetPeerId?: string | number): boolean {
+    if (!this.isConnected() || !isValidBrushAssetHash(hash)) return false;
+    const cached = this.getCachedBrushProfile(hash);
+    if (!cached) return false;
+
+    const jsonStr = JSON.stringify(
+      cached.assetRefs
+        ? { settings: cached.baseSettings, assetRefs: cached.assetRefs }
+        : { settings: cached.baseSettings }
+    );
+    const rawJsonBytes = sharedTextEncoder.encode(jsonStr);
+    if (rawJsonBytes.byteLength === 0 || rawJsonBytes.byteLength > MAX_BRUSH_PROFILE_BYTES) {
+      return false;
+    }
+
+    const compressed = lz4CompressBlock(rawJsonBytes);
+    const useLz4 = compressed.byteLength + 4 < rawJsonBytes.byteLength;
+    const flags = useLz4 ? BRUSH_PROFILE_FLAG_LZ4 : 0;
+    const body = useLz4 ? compressed : rawJsonBytes;
+
+    const hashBytes = sharedTextEncoder.encode(hash);
+    const payloadSize = 1 + hashBytes.length + 1 + (useLz4 ? 4 : 0) + body.byteLength;
+    const packet = new Uint8Array(11 + payloadSize);
+    const view = new DataView(packet.buffer);
+
+    view.setUint8(0, BINARY_MAGIC_0);
+    view.setUint8(1, BINARY_MAGIC_1);
+    view.setUint8(2, CODE_BRUSH_PROFILE_DATA);
+    view.setUint32(3, this.getNextLamport(), true);
+    view.setUint32(7, payloadSize, true);
+
+    let offset = 11;
+    packet[offset++] = hashBytes.length;
+    packet.set(hashBytes, offset);
+    offset += hashBytes.length;
+    packet[offset++] = flags;
+    if (useLz4) {
+      view.setUint32(offset, rawJsonBytes.byteLength, true);
+      offset += 4;
+    }
+    packet.set(body, offset);
+
+    if (targetPeerId === undefined) {
+      this.sentBrushProfileHashes.add(hash);
+    }
+    this.sendBinary(packet, targetPeerId);
+    return true;
+  }
+
+  public sendBrushProfileRequest(hash: string, targetPeerId?: string | number): void {
+    if (!this.isConnected() || !isValidBrushAssetHash(hash)) return;
+
+    const payloadObj: Record<string, unknown> = { hash };
+    if (targetPeerId !== undefined) {
+      payloadObj.targetPeerId = targetPeerId;
+    }
+    if (this.currentPeer?.id !== undefined) {
+      payloadObj.senderId = this.currentPeer.id;
+    }
+    const payloadBytes = sharedTextEncoder.encode(JSON.stringify(payloadObj));
+    const packet = new Uint8Array(11 + payloadBytes.length);
+    const view = new DataView(packet.buffer);
+    view.setUint8(0, BINARY_MAGIC_0);
+    view.setUint8(1, BINARY_MAGIC_1);
+    view.setUint8(2, CODE_BRUSH_PROFILE_REQUEST);
+    view.setUint32(3, this.getNextLamport(), true);
+    view.setUint32(7, payloadBytes.length, true);
+    packet.set(payloadBytes, 11);
+
+    this.sendBinary(packet);
+  }
+
+  private encodeSlimStrokeStartPacket(
+    strokeId: string,
+    peerId: string,
+    layerId: string,
+    profileHash: string,
+    tool: ToolType,
+    startPoint: Point,
+    overrides: BrushProfileDynamicOverrides
+  ): Uint8Array | null {
+    const hashBytes16 = hex32ToBytes16(profileHash);
+    if (!hashBytes16) return null;
+
+    const layerIdBytes = sharedTextEncoder.encode(layerId);
+    const strokeIdBytes = sharedTextEncoder.encode(strokeId);
+    const peerIdBytes = sharedTextEncoder.encode(peerId);
+    if (
+      layerIdBytes.length === 0 ||
+      layerIdBytes.length > 255 ||
+      strokeIdBytes.length === 0 ||
+      strokeIdBytes.length > 128 ||
+      peerIdBytes.length === 0 ||
+      peerIdBytes.length > 128
+    ) {
+      return null;
+    }
+
+    const tx = quantizeTilt(startPoint.tiltX);
+    const ty = quantizeTilt(startPoint.tiltY);
+    const tw = quantizeTwistByte(startPoint.twist);
+    const hasTiltTwist = tx !== 0 || ty !== 0 || tw !== 0;
+
+    let flags = 0;
+    if (startPoint.isCorner) flags |= STROKE_START_FLAG_IS_CORNER;
+    if (hasTiltTwist) flags |= STROKE_START_FLAG_HAS_TILT_TWIST;
+
+    const color = typeof overrides.color === 'string' && overrides.color ? overrides.color : '#000000';
+    let colorRgb: [number, number, number] | null = null;
+    let colorStrBytes: Uint8Array | null = null;
+    if (color !== '#000000') {
+      const rgbMatch = RGB24_HEX_RE.exec(color);
+      if (rgbMatch) {
+        flags |= STROKE_START_FLAG_COLOR_RGB24;
+        colorRgb = [
+          parseInt(rgbMatch[1], 16),
+          parseInt(rgbMatch[2], 16),
+          parseInt(rgbMatch[3], 16),
+        ];
+      } else {
+        const encodedColor = sharedTextEncoder.encode(color.slice(0, 64));
+        if (encodedColor.length > 0 && encodedColor.length <= 64) {
+          flags |= STROKE_START_FLAG_COLOR_STR;
+          colorStrBytes = encodedColor;
+        }
+      }
+    }
+
+    const size = Number.isFinite(overrides.size)
+      ? Math.max(0.5, Math.min(2000, overrides.size))
+      : 10;
+    const hasSize = size !== 10;
+    if (hasSize) flags |= STROKE_START_FLAG_HAS_SIZE;
+
+    const opacity = Number.isFinite(overrides.opacity)
+      ? Math.max(0, Math.min(1, overrides.opacity))
+      : 1;
+    const opacity10k = Math.round(opacity * 10000);
+    const hasOpacity = opacity10k !== 10000;
+    if (hasOpacity) flags |= STROKE_START_FLAG_HAS_OPACITY;
+
+    const payloadSize =
+      1 + // version
+      1 + // flags
+      16 + // profileHash16
+      1 + // toolCode
+      1 +
+      layerIdBytes.length +
+      1 +
+      strokeIdBytes.length +
+      1 +
+      peerIdBytes.length +
+      12 + // startPoint (x f32, y f32, pressure u16, width u16)
+      (hasTiltTwist ? 3 : 0) +
+      (colorRgb ? 3 : colorStrBytes ? 1 + colorStrBytes.length : 0) +
+      (hasSize ? 4 : 0) +
+      (hasOpacity ? 2 : 0);
+
+    const packet = new Uint8Array(11 + payloadSize);
+    const view = new DataView(packet.buffer);
+    view.setUint8(0, BINARY_MAGIC_0);
+    view.setUint8(1, BINARY_MAGIC_1);
+    view.setUint8(2, CODE_STROKE_START);
+    view.setUint32(3, this.getNextLamport(), true);
+    view.setUint32(7, payloadSize, true);
+
+    let offset = 11;
+    packet[offset++] = STROKE_START_BINARY_VERSION;
+    packet[offset++] = flags;
+    packet.set(hashBytes16, offset);
+    offset += 16;
+    const toolIdx = Math.max(0, TOOL_TYPES_LIST.indexOf(tool));
+    packet[offset++] = toolIdx;
+
+    packet[offset++] = layerIdBytes.length;
+    packet.set(layerIdBytes, offset);
+    offset += layerIdBytes.length;
+
+    packet[offset++] = strokeIdBytes.length;
+    packet.set(strokeIdBytes, offset);
+    offset += strokeIdBytes.length;
+
+    packet[offset++] = peerIdBytes.length;
+    packet.set(peerIdBytes, offset);
+    offset += peerIdBytes.length;
+
+    view.setFloat32(offset, startPoint.x, true);
+    view.setFloat32(offset + 4, startPoint.y, true);
+    view.setUint16(offset + 8, quantizePressureU16(startPoint.pressure), true);
+    view.setUint16(offset + 10, quantizeWidthU16(startPoint.width), true);
+    offset += 12;
+
+    if (hasTiltTwist) {
+      view.setInt8(offset, tx);
+      view.setInt8(offset + 1, ty);
+      packet[offset + 2] = tw;
+      offset += 3;
+    }
+    if (colorRgb) {
+      packet[offset++] = colorRgb[0];
+      packet[offset++] = colorRgb[1];
+      packet[offset++] = colorRgb[2];
+    } else if (colorStrBytes) {
+      packet[offset++] = colorStrBytes.length;
+      packet.set(colorStrBytes, offset);
+      offset += colorStrBytes.length;
+    }
+    if (hasSize) {
+      view.setFloat32(offset, size, true);
+      offset += 4;
+    }
+    if (hasOpacity) {
+      view.setUint16(offset, opacity10k, true);
+      offset += 2;
+    }
+
+    return packet;
+  }
+
   public sendStrokeStart(
     strokeId: string,
     layerId: string,
@@ -1871,6 +3844,18 @@ class MultiplayerService {
     startPoint: Point
   ) {
     if (!this.isConnected() || !this.currentPeer || !this.canSendMutation()) return;
+
+    // Suppress redundant CURSOR_MOVE packets while this stroke streams live points
+    this.activeStrokeId = strokeId;
+    this.activeStrokeTool = tool;
+    this.lastEmittedStrokePoints.set(strokeId, startPoint);
+    this.pendingCursor = null;
+    if (this.cursorThrottleRaf !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(this.cursorThrottleRaf);
+      }
+      this.cursorThrottleRaf = null;
+    }
 
     const { wireSettings, assetRefs, assets } = prepareBrushSettingsForWire(brushSettings);
     for (let i = 0; i < assets.length; i++) {
@@ -1881,7 +3866,37 @@ class MultiplayerService {
       }
     }
 
-    const encoder = new TextEncoder();
+    const { hash: profileHash, canonicalProfile } = computeBrushProfileHash(
+      wireSettings,
+      assetRefs
+    );
+    this.registerBrushProfile(profileHash, canonicalProfile);
+    this.recordPeerMeta(this.currentPeer.id, this.currentPeer.name, this.currentPeer.color);
+
+    // On subsequent strokes with an already-announced brush profile, emit slim ~60-78B binary STROKE_START
+    if (this.sentBrushProfileHashes.has(profileHash)) {
+      const slimPacket = this.encodeSlimStrokeStartPacket(
+        strokeId,
+        String(this.currentPeer.id),
+        layerId,
+        profileHash,
+        tool,
+        startPoint,
+        {
+          color: wireSettings.color,
+          size: wireSettings.size,
+          opacity: wireSettings.opacity,
+        }
+      );
+      if (slimPacket) {
+        this.sendBinary(slimPacket);
+        return;
+      }
+    }
+
+    // First use of this brush profile in session: inline full settings + profileHash in STROKE_START
+    // so peers, Rust server, and WebRTC Host Hub all populate their profile cache in 0 extra round-trips.
+    this.sentBrushProfileHashes.add(profileHash);
     const payloadStr = JSON.stringify({
       strokeId,
       peerId: this.currentPeer.id,
@@ -1890,10 +3905,11 @@ class MultiplayerService {
       layerId,
       brushSettings: wireSettings,
       brushAssetRefs: assetRefs,
+      brushProfileHash: profileHash,
       tool,
       startPoint,
     });
-    const payloadBytes = encoder.encode(payloadStr);
+    const payloadBytes = sharedTextEncoder.encode(payloadStr);
 
     const header = new Uint8Array(11 + payloadBytes.length);
     const view = new DataView(header.buffer);
@@ -1918,12 +3934,34 @@ class MultiplayerService {
       return;
     }
 
-    const encoder = new TextEncoder();
-    const strokeIdBytes = encoder.encode(strokeId);
-    const peerIdBytes = encoder.encode(String(this.currentPeer.id));
+    const prevPoint = this.lastEmittedStrokePoints.get(strokeId) ?? null;
+    const thinned = thinStrokeChunkPoints(points, prevPoint);
+    if (thinned.length === 0) return;
+    this.lastEmittedStrokePoints.set(strokeId, thinned[thinned.length - 1]);
+
+    // Encode compact quantized/delta V2 payload inside CODE_STROKE_CHUNK (prefixed by 0x8002 marker)
+    const v2Body = encodeStrokeChunkV2Payload(strokeId, String(this.currentPeer.id), thinned);
+    if (v2Body) {
+      const payloadSize = 2 + v2Body.byteLength;
+      const packet = new Uint8Array(11 + payloadSize);
+      const view = new DataView(packet.buffer);
+      view.setUint8(0, BINARY_MAGIC_0);
+      view.setUint8(1, BINARY_MAGIC_1);
+      view.setUint8(2, CODE_STROKE_CHUNK);
+      view.setUint32(3, this.getNextLamport(), true);
+      view.setUint32(7, payloadSize, true);
+      view.setUint16(11, STROKE_CHUNK_V2_MARKER, true);
+      packet.set(v2Body, 13);
+      this.sendBinary(packet);
+      return;
+    }
+
+    // Legacy V1 fallback if IDs exceed 255 bytes
+    const strokeIdBytes = sharedTextEncoder.encode(strokeId);
+    const peerIdBytes = sharedTextEncoder.encode(String(this.currentPeer.id));
 
     const payloadSize =
-      6 + strokeIdBytes.length + peerIdBytes.length + points.length * STROKE_CHUNK_POINT_STRIDE;
+      6 + strokeIdBytes.length + peerIdBytes.length + thinned.length * STROKE_CHUNK_POINT_STRIDE;
     const packet = new Uint8Array(11 + payloadSize);
     const view = new DataView(packet.buffer);
 
@@ -1944,18 +3982,18 @@ class MultiplayerService {
     packet.set(peerIdBytes, offset);
     offset += peerIdBytes.length;
 
-    view.setUint16(offset, points.length, true);
+    view.setUint16(offset, thinned.length, true);
     offset += 2;
 
-    for (let i = 0; i < points.length; i++) {
-      const pt = points[i];
+    for (let i = 0; i < thinned.length; i++) {
+      const pt = thinned[i];
       view.setFloat32(offset, pt.x, true);
       view.setFloat32(offset + 4, pt.y, true);
       view.setFloat32(offset + 8, pt.pressure, true);
       view.setFloat32(offset + 12, pt.width, true);
-      const tx = Math.max(-90, Math.min(90, Math.round(pt.tiltX ?? 0)));
-      const ty = Math.max(-90, Math.min(90, Math.round(pt.tiltY ?? 0)));
-      const tw = Math.max(0, Math.min(255, Math.round((((pt.twist ?? 0) % 360 + 360) % 360) * (255 / 360))));
+      const tx = quantizeTilt(pt.tiltX);
+      const ty = quantizeTilt(pt.tiltY);
+      const tw = quantizeTwistByte(pt.twist);
       view.setInt8(offset + 16, tx);
       view.setInt8(offset + 17, ty);
       view.setUint8(offset + 18, tw);
@@ -1971,52 +4009,114 @@ class MultiplayerService {
     layerId: string,
     endPoint: Point,
     dirtyRect?: DirtyRect,
-    vectorStroke?: VectorStroke
+    vectorStroke?: VectorStroke,
+    options?: { expectedTileCount?: number; commitSeq?: number }
   ) {
     if (!this.isConnected() || !this.currentPeer || !this.canSendMutation()) return;
 
-    const encoder = new TextEncoder();
-    const payloadStr = JSON.stringify({
-      strokeId,
-      peerId: this.currentPeer.id,
-      layerId,
-      endPoint,
-      dirtyRect,
-      vectorStroke,
-    });
-    const payloadBytes = encoder.encode(payloadStr);
-
-    const header = new Uint8Array(11 + payloadBytes.length);
-    const view = new DataView(header.buffer);
-    view.setUint8(0, BINARY_MAGIC_0);
-    view.setUint8(1, BINARY_MAGIC_1);
-    view.setUint8(2, CODE_STROKE_FINISH);
-    view.setUint32(3, this.getNextLamport(), true);
-    view.setUint32(7, payloadBytes.length, true);
-    header.set(payloadBytes, 11);
-
-    this.sendBinary(header);
-  }
-
-  /**
-   * Stream a single LZ4-compressed binary tile (or 14-byte deletion tombstone when tile.data === null).
-   */
-  public sendTileDelta(layerId: string, tile: TileBuffer, targetPeerId?: string | number) {
-    if (!this.isConnected() || !this.canSendMutation()) return;
-
-    const tileKey = `${layerId}:${tile.tileX}:${tile.tileY}`;
-    if (targetPeerId === undefined) {
-      if (tile.data === null) {
-        this.sentTileVersions.delete(tileKey);
-      } else if (tile.version > 0) {
-        this.sentTileVersions.set(tileKey, tile.version);
-      }
+    this.lastEmittedStrokePoints.delete(strokeId);
+    const peerId = this.currentPeer.id;
+    const finishedTool = this.activeStrokeTool;
+    const epoch = this.connectionEpoch;
+    if (this.activeStrokeId === strokeId || this.activeStrokeId !== null) {
+      this.activeStrokeId = null;
     }
 
-    const encoder = new TextEncoder();
-    const layerIdBytes = encoder.encode(layerId);
-    const tileBytes = serializeTileBuffer(tile);
+    const meta = this.strokeCommitMeta.get(strokeId);
+    const expectedTileCount = vectorStroke
+      ? undefined
+      : options?.expectedTileCount !== undefined
+        ? options.expectedTileCount
+        : meta?.expectedTileCount;
+    const commitSeq = options?.commitSeq;
 
+    const mustDefer =
+      !vectorStroke &&
+      (meta !== undefined
+        ? meta.pending || this.hasPendingOutgoingTilesForStroke(strokeId)
+        : this.hasPendingOutgoingTilesForLayer(layerId));
+
+    const emitNow = () => {
+      if (this.connectionEpoch !== epoch || !this.isConnected() || !this.canSendMutation()) return;
+      this.strokeCommitMeta.delete(strokeId);
+
+      const payloadObj: Record<string, unknown> = {
+        strokeId,
+        peerId,
+        layerId,
+        endPoint,
+        dirtyRect,
+        vectorStroke,
+      };
+      if (expectedTileCount !== undefined) {
+        payloadObj.expectedTileCount = expectedTileCount;
+      }
+      if (commitSeq !== undefined) {
+        payloadObj.commitSeq = commitSeq;
+      }
+
+      const payloadBytes = sharedTextEncoder.encode(JSON.stringify(payloadObj));
+      const header = new Uint8Array(11 + payloadBytes.length);
+      const view = new DataView(header.buffer);
+      view.setUint8(0, BINARY_MAGIC_0);
+      view.setUint8(1, BINARY_MAGIC_1);
+      view.setUint8(2, CODE_STROKE_FINISH);
+      view.setUint32(3, this.getNextLamport(), true);
+      view.setUint32(7, payloadBytes.length, true);
+      header.set(payloadBytes, 11);
+
+      this.sendBinary(header);
+
+      // Emit final non-drawing cursor update at stroke end so remote peers settle cleanly
+      if (
+        endPoint &&
+        Number.isFinite(endPoint.x) &&
+        Number.isFinite(endPoint.y) &&
+        this.activeStrokeId === null
+      ) {
+        this.sendCursor(endPoint.x, endPoint.y, false, finishedTool, true);
+      }
+    };
+
+    if (mustDefer) {
+      this.outgoingTileQueue.push({
+        kind: 'barrier',
+        strokeId,
+        run: emitNow,
+      });
+      this.kickOutgoingTilePump();
+      return;
+    }
+
+    emitNow();
+  }
+
+  private recordSentTileVersion(layerId: string, tile: TileBuffer): void {
+    const tileKey = `${layerId}:${tile.tileX}:${tile.tileY}`;
+    if (tile.data === null) {
+      this.sentTileVersions.delete(tileKey);
+      this.knownRemoteBaseTiles.delete(tileKey);
+    } else {
+      if (tile.version > 0) {
+        this.sentTileVersions.set(tileKey, tile.version);
+      }
+      this.knownRemoteBaseTiles.add(tileKey);
+    }
+  }
+
+  private sendSerializedTilePacket(
+    layerId: string,
+    tile: TileBuffer,
+    tileBytes: Uint8Array,
+    targetPeerId?: string | number,
+    skipVersionRecord: boolean = false
+  ): void {
+    if (!this.isConnected() || !this.canSendMutation()) return;
+    if (targetPeerId === undefined && !skipVersionRecord) {
+      this.recordSentTileVersion(layerId, tile);
+    }
+
+    const layerIdBytes = sharedTextEncoder.encode(layerId);
     const payloadSize = 2 + layerIdBytes.length + tileBytes.length;
     const packet = new Uint8Array(11 + payloadSize);
     const view = new DataView(packet.buffer);
@@ -2038,6 +4138,243 @@ class MultiplayerService {
   }
 
   /**
+   * Stream a single LZ4-compressed binary tile (or 14-byte deletion tombstone when tile.data === null).
+   * Preserves FIFO ordering behind any active async outgoing tile batch.
+   */
+  public sendTileDelta(layerId: string, tile: TileBuffer, targetPeerId?: string | number) {
+    if (!this.isConnected() || !this.canSendMutation()) return;
+
+    if (this.outgoingTileFlushInFlight || this.outgoingTileQueue.length > 0) {
+      if (targetPeerId === undefined) {
+        this.recordSentTileVersion(layerId, tile);
+      }
+      this.outgoingTileQueue.push({
+        kind: 'tiles',
+        entries: [{ layerId, tile: cloneTileBufferForAsyncSend(tile) }],
+        cursor: 0,
+        targetPeerId,
+      });
+      this.kickOutgoingTilePump();
+      return;
+    }
+
+    const tileBytes = serializeTileBuffer(tile);
+    this.sendSerializedTilePacket(layerId, tile, tileBytes, targetPeerId);
+  }
+
+  /**
+   * Adaptive tile batch streaming pipeline shared by `sendTileDeltas`, `streamLayerTiles`,
+   * and `streamTilesPaced`:
+   * - `<= 4` tiles with no active async queue & no backpressure: sub-ms synchronous path.
+   * - Larger batches / backpressure / active async queue: offloads LZ4 compression via
+   *   `serializeTileBatchAsync` (Rust Rayon in Tauri, Compression Worker in Web) with strict
+   *   FIFO ordering and transport backpressure pacing.
+   */
+  public streamTileEntries(
+    entries: OutgoingTileEntry[],
+    targetPeerId?: string | number,
+    options?: { strokeId?: string; onFlushed?: () => void }
+  ): SendTileDeltasResult {
+    if (!this.isConnected() || !this.canSendMutation() || entries.length === 0) {
+      if (options?.strokeId) {
+        this.markStrokeTileCommit(options.strokeId, 0);
+      }
+      options?.onFlushed?.();
+      return { tileCount: 0, pending: false };
+    }
+
+    if (targetPeerId === undefined) {
+      for (let i = 0; i < entries.length; i++) {
+        this.recordSentTileVersion(entries[i].layerId, entries[i].tile);
+      }
+    }
+
+    const canFlushSync =
+      !this.outgoingTileFlushInFlight &&
+      this.outgoingTileQueue.length === 0 &&
+      entries.length <= SYNC_TILE_CODEC_THRESHOLD &&
+      this.getBufferedAmount() <= MAX_OUTGOING_BUFFERED_BYTES;
+
+    if (canFlushSync) {
+      for (let i = 0; i < entries.length; i++) {
+        const entry = entries[i];
+        const subRectPacket =
+          targetPeerId === undefined && entry.beforeData && entry.tile.data
+            ? serializeTileSubRectPatch(entry.tile, entry.beforeData)
+            : null;
+        const tileBytes = subRectPacket ?? serializeTileBuffer(entry.tile);
+        this.sendSerializedTilePacket(entry.layerId, entry.tile, tileBytes, targetPeerId, true);
+      }
+      if (options?.strokeId) {
+        this.strokeCommitMeta.set(options.strokeId, {
+          expectedTileCount: entries.length,
+          pending: false,
+          layerId: entries[0]?.layerId,
+        });
+      }
+      options?.onFlushed?.();
+      return { tileCount: entries.length, pending: false };
+    }
+
+    const clonedEntries: OutgoingTileEntry[] = new Array(entries.length);
+    for (let i = 0; i < entries.length; i++) {
+      let clonedBefore: Uint8Array | undefined;
+      if (targetPeerId === undefined && entries[i].beforeData) {
+        const srcBefore = entries[i].beforeData!;
+        clonedBefore = new Uint8Array(srcBefore.byteLength);
+        clonedBefore.set(srcBefore);
+      }
+      clonedEntries[i] = {
+        layerId: entries[i].layerId,
+        tile: cloneTileBufferForAsyncSend(entries[i].tile),
+        ...(clonedBefore ? { beforeData: clonedBefore } : {}),
+      };
+    }
+
+    if (options?.strokeId) {
+      this.strokeCommitMeta.set(options.strokeId, {
+        expectedTileCount: clonedEntries.length,
+        pending: true,
+        layerId: clonedEntries[0]?.layerId,
+      });
+    }
+
+    this.outgoingTileQueue.push({
+      kind: 'tiles',
+      entries: clonedEntries,
+      cursor: 0,
+      targetPeerId,
+      strokeId: options?.strokeId,
+      onFlushed: options?.onFlushed,
+    });
+    this.kickOutgoingTilePump();
+    return { tileCount: clonedEntries.length, pending: true };
+  }
+
+  private kickOutgoingTilePump(): void {
+    if (this.outgoingTileFlushInFlight || this.outgoingTileTimer !== null) return;
+    if (this.outgoingTileQueue.length === 0 || !this.isConnected()) return;
+    const epoch = this.connectionEpoch;
+    void this.pumpOutgoingTileQueue(epoch);
+  }
+
+  private async pumpOutgoingTileQueue(epoch: number): Promise<void> {
+    if (this.outgoingTileFlushInFlight) return;
+    this.outgoingTileFlushInFlight = true;
+    try {
+      while (
+        this.outgoingTileQueue.length > 0 &&
+        this.connectionEpoch === epoch &&
+        this.isConnected()
+      ) {
+        const head = this.outgoingTileQueue[0];
+        if (head.kind === 'barrier') {
+          this.outgoingTileQueue.shift();
+          try {
+            head.run();
+          } catch (err) {
+            console.error('[Multiplayer] Outgoing tile barrier error:', err);
+          }
+          continue;
+        }
+
+        if (this.getBufferedAmount() > MAX_OUTGOING_BUFFERED_BYTES) {
+          this.outgoingTileTimer = setTimeout(() => {
+            this.outgoingTileTimer = null;
+            if (this.connectionEpoch === epoch) {
+              this.kickOutgoingTilePump();
+            }
+          }, 20);
+          return;
+        }
+
+        const end = Math.min(head.cursor + OUTGOING_TILE_BATCH_SIZE, head.entries.length);
+        const slice = head.entries.slice(head.cursor, end);
+        head.cursor = end;
+
+        // Try compact sub-rect patches for room-broadcast deltas with known base tiles;
+        // batch-compress all remaining full tiles asynchronously.
+        const serializedPackets: Array<Uint8Array | null> = new Array(slice.length).fill(null);
+        const fullBatchTiles: TileBuffer[] = [];
+        const fullBatchIndices: number[] = [];
+        for (let i = 0; i < slice.length; i++) {
+          const entry = slice[i];
+          if (head.targetPeerId === undefined && entry.beforeData && entry.tile.data) {
+            const subPkt = serializeTileSubRectPatch(entry.tile, entry.beforeData);
+            if (subPkt) {
+              serializedPackets[i] = subPkt;
+              continue;
+            }
+          }
+          fullBatchIndices.push(i);
+          fullBatchTiles.push(entry.tile);
+        }
+
+        if (fullBatchTiles.length > 0) {
+          const fullPackets = await serializeTileBatchAsync(fullBatchTiles);
+          if (this.connectionEpoch !== epoch || !this.isConnected()) return;
+          for (let k = 0; k < fullBatchIndices.length; k++) {
+            serializedPackets[fullBatchIndices[k]] = fullPackets[k];
+          }
+        }
+        if (this.connectionEpoch !== epoch || !this.isConnected()) return;
+
+        for (let i = 0; i < slice.length; i++) {
+          const pkt = serializedPackets[i];
+          if (!pkt) continue;
+          this.sendSerializedTilePacket(
+            slice[i].layerId,
+            slice[i].tile,
+            pkt,
+            head.targetPeerId,
+            true
+          );
+        }
+
+        if (head.cursor >= head.entries.length) {
+          this.outgoingTileQueue.shift();
+          if (head.strokeId) {
+            const meta = this.strokeCommitMeta.get(head.strokeId);
+            if (meta) {
+              meta.pending = false;
+            }
+          }
+          if (head.onFlushed) {
+            try {
+              head.onFlushed();
+            } catch (err) {
+              console.error('[Multiplayer] Outgoing tile onFlushed error:', err);
+            }
+          }
+          continue;
+        }
+
+        // Pace multi-chunk tile bursts gently so WS/server buffers and UI input stay responsive
+        this.outgoingTileTimer = setTimeout(() => {
+          this.outgoingTileTimer = null;
+          if (this.connectionEpoch === epoch) {
+            this.kickOutgoingTilePump();
+          }
+        }, 4);
+        return;
+      }
+    } catch (err) {
+      console.error('[Multiplayer] Outgoing tile pump failed:', err);
+    } finally {
+      if (this.connectionEpoch === epoch) {
+        this.outgoingTileFlushInFlight = false;
+        if (
+          this.outgoingTileQueue.length > 0 &&
+          this.outgoingTileTimer === null &&
+          this.isConnected()
+        ) {
+          this.kickOutgoingTilePump();
+        }
+      }
+    }
+  }
+
+  /**
    * Broadcast authoritative LZ4-compressed BINARY_TILE packets for all tiles touched
    * by a raster operation (stroke, fill, transform, liquify, filter, tonal, undo/redo).
    * Idempotent per TileDelta[] reference unless options.force is set.
@@ -2045,14 +4382,23 @@ class MultiplayerService {
   public sendTileDeltas(
     deltas: TileDelta[],
     grid: SparseTileGrid,
-    options?: { force?: boolean }
-  ): void {
-    if (!this.isConnected() || !this.canSendMutation() || !deltas || deltas.length === 0) return;
-    if (!options?.force && this.sentDeltaBatches.has(deltas)) return;
+    options?: { force?: boolean; strokeId?: string; onFlushed?: () => void }
+  ): SendTileDeltasResult {
+    if (!this.isConnected() || !this.canSendMutation() || !deltas || deltas.length === 0) {
+      if (options?.strokeId) {
+        this.markStrokeTileCommit(options.strokeId, 0);
+      }
+      options?.onFlushed?.();
+      return { tileCount: 0, pending: false };
+    }
+    if (!options?.force && this.sentDeltaBatches.has(deltas)) {
+      options?.onFlushed?.();
+      return { tileCount: 0, pending: false };
+    }
     this.sentDeltaBatches.add(deltas);
 
     const seenKeys = new Set<string>();
-    const queue: Array<{ layerId: string; tile: TileBuffer }> = [];
+    const queue: OutgoingTileEntry[] = [];
 
     for (let i = 0; i < deltas.length; i++) {
       const delta = deltas[i];
@@ -2062,7 +4408,16 @@ class MultiplayerService {
       const { layerId, tileX, tileY } = parseTileKey(delta.key);
       const tile = grid.getTile(layerId, tileX, tileY, 0);
       if (tile && tile.data) {
-        queue.push({ layerId, tile });
+        // Only eligible for sub-rect patch when base tile is already confirmed remotely AND not forced full resync
+        const canUseSubRect =
+          !options?.force &&
+          delta.beforeData !== null &&
+          this.knownRemoteBaseTiles.has(delta.key);
+        queue.push({
+          layerId,
+          tile,
+          ...(canUseSubRect ? { beforeData: delta.beforeData } : {}),
+        });
       } else {
         queue.push({
           layerId,
@@ -2082,7 +4437,10 @@ class MultiplayerService {
       }
     }
 
-    this.streamTileQueuePaced(queue);
+    return this.streamTileEntries(queue, undefined, {
+      strokeId: options?.strokeId,
+      onFlushed: options?.onFlushed,
+    });
   }
 
   /**
@@ -2092,56 +4450,32 @@ class MultiplayerService {
   public streamLayerTiles(
     layerId: string,
     grid: SparseTileGrid,
-    options?: { force?: boolean }
-  ): void {
-    if (!this.isConnected() || !this.canSendMutation()) return;
+    options?: { force?: boolean; targetPeerId?: string | number; onFlushed?: () => void }
+  ): SendTileDeltasResult {
+    if (!this.isConnected() || !this.canSendMutation()) {
+      options?.onFlushed?.();
+      return { tileCount: 0, pending: false };
+    }
     const tiles = grid.getLayerTiles(layerId);
-    if (tiles.length === 0) return;
+    if (tiles.length === 0) {
+      options?.onFlushed?.();
+      return { tileCount: 0, pending: false };
+    }
 
     const force = Boolean(options?.force);
-    const queue: Array<{ layerId: string; tile: TileBuffer }> = [];
+    const queue: OutgoingTileEntry[] = [];
     for (let i = 0; i < tiles.length; i++) {
       const t = tiles[i];
       if (!t.data || t.data.byteLength === 0) continue;
-      if (!force && t.version > 0) {
+      if (!force && options?.targetPeerId === undefined && t.version > 0) {
         const key = `${layerId}:${t.tileX}:${t.tileY}`;
         if (this.sentTileVersions.get(key) === t.version) continue;
       }
       queue.push({ layerId, tile: t });
     }
-    this.streamTileQueuePaced(queue);
-  }
-
-  private streamTileQueuePaced(queue: Array<{ layerId: string; tile: TileBuffer }>): void {
-    if (queue.length === 0 || !this.isConnected()) return;
-
-    const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
-    // Small operations (typical strokes) flush synchronously before STROKE_FINISH for zero flicker
-    if (queue.length <= 32 && this.getBufferedAmount() <= MAX_BUFFERED_BYTES) {
-      for (let i = 0; i < queue.length; i++) {
-        this.sendTileDelta(queue[i].layerId, queue[i].tile);
-      }
-      return;
-    }
-
-    let idx = 0;
-    const BATCH_SIZE = 16;
-    const pump = () => {
-      if (!this.isConnected()) return;
-      if (this.getBufferedAmount() > MAX_BUFFERED_BYTES) {
-        setTimeout(pump, 20);
-        return;
-      }
-      const end = Math.min(idx + BATCH_SIZE, queue.length);
-      for (; idx < end; idx++) {
-        this.sendTileDelta(queue[idx].layerId, queue[idx].tile);
-      }
-      if (idx < queue.length) {
-        setTimeout(pump, 4);
-      }
-    };
-
-    pump();
+    return this.streamTileEntries(queue, options?.targetPeerId, {
+      onFlushed: options?.onFlushed,
+    });
   }
 
   /**
@@ -2150,13 +4484,12 @@ class MultiplayerService {
   public sendSelectiveUndo(strokeId: string) {
     if (!this.isConnected() || !this.currentPeer || !this.canSendMutation()) return;
 
-    const encoder = new TextEncoder();
     const payloadStr = JSON.stringify({
       strokeId,
       peerId: this.currentPeer.id,
       lamport: this.getNextLamport(),
     });
-    const payloadBytes = encoder.encode(payloadStr);
+    const payloadBytes = sharedTextEncoder.encode(payloadStr);
 
     const packet = new Uint8Array(11 + payloadBytes.length);
     const view = new DataView(packet.buffer);
@@ -2172,28 +4505,58 @@ class MultiplayerService {
 
   // --- Real-time Cursor Throttling (30-60 Hz) ---
 
-  public sendCursor(x: number, y: number, isDrawing: boolean, tool: ToolType) {
+  public sendCursor(
+    x: number,
+    y: number,
+    isDrawing: boolean,
+    tool: ToolType,
+    immediate: boolean = false
+  ) {
     if (!this.isConnected() || !this.currentPeer) return;
 
-    this.pendingCursor = { x, y, isDrawing, tool };
-    const now = performance.now();
+    // Suppress redundant outgoing CURSOR_MOVE packets while actively drawing a stroke:
+    // remote peers derive live cursor coordinates directly from STROKE_START / STROKE_CHUNK.
+    if (isDrawing && this.activeStrokeId !== null) {
+      return;
+    }
+    if (!isDrawing && this.activeStrokeId !== null) {
+      this.activeStrokeId = null;
+    }
 
-    if (now - this.lastCursorSendTime >= 24) {
+    this.pendingCursor = { x, y, isDrawing, tool };
+    const now =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+
+    if (immediate || now - this.lastCursorSendTime >= 24) {
+      if (this.cursorThrottleRaf !== null) {
+        if (typeof cancelAnimationFrame === 'function') {
+          cancelAnimationFrame(this.cursorThrottleRaf);
+        }
+        this.cursorThrottleRaf = null;
+      }
       this.flushCursor();
     } else if (this.cursorThrottleRaf === null) {
-      this.cursorThrottleRaf = requestAnimationFrame(() => {
-        this.cursorThrottleRaf = null;
+      if (typeof requestAnimationFrame === 'function') {
+        this.cursorThrottleRaf = requestAnimationFrame(() => {
+          this.cursorThrottleRaf = null;
+          this.flushCursor();
+        });
+      } else {
         this.flushCursor();
-      });
+      }
     }
   }
 
   private flushCursor() {
     if (!this.pendingCursor || !this.currentPeer || !this.isConnected()) return;
 
-    this.lastCursorSendTime = performance.now();
-    const encoder = new TextEncoder();
-    const peerIdBytes = encoder.encode(String(this.currentPeer.id));
+    this.lastCursorSendTime =
+      typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now();
+    const peerIdBytes = sharedTextEncoder.encode(String(this.currentPeer.id));
 
     const payloadSize = 2 + peerIdBytes.length + 10;
     const packet = new Uint8Array(11 + payloadSize);
@@ -2217,7 +4580,7 @@ class MultiplayerService {
     view.setUint8(offset + 8, this.pendingCursor.isDrawing ? 1 : 0);
     view.setUint8(offset + 9, toolIdx);
 
-    this.sendBinary(packet);
+    this.sendBinary(packet, undefined, { ephemeral: true });
     this.pendingCursor = null;
   }
 
@@ -2237,6 +4600,8 @@ class MultiplayerService {
 
   public sendLayerDelete(layerId: string) {
     if (!this.isConnected() || !this.canSendMutation()) return;
+    this.clearLayerPropThrottlesForLayer(layerId);
+    this.pruneKnownBaseTilesForLayer(layerId);
     const msg: LayerActionMessage = {
       type: 'LAYER_DELETE',
       layerId,
@@ -2246,6 +4611,7 @@ class MultiplayerService {
 
   public sendLayerClear(layerId: string) {
     if (!this.isConnected() || !this.canSendMutation()) return;
+    this.pruneKnownBaseTilesForLayer(layerId);
     const msg: LayerActionMessage = {
       type: 'LAYER_CLEAR',
       layerId,
@@ -2273,30 +4639,119 @@ class MultiplayerService {
     this.sendMessage(msg);
   }
 
-  public sendLayerOpacity(layerId: string, opacity: number) {
-    if (!this.isConnected() || !this.canSendMutation()) return;
-    const msg: LayerActionMessage = {
-      type: 'LAYER_OPACITY',
-      layerId,
-      opacity,
+  public sendLayerOpacity(layerId: string, opacity: number, immediate = false) {
+    if (!this.isConnected() || !this.canSendMutation() || !layerId) return;
+    const clamped = Number.isFinite(opacity) ? Math.max(0, Math.min(1, opacity)) : 1;
+    this.pendingLayerOpacities.set(layerId, clamped);
+
+    const flush = () => {
+      this.layerOpacityThrottleTimers.delete(layerId);
+      if (!this.isConnected() || !this.canSendMutation()) {
+        this.pendingLayerOpacities.delete(layerId);
+        return;
+      }
+      const value = this.pendingLayerOpacities.get(layerId);
+      if (value === undefined) return;
+      this.pendingLayerOpacities.delete(layerId);
+      const msg: LayerActionMessage = {
+        type: 'LAYER_OPACITY',
+        layerId,
+        opacity: value,
+      };
+      this.sendMessage(msg);
     };
-    this.sendMessage(msg);
+
+    if (immediate) {
+      const existingTimer = this.layerOpacityThrottleTimers.get(layerId);
+      if (existingTimer !== undefined) {
+        clearTimeout(existingTimer);
+        this.layerOpacityThrottleTimers.delete(layerId);
+      }
+      flush();
+    } else if (!this.layerOpacityThrottleTimers.has(layerId)) {
+      this.layerOpacityThrottleTimers.set(layerId, setTimeout(flush, LAYER_PROP_THROTTLE_MS));
+    }
   }
 
   public sendLayerUpdate(
     layerId: string,
     patch: Partial<WireLayerItem>,
-    clearedFields?: LayerClearableField[]
+    clearedFields?: LayerClearableField[],
+    options?: { immediate?: boolean; throttle?: boolean }
   ) {
     if (!this.isConnected() || !this.canSendMutation() || !layerId) return;
     const safePatch = sanitizeWireLayerPatch(patch);
-    const safeCleared = clearedFields && clearedFields.length > 0 ? sanitizeClearedFields(clearedFields) : [];
-    if (Object.keys(safePatch).length === 0 && safeCleared.length === 0) return;
+    const safeCleared =
+      clearedFields && clearedFields.length > 0 ? sanitizeClearedFields(clearedFields) : [];
+    const patchKeys = Object.keys(safePatch);
+    if (patchKeys.length === 0 && safeCleared.length === 0) return;
+
+    // If patch explicitly carries opacity, supersede any queued standalone LAYER_OPACITY for this layer
+    if (safePatch.opacity !== undefined) {
+      const opTimer = this.layerOpacityThrottleTimers.get(layerId);
+      if (opTimer !== undefined) {
+        clearTimeout(opTimer);
+        this.layerOpacityThrottleTimers.delete(layerId);
+      }
+      this.pendingLayerOpacities.delete(layerId);
+    }
+
+    const isContinuousOnly =
+      safeCleared.length === 0 &&
+      patchKeys.length > 0 &&
+      patchKeys.every((k) => CONTINUOUS_LAYER_UPDATE_KEYS.has(k));
+    const shouldThrottle =
+      !options?.immediate && (options?.throttle === true || isContinuousOnly);
+
+    if (shouldThrottle) {
+      const existingPending = this.pendingLayerUpdates.get(layerId);
+      this.pendingLayerUpdates.set(
+        layerId,
+        existingPending ? { ...existingPending, ...safePatch } : { ...safePatch }
+      );
+      if (!this.layerUpdateThrottleTimers.has(layerId)) {
+        const timer = setTimeout(() => {
+          this.layerUpdateThrottleTimers.delete(layerId);
+          if (!this.isConnected() || !this.canSendMutation()) {
+            this.pendingLayerUpdates.delete(layerId);
+            return;
+          }
+          const mergedPatch = this.pendingLayerUpdates.get(layerId);
+          if (!mergedPatch) return;
+          this.pendingLayerUpdates.delete(layerId);
+          const msg: LayerUpdateMessage = {
+            type: 'LAYER_UPDATE',
+            layerId,
+            patch: mergedPatch,
+            lamport: this.getNextLamport(),
+          };
+          this.sendMessage(msg);
+        }, LAYER_PROP_THROTTLE_MS);
+        this.layerUpdateThrottleTimers.set(layerId, timer);
+      }
+      return;
+    }
+
+    // Immediate/discrete update: fold any pending throttled continuous patch underneath so ordering never regresses
+    let finalPatch = safePatch;
+    const pendingTimer = this.layerUpdateThrottleTimers.get(layerId);
+    if (pendingTimer !== undefined) {
+      clearTimeout(pendingTimer);
+      this.layerUpdateThrottleTimers.delete(layerId);
+    }
+    const pendingPatch = this.pendingLayerUpdates.get(layerId);
+    if (pendingPatch) {
+      this.pendingLayerUpdates.delete(layerId);
+      finalPatch = { ...pendingPatch, ...safePatch };
+      for (let i = 0; i < safeCleared.length; i++) {
+        delete (finalPatch as Record<string, unknown>)[safeCleared[i]];
+      }
+    }
 
     const msg: LayerUpdateMessage = {
       type: 'LAYER_UPDATE',
       layerId,
-      patch: safePatch,
+      patch: finalPatch,
       ...(safeCleared.length > 0 ? { clearedFields: safeCleared } : {}),
       lamport: this.getNextLamport(),
     };
@@ -2308,6 +4763,8 @@ class MultiplayerService {
     options?: { dirtyTileLayerIds?: string[]; removedLayerIds?: string[] }
   ) {
     if (!this.isConnected() || !this.canSendMutation() || layers.length === 0) return;
+    // Full tree sync carries authoritative latest properties for every layer; drop older queued slider timers
+    this.clearAllLayerPropThrottles();
     const wireLayers = layers.map((l) => serializeLayerForWire(l as LayerItem));
     const msg: LayerTreeSyncMessage = {
       type: 'LAYER_TREE_SYNC',
@@ -2338,8 +4795,7 @@ class MultiplayerService {
   ) {
     if (!this.isConnected() || !this.canSendMutation() || !layerId || width <= 0 || height <= 0) return;
 
-    const encoder = new TextEncoder();
-    const layerIdBytes = encoder.encode(layerId);
+    const layerIdBytes = sharedTextEncoder.encode(layerId);
     if (layerIdBytes.length === 0 || layerIdBytes.length > 256) return;
 
     let flags = isFullReplace ? MASK_FLAG_FULL_REPLACE : 0;
@@ -2403,9 +4859,11 @@ class MultiplayerService {
     layerId: string,
     maskCanvas: HTMLCanvasElement,
     rect?: DirtyRect,
-    targetPeerId?: string | number
+    targetPeerId?: string | number,
+    onFlushed?: () => void
   ) {
     if (!this.isConnected() || !maskCanvas || maskCanvas.width <= 0 || maskCanvas.height <= 0) {
+      onFlushed?.();
       return;
     }
 
@@ -2420,7 +4878,10 @@ class MultiplayerService {
       : maskCanvas.height;
     const totalW = x1 - x0;
     const totalH = y1 - y0;
-    if (totalW <= 0 || totalH <= 0) return;
+    if (totalW <= 0 || totalH <= 0) {
+      onFlushed?.();
+      return;
+    }
 
     // Small rects (<= 1024x1024) send in a single packet
     if (totalW * totalH <= MAX_MASK_CHUNK_DIM * MAX_MASK_CHUNK_DIM) {
@@ -2430,7 +4891,10 @@ class MultiplayerService {
         width: totalW,
         height: totalH,
       });
-      if (!extracted) return;
+      if (!extracted) {
+        onFlushed?.();
+        return;
+      }
       this.sendMaskPacket(
         layerId,
         extracted.x,
@@ -2442,6 +4906,7 @@ class MultiplayerService {
         extracted.solidValue === null ? extracted.pixels : null,
         targetPeerId
       );
+      onFlushed?.();
       return;
     }
 
@@ -2476,19 +4941,26 @@ class MultiplayerService {
       }
     }
 
-    if (chunks.length === 0) return;
+    if (chunks.length === 0) {
+      onFlushed?.();
+      return;
+    }
 
     // Fast collapse if all chunks share the same uniform solid fill
     const firstSolid = chunks[0].solidValue;
     if (firstSolid !== null && chunks.every((c) => c.solidValue === firstSolid)) {
       this.sendMaskPacket(layerId, x0, y0, totalW, totalH, isFull, firstSolid, null, targetPeerId);
+      onFlushed?.();
       return;
     }
 
     const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
     let idx = 0;
     const pump = () => {
-      if (!this.isConnected()) return;
+      if (!this.isConnected()) {
+        onFlushed?.();
+        return;
+      }
       if (this.getBufferedAmount() > MAX_BUFFERED_BYTES) {
         setTimeout(pump, 20);
         return;
@@ -2510,6 +4982,8 @@ class MultiplayerService {
       }
       if (idx < chunks.length) {
         setTimeout(pump, 4);
+      } else {
+        onFlushed?.();
       }
     };
     pump();
@@ -2591,11 +5065,49 @@ class MultiplayerService {
 
   public sendCanvasResize(dimensions: CanvasDimensions, options: ResizeCanvasOptions) {
     if (!this.isConnected() || !this.canSendMutation()) return;
+    this.knownRemoteBaseTiles.clear();
     const msg: CanvasResizeMessage = {
       type: 'CANVAS_RESIZE',
       dimensions,
       options,
       lamport: this.getNextLamport(),
+    };
+    this.sendMessage(msg);
+  }
+
+  // --- Periodic State Integrity Checksum Audit & Targeted Tile Self-Healing ---
+
+  public sendStateChecksumAudit(
+    auditSeq: number,
+    docHash: number,
+    layers: LayerChecksumEntry[],
+    targetPeerId?: string | number
+  ): void {
+    if (!this.isConnected() || !this.currentPeer || this.localRole !== 'host') return;
+    const msg: StateChecksumAuditMessage = {
+      type: 'STATE_CHECKSUM_AUDIT',
+      auditSeq,
+      docHash: docHash >>> 0,
+      layers,
+      ...(targetPeerId !== undefined ? { targetPeerId } : {}),
+    };
+    this.sendMessage(msg);
+  }
+
+  public sendTileResyncRequest(params: {
+    tileKeys?: string[];
+    layerIds?: string[];
+    targetPeerId?: string | number;
+  }): void {
+    if (!this.isConnected() || !this.currentPeer) return;
+    const tileKeys = params.tileKeys?.slice(0, 256);
+    const layerIds = params.layerIds?.slice(0, 32);
+    if ((!tileKeys || tileKeys.length === 0) && (!layerIds || layerIds.length === 0)) return;
+    const msg: TileResyncRequestMessage = {
+      type: 'TILE_RESYNC_REQUEST',
+      ...(params.targetPeerId !== undefined ? { targetPeerId: params.targetPeerId } : {}),
+      ...(tileKeys && tileKeys.length > 0 ? { tileKeys } : {}),
+      ...(layerIds && layerIds.length > 0 ? { layerIds } : {}),
     };
     this.sendMessage(msg);
   }
@@ -2709,8 +5221,7 @@ class MultiplayerService {
       this.lastCameraSendTime =
         typeof performance !== 'undefined' ? performance.now() : Date.now();
 
-      const encoder = new TextEncoder();
-      const peerIdBytes = encoder.encode(String(this.currentPeer.id));
+      const peerIdBytes = sharedTextEncoder.encode(String(this.currentPeer.id));
       const payloadSize = 2 + peerIdBytes.length + 21;
       const packet = new Uint8Array(11 + payloadSize);
       const view = new DataView(packet.buffer);
@@ -2737,7 +5248,7 @@ class MultiplayerService {
         (cam.flipX ? CAMERA_FLAG_FLIP_X : 0) | (cam.flipY ? CAMERA_FLAG_FLIP_Y : 0);
       packet[offset + 20] = flags;
 
-      this.sendBinary(packet);
+      this.sendBinary(packet, undefined, { ephemeral: true });
     };
 
     const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -2779,11 +5290,15 @@ class MultiplayerService {
 
     const { wireSettings, assetRefs, assets } = prepareBrushSettingsForWire(brushSettings);
     const forceAssets = options?.forceAssets ?? true;
+    const targetPeerId = options?.targetPeerId;
     for (let i = 0; i < assets.length; i++) {
       const asset = assets[i];
-      if (forceAssets || !this.sentAssetHashes.has(asset.hash)) {
-        this.sendBrushAssetData(asset.hash, asset.mime, asset.bytes, options?.targetPeerId);
-        this.sentAssetHashes.add(asset.hash);
+      const alreadySent =
+        targetPeerId !== undefined
+          ? this.hasSentAssetToPeer(targetPeerId, asset.hash)
+          : this.sentAssetHashes.has(asset.hash);
+      if (forceAssets || !alreadySent) {
+        this.sendBrushAssetData(asset.hash, asset.mime, asset.bytes, targetPeerId);
       }
     }
 

@@ -296,4 +296,40 @@ describe('settings theme & accent system', () => {
     expect(updatedViaNewAppearance.appearance.accent).toBe('custom');
     expect(updatedViaNewAppearance.modernCustomColor).toBe('#7c5cbf');
   });
+
+  it('persists, sanitizes, and preserves scrollbarSize across tone changes in AppSettings', () => {
+    const base = loadAppSettings();
+    expect(base.appearance.scrollbarSize).toBe('standard');
+
+    const withTabletScrollbar = {
+      ...base,
+      appearance: {
+        ...base.appearance,
+        scrollbarSize: 'tablet' as const,
+      },
+    };
+    saveAppSettings(withTabletScrollbar);
+    expect(loadAppSettings().appearance.scrollbarSize).toBe('tablet');
+
+    // Switching uiTone preserves artist's pen-display scrollbarSize choice
+    const afterToneSwitch = reconcileAppearanceSettings(withTabletScrollbar, {
+      ...withTabletScrollbar,
+      uiTone: 'oled',
+    });
+    expect(afterToneSwitch.appearance.lookPreset).toBe('obsidian-oled');
+    expect(afterToneSwitch.appearance.scrollbarSize).toBe('tablet');
+
+    // Corrupted scrollbarSize sanitizes safely back to 'standard'
+    localStorage.setItem(
+      'ink_studio_app_settings',
+      JSON.stringify({
+        ...DEFAULT_APP_SETTINGS,
+        appearance: {
+          ...DEFAULT_APPEARANCE_CONFIG,
+          scrollbarSize: 'invalid-size',
+        },
+      })
+    );
+    expect(loadAppSettings().appearance.scrollbarSize).toBe('standard');
+  });
 });

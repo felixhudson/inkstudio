@@ -279,22 +279,22 @@ export const HostModal: React.FC<HostModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="host-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="relative w-full max-w-md rounded-lg border border-[#2c2c2c] bg-[#202020] shadow-[0_24px_64px_rgba(0,0,0,0.85)] text-[#e5e5e5] overflow-hidden"
+        className="relative w-full max-w-md rounded-ui-lg border border-ui-default bg-ui-panel shadow-ui-popover text-ui-primary overflow-hidden"
       >
         {/* Header */}
-        <div className="h-11 px-4 flex items-center justify-between border-b border-[#2c2c2c] bg-[#161616]">
+        <div className="h-11 px-4 flex items-center justify-between border-b border-ui-subtle bg-ui-header">
           <div className="flex items-center gap-2.5 min-w-0">
-            <Users className="w-4 h-4 text-[var(--accent)] shrink-0" />
+            <Users className="w-4 h-4 text-ui-accent shrink-0" />
             <div className="min-w-0">
-              <h3 id="host-modal-title" className="text-xs font-medium text-[#e5e5e5] leading-tight">
+              <h3 id="host-modal-title" className="text-xs font-medium text-ui-primary leading-tight">
                 Collaborative Drawing
               </h3>
-              <p className="text-[10px] text-[#8a8a8a] truncate">
+              <p className="text-[10px] text-ui-muted truncate tabular-nums">
                 {connectionStatus === 'reconnecting'
                   ? `Reconnecting (attempt ${reconnectAttempt || 1})...`
                   : isConnected
@@ -310,7 +310,7 @@ export const HostModal: React.FC<HostModalProps> = ({
             onClick={onClose}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:bg-[#2c2c2c] hover:text-[#e5e5e5] transition-colors cursor-pointer shrink-0"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary transition-colors cursor-pointer shrink-0"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -320,17 +320,17 @@ export const HostModal: React.FC<HostModalProps> = ({
         <div className="p-4 space-y-4">
           {connectionStatus === 'reconnecting' ? (
             <div className="space-y-4">
-              <div className="rounded-md border border-amber-500/35 bg-amber-500/10 p-3.5 flex items-start space-x-3">
-                <RefreshCw className="w-4 h-4 text-amber-400 shrink-0 mt-0.5 animate-spin" />
+              <div className="rounded-ui-md border border-ui-warning/40 bg-ui-warning/15 p-3.5 flex items-start space-x-3">
+                <RefreshCw className="w-4 h-4 text-ui-warning shrink-0 mt-0.5 animate-spin" />
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-medium text-amber-300">
+                  <div className="text-xs font-medium text-ui-warning">
                     Reconnecting to Session...
                   </div>
-                  <div className="text-[11px] text-[#b5b5b5] mt-0.5 truncate">
-                    Room: <span className="text-[#e5e5e5] font-medium">{hostInfo?.roomName || 'Studio'}</span>{' '}
+                  <div className="text-[11px] text-ui-secondary mt-0.5 truncate tabular-nums">
+                    Room: <span className="text-ui-primary font-medium">{hostInfo?.roomName || 'Studio'}</span>{' '}
                     (attempt {reconnectAttempt || 1})
                   </div>
-                  <div className="text-[10px] text-[#8a8a8a] mt-1">
+                  <div className="text-[10px] text-ui-muted mt-1">
                     Session state is preserved. Missed tiles and layer updates will catch up automatically.
                   </div>
                 </div>
@@ -345,7 +345,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                   }
                   onClose();
                 }}
-                className="w-full flex items-center justify-center gap-2 rounded border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 py-2 text-xs font-medium text-red-400 transition-colors cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 rounded-ui-sm border border-ui-danger/35 bg-ui-danger/15 hover:bg-ui-danger/25 py-2 text-xs font-medium text-ui-danger transition-colors cursor-pointer"
               >
                 <LogOut className="w-3.5 h-3.5" />
                 <span>{isHost ? 'Stop Session' : 'Cancel & Leave'}</span>
@@ -355,41 +355,41 @@ export const HostModal: React.FC<HostModalProps> = ({
             // Active Host View
             <div className="space-y-4">
               {isP2pSession ? (
-                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3.5 flex items-start gap-3">
-                  <Radio className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <div className="rounded-ui-md border border-ui-success/35 bg-ui-success/10 p-3.5 flex items-start gap-3">
+                  <Radio className="w-4 h-4 text-ui-success shrink-0 mt-0.5" />
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-medium text-emerald-300">
+                    <div className="text-xs font-medium text-ui-success">
                       Quick P2P Room Active (WebRTC)
                     </div>
-                    <div className="text-[11px] text-[#b5b5b5] mt-0.5">
-                      Room: <span className="text-[#e5e5e5] font-medium">{hostInfo?.roomName}</span>{' '}
+                    <div className="text-[11px] text-ui-secondary mt-0.5 tabular-nums">
+                      Room: <span className="text-ui-primary font-medium">{hostInfo?.roomName}</span>{' '}
                       — Android tablets &amp; PCs can join worldwide with the short code below (up to{' '}
                       {MAX_WEBRTC_PEERS} guests).
                     </div>
                   </div>
                 </div>
               ) : hostInfo?.isGlobal ? (
-                <div className="rounded-md border border-[var(--accent-border)] bg-[#161616] p-3.5 flex items-start gap-3">
-                  <Globe className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" />
+                <div className="rounded-ui-md border border-ui-accent-border bg-ui-header p-3.5 flex items-start gap-3">
+                  <Globe className="w-4 h-4 text-ui-accent shrink-0 mt-0.5" />
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-medium text-[#e5e5e5]">
+                    <div className="text-xs font-medium text-ui-primary">
                       Worldwide Cloudflare Tunnel Active
                     </div>
-                    <div className="text-[11px] text-[#8a8a8a] mt-0.5">
-                      Room: <span className="text-[#e5e5e5] font-medium">{hostInfo?.roomName}</span> —
+                    <div className="text-[11px] text-ui-muted mt-0.5">
+                      Room: <span className="text-ui-primary font-medium">{hostInfo?.roomName}</span> —
                       anyone on any network can join via link in browser or desktop app.
                     </div>
                   </div>
                 </div>
               ) : (
-                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3.5 flex items-start gap-3">
-                  <Wifi className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                <div className="rounded-ui-md border border-ui-success/35 bg-ui-success/10 p-3.5 flex items-start gap-3">
+                  <Wifi className="w-4 h-4 text-ui-success shrink-0 mt-0.5" />
                   <div className="flex-1 min-w-0">
-                    <div className="text-xs font-medium text-emerald-300">
+                    <div className="text-xs font-medium text-ui-success">
                       Local Wi-Fi Server Active
                     </div>
-                    <div className="text-[11px] text-[#b5b5b5] mt-0.5">
-                      Room: <span className="text-[#e5e5e5] font-medium">{hostInfo?.roomName}</span>{' '}
+                    <div className="text-[11px] text-ui-secondary mt-0.5 tabular-nums">
+                      Room: <span className="text-ui-primary font-medium">{hostInfo?.roomName}</span>{' '}
                       (port {hostInfo?.port})
                     </div>
                   </div>
@@ -400,10 +400,10 @@ export const HostModal: React.FC<HostModalProps> = ({
               {isP2pSession ? (
                 <div className="space-y-3">
                   <div>
-                    <label className="text-[11px] font-medium text-[#8a8a8a] mb-1.5 flex items-center justify-between">
+                    <label className="text-[11px] font-medium text-ui-muted mb-1.5 flex items-center justify-between">
                       <span>Quick P2P Room Code (Android &amp; Desktop)</span>
-                      <span className="text-[10px] text-emerald-400 font-mono flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="text-[10px] text-ui-success font-ui-mono flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-ui-success animate-pulse" />
                         <span>WEBRTC P2P</span>
                       </span>
                     </label>
@@ -413,12 +413,12 @@ export const HostModal: React.FC<HostModalProps> = ({
                         readOnly
                         data-testid="host-p2p-join-code"
                         value={hostInfo?.joinCode || hostInfo?.roomCode || ''}
-                        className="flex-1 rounded border border-[#2c2c2c] bg-[#161616] px-3 py-1.5 text-sm font-bold tracking-wider text-[#e5e5e5] font-mono select-all focus:outline-hidden"
+                        className="flex-1 rounded-ui-sm border border-ui-default bg-ui-input px-3 py-1.5 text-sm font-bold tracking-wider text-ui-primary font-ui-mono tabular-nums select-all focus:outline-hidden"
                       />
                       <button
                         type="button"
                         onClick={handleCopyCode}
-                        className="flex items-center gap-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 px-3 py-1.5 text-xs font-medium transition-opacity shrink-0 cursor-pointer"
+                        className="flex items-center gap-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 px-3 py-1.5 text-xs font-medium transition-opacity shrink-0 cursor-pointer"
                       >
                         {copiedCode ? (
                           <Check className="w-3.5 h-3.5" />
@@ -431,37 +431,37 @@ export const HostModal: React.FC<HostModalProps> = ({
                   </div>
 
                   {hostInfo?.inviteUrl && (
-                    <div className="pt-2 border-t border-[#2c2c2c] flex items-center justify-between text-[10px] text-[#8a8a8a]">
+                    <div className="pt-2 border-t border-ui-subtle flex items-center justify-between text-[10px] text-ui-muted">
                       <span className="truncate">
                         Invite Link:{' '}
-                        <span className="font-mono text-[#b5b5b5]">{hostInfo.inviteUrl}</span>
+                        <span className="font-ui-mono text-ui-secondary">{hostInfo.inviteUrl}</span>
                       </span>
                       <button
                         type="button"
                         onClick={handleCopyLink}
-                        className="text-[#b5b5b5] hover:text-[#e5e5e5] underline cursor-pointer ml-2 shrink-0"
+                        className="text-ui-secondary hover:text-ui-primary underline cursor-pointer ml-2 shrink-0"
                       >
                         {copied ? 'Copied' : 'Copy Link'}
                       </button>
                     </div>
                   )}
 
-                  <p className="text-[10px] text-[#8a8a8a] leading-relaxed">
+                  <p className="text-[10px] text-ui-muted leading-relaxed">
                     Share this Room Code with Android tablet or desktop users — no cloudflared
                     required. Keep this app open while hosting.
                   </p>
                 </div>
               ) : (
                 <div>
-                  <label className="text-[11px] font-medium text-[#8a8a8a] mb-1.5 flex items-center justify-between">
+                  <label className="text-[11px] font-medium text-ui-muted mb-1.5 flex items-center justify-between">
                     <span>
                       {hostInfo?.isGlobal
                         ? 'Worldwide Invite Link (Browser or Desktop App)'
                         : 'Local Wi-Fi Invite Link'}
                     </span>
                     {hostInfo?.isGlobal && (
-                      <span className="text-[10px] text-[var(--accent)] font-mono flex items-center gap-1">
-                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                      <span className="text-[10px] text-ui-accent font-ui-mono flex items-center gap-1">
+                        <span className="w-1.5 h-1.5 rounded-full bg-ui-success animate-pulse" />
                         <span>HTTPS + WSS</span>
                       </span>
                     )}
@@ -471,12 +471,12 @@ export const HostModal: React.FC<HostModalProps> = ({
                       type="text"
                       readOnly
                       value={hostInfo?.inviteUrl || ''}
-                      className="flex-1 rounded border border-[#2c2c2c] bg-[#161616] px-3 py-1.5 text-xs text-[#e5e5e5] font-mono select-all focus:outline-hidden"
+                      className="flex-1 rounded-ui-sm border border-ui-default bg-ui-input px-3 py-1.5 text-xs text-ui-primary font-ui-mono select-all focus:outline-hidden"
                     />
                     <button
                       type="button"
                       onClick={handleCopyLink}
-                      className="flex items-center gap-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 px-3 py-1.5 text-xs font-medium transition-opacity shrink-0 cursor-pointer"
+                      className="flex items-center gap-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 px-3 py-1.5 text-xs font-medium transition-opacity shrink-0 cursor-pointer"
                     >
                       {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                       <span>{copied ? 'Copied' : 'Copy'}</span>
@@ -484,22 +484,22 @@ export const HostModal: React.FC<HostModalProps> = ({
                   </div>
 
                   {hostInfo?.isGlobal && hostInfo.localInviteUrl && (
-                    <div className="mt-2 pt-2 border-t border-[#2c2c2c] flex items-center justify-between text-[10px] text-[#8a8a8a]">
+                    <div className="mt-2 pt-2 border-t border-ui-subtle flex items-center justify-between text-[10px] text-ui-muted">
                       <span className="truncate">
                         Local LAN:{' '}
-                        <span className="font-mono text-[#b5b5b5]">{hostInfo.localInviteUrl}</span>
+                        <span className="font-ui-mono text-ui-secondary">{hostInfo.localInviteUrl}</span>
                       </span>
                       <button
                         type="button"
                         onClick={handleCopyLocalLink}
-                        className="text-[#b5b5b5] hover:text-[#e5e5e5] underline cursor-pointer ml-2 shrink-0"
+                        className="text-ui-secondary hover:text-ui-primary underline cursor-pointer ml-2 shrink-0"
                       >
                         {copiedLocal ? 'Copied' : 'Copy Local'}
                       </button>
                     </div>
                   )}
 
-                  <p className="text-[10px] text-[#8a8a8a] mt-1.5 leading-relaxed">
+                  <p className="text-[10px] text-ui-muted mt-1.5 leading-relaxed">
                     Share this link to open directly in a browser or paste it into the Join tab in the
                     desktop app.
                   </p>
@@ -508,19 +508,19 @@ export const HostModal: React.FC<HostModalProps> = ({
 
               {/* Connected Peers List */}
               <div>
-                <div className="text-[11px] font-medium text-[#8a8a8a] mb-1.5 flex items-center justify-between">
+                <div className="text-[11px] font-medium text-ui-muted mb-1.5 flex items-center justify-between tabular-nums">
                   <span>Participants on Canvas ({peers.length + 1})</span>
                 </div>
-                <div className="rounded-md border border-[#2c2c2c] bg-[#161616] max-h-36 overflow-y-auto divide-y divide-[#252525]">
+                <div className="rounded-ui-md border border-ui-subtle bg-ui-header max-h-36 overflow-y-auto divide-y divide-ui-subtle">
                   <div className="flex items-center justify-between px-3 py-2 text-xs">
                     <div className="flex items-center gap-2">
                       <div
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: myPeer.color }}
                       />
-                      <span className="font-medium text-[#e5e5e5]">{myPeer.name} (You)</span>
+                      <span className="font-medium text-ui-primary">{myPeer.name} (You)</span>
                     </div>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300">
+                    <span className="text-[10px] font-ui-mono px-1.5 py-0.5 rounded-ui-xs bg-ui-warning/15 text-ui-warning">
                       Host
                     </span>
                   </div>
@@ -535,7 +535,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                       <div
                         key={peer.id}
                         className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
-                          isFollowing ? 'bg-[var(--accent-subtle)]' : ''
+                          isFollowing ? 'bg-ui-accent-subtle' : ''
                         }`}
                       >
                         <button
@@ -551,7 +551,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                               ? `Stop following ${peer.name}'s camera`
                               : `Follow ${peer.name}'s camera`
                           }
-                          className="flex items-center gap-2 min-w-0 flex-1 text-left rounded py-0.5 px-1 -ml-1 hover:bg-white/5 transition-colors cursor-pointer"
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-ui-xs py-0.5 px-1 -ml-1 hover:bg-ui-control-hover/60 transition-colors cursor-pointer"
                         >
                           <div
                             className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -559,13 +559,13 @@ export const HostModal: React.FC<HostModalProps> = ({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[#d4d4d4] truncate">{peer.name}</span>
+                              <span className="text-ui-primary truncate">{peer.name}</span>
                               {isFollowing && (
-                                <Eye className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                                <Eye className="w-3 h-3 text-ui-accent shrink-0" />
                               )}
                             </div>
                             {peer.activeBrushName && (
-                              <div className="text-[10px] text-[#7a7a7a] truncate">
+                              <div className="text-[10px] text-ui-muted truncate">
                                 {peer.activeBrushName}
                               </div>
                             )}
@@ -580,12 +580,12 @@ export const HostModal: React.FC<HostModalProps> = ({
                               disabled={isGrabbing}
                               title={`Try ${peer.name}'s Brush`}
                               aria-label={`Try ${peer.name}'s Brush`}
-                              className="flex items-center gap-1 rounded border border-[#2c2c2c] bg-[#202020] hover:bg-[#2a2a2a] hover:border-[var(--accent-border)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[#d4d4d4] hover:text-white transition-colors cursor-pointer"
+                              className="flex items-center gap-1 rounded-ui-xs border border-ui-default bg-ui-control hover:bg-ui-control-hover hover:border-ui-accent-border disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
                             >
                               {isGrabbing ? (
-                                <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                                <Loader2 className="w-3 h-3 animate-spin text-ui-accent" />
                               ) : (
-                                <Paintbrush className="w-3 h-3 text-[var(--accent)]" />
+                                <Paintbrush className="w-3 h-3 text-ui-accent" />
                               )}
                               <span>Try Brush</span>
                             </button>
@@ -600,13 +600,13 @@ export const HostModal: React.FC<HostModalProps> = ({
                                   e.target.value === 'viewer' ? 'viewer' : 'editor'
                                 )
                               }
-                              className="rounded border border-[#2c2c2c] bg-[#202020] px-1.5 py-0.5 text-[10px] text-[#e5e5e5] focus:outline-hidden cursor-pointer"
+                              className="rounded-ui-xs border border-ui-default bg-ui-input px-1.5 py-0.5 text-[10px] text-ui-primary focus:outline-hidden cursor-pointer"
                             >
                               <option value="editor">Editor</option>
                               <option value="viewer">Viewer</option>
                             </select>
                           ) : (
-                            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#8a8a8a] capitalize">
+                            <span className="text-[10px] font-ui-mono px-1.5 py-0.5 rounded-ui-xs bg-ui-control text-ui-muted capitalize">
                               {peerRole}
                             </span>
                           )}
@@ -615,7 +615,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                               type="button"
                               onClick={() => onKickPeer(peer.id)}
                               title={`Kick ${peer.name}`}
-                              className="p-1 rounded text-[#8a8a8a] hover:text-amber-300 hover:bg-amber-500/15 transition-colors cursor-pointer"
+                              className="p-1 rounded-ui-xs text-ui-muted hover:text-ui-warning hover:bg-ui-warning/15 transition-colors cursor-pointer"
                             >
                               <UserX className="w-3.5 h-3.5" />
                             </button>
@@ -625,7 +625,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                               type="button"
                               onClick={() => onBanPeer(peer.id)}
                               title={`Ban ${peer.name}`}
-                              className="p-1 rounded text-[#8a8a8a] hover:text-red-400 hover:bg-red-500/15 transition-colors cursor-pointer"
+                              className="p-1 rounded-ui-xs text-ui-muted hover:text-ui-danger hover:bg-ui-danger/15 transition-colors cursor-pointer"
                             >
                               <Ban className="w-3.5 h-3.5" />
                             </button>
@@ -639,21 +639,21 @@ export const HostModal: React.FC<HostModalProps> = ({
 
               {bannedPeerIds.length > 0 && (
                 <div>
-                  <div className="text-[11px] font-medium text-[#8a8a8a] mb-1.5">
+                  <div className="text-[11px] font-medium text-ui-muted mb-1.5 tabular-nums">
                     Banned Peers ({bannedPeerIds.length})
                   </div>
-                  <div className="rounded-md border border-[#2c2c2c] bg-[#161616] max-h-24 overflow-y-auto divide-y divide-[#252525]">
+                  <div className="rounded-ui-md border border-ui-subtle bg-ui-header max-h-24 overflow-y-auto divide-y divide-ui-subtle">
                     {bannedPeerIds.map((pid) => (
                       <div
                         key={pid}
                         className="flex items-center justify-between px-3 py-1.5 text-[11px]"
                       >
-                        <span className="font-mono text-[#8a8a8a] truncate">{pid}</span>
+                        <span className="font-ui-mono text-ui-muted truncate">{pid}</span>
                         {onUnbanPeer && (
                           <button
                             type="button"
                             onClick={() => onUnbanPeer(pid)}
-                            className="text-[10px] text-[var(--accent)] hover:underline ml-2 shrink-0 cursor-pointer"
+                            className="text-[10px] text-ui-accent hover:underline ml-2 shrink-0 cursor-pointer"
                           >
                             Unban
                           </button>
@@ -672,7 +672,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                     onStopHosting();
                     onClose();
                   }}
-                  className="w-full flex items-center justify-center gap-2 rounded border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 py-2 text-xs font-medium text-red-400 transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-center gap-2 rounded-ui-sm border border-ui-danger/35 bg-ui-danger/15 hover:bg-ui-danger/25 py-2 text-xs font-medium text-ui-danger transition-colors cursor-pointer"
                 >
                   <Power className="w-3.5 h-3.5" />
                   <span>Stop Collaborative Session</span>
@@ -682,29 +682,29 @@ export const HostModal: React.FC<HostModalProps> = ({
           ) : isConnected ? (
             // Active Guest View
             <div className="space-y-4">
-              <div className="rounded-md border border-[var(--accent-border)] bg-[#161616] p-3.5 flex items-start gap-3">
+              <div className="rounded-ui-md border border-ui-accent-border bg-ui-header p-3.5 flex items-start gap-3">
                 {isP2pSession ? (
-                  <Radio className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
+                  <Radio className="w-4 h-4 text-ui-success shrink-0 mt-0.5" />
                 ) : (
-                  <Globe className="w-4 h-4 text-[var(--accent)] shrink-0 mt-0.5" />
+                  <Globe className="w-4 h-4 text-ui-accent shrink-0 mt-0.5" />
                 )}
                 <div className="flex-1 min-w-0">
-                  <div className="text-xs font-medium text-[#e5e5e5]">
+                  <div className="text-xs font-medium text-ui-primary">
                     {isP2pSession ? 'Connected via WebRTC P2P' : 'Connected to Session'}
                   </div>
-                  <div className="text-[11px] text-[#8a8a8a] mt-0.5 truncate">
+                  <div className="text-[11px] text-ui-muted mt-0.5 truncate">
                     Room:{' '}
-                    <span className="text-[#e5e5e5] font-medium">
+                    <span className="text-ui-primary font-medium">
                       {hostInfo?.roomName || 'Studio'}
                     </span>
                   </div>
                   {isP2pSession && hostInfo?.roomCode ? (
-                    <div className="text-[10px] text-[#8a8a8a] font-mono truncate mt-0.5">
+                    <div className="text-[10px] text-ui-muted font-ui-mono tabular-nums truncate mt-0.5">
                       Code: {hostInfo.joinCode || hostInfo.roomCode}
                     </div>
                   ) : (
                     hostInfo?.localIp && (
-                      <div className="text-[10px] text-[#8a8a8a] font-mono truncate mt-0.5">
+                      <div className="text-[10px] text-ui-muted font-ui-mono tabular-nums truncate mt-0.5">
                         {hostInfo.localIp}
                       </div>
                     )
@@ -713,23 +713,23 @@ export const HostModal: React.FC<HostModalProps> = ({
               </div>
 
               <div>
-                <div className="text-[11px] font-medium text-[#8a8a8a] mb-1.5">
+                <div className="text-[11px] font-medium text-ui-muted mb-1.5 tabular-nums">
                   Participants on Canvas ({peers.length + 1})
                 </div>
-                <div className="rounded-md border border-[#2c2c2c] bg-[#161616] max-h-40 overflow-y-auto divide-y divide-[#252525]">
+                <div className="rounded-ui-md border border-ui-subtle bg-ui-header max-h-40 overflow-y-auto divide-y divide-ui-subtle">
                   <div className="flex items-center justify-between px-3 py-2 text-xs">
                     <div className="flex items-center gap-2">
                       <div
                         className="w-2.5 h-2.5 rounded-full shrink-0"
                         style={{ backgroundColor: myPeer.color }}
                       />
-                      <span className="font-medium text-[#e5e5e5]">{myPeer.name} (You)</span>
+                      <span className="font-medium text-ui-primary">{myPeer.name} (You)</span>
                     </div>
                     <span
-                      className={`text-[10px] font-mono px-1.5 py-0.5 rounded capitalize ${
+                      className={`text-[10px] font-ui-mono px-1.5 py-0.5 rounded-ui-xs capitalize ${
                         myRole === 'viewer'
-                          ? 'bg-[#262626] text-[#8a8a8a]'
-                          : 'bg-emerald-500/15 text-emerald-300'
+                          ? 'bg-ui-control text-ui-muted'
+                          : 'bg-ui-success/15 text-ui-success'
                       }`}
                     >
                       {myRole}
@@ -744,7 +744,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                       <div
                         key={peer.id}
                         className={`flex items-center justify-between gap-2 px-3 py-2 text-xs ${
-                          isFollowing ? 'bg-[var(--accent-subtle)]' : ''
+                          isFollowing ? 'bg-ui-accent-subtle' : ''
                         }`}
                       >
                         <button
@@ -760,7 +760,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                               ? `Stop following ${peer.name}'s camera`
                               : `Follow ${peer.name}'s camera`
                           }
-                          className="flex items-center gap-2 min-w-0 flex-1 text-left rounded py-0.5 px-1 -ml-1 hover:bg-white/5 transition-colors cursor-pointer"
+                          className="flex items-center gap-2 min-w-0 flex-1 text-left rounded-ui-xs py-0.5 px-1 -ml-1 hover:bg-ui-control-hover/60 transition-colors cursor-pointer"
                         >
                           <div
                             className="w-2.5 h-2.5 rounded-full shrink-0"
@@ -768,13 +768,13 @@ export const HostModal: React.FC<HostModalProps> = ({
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5">
-                              <span className="text-[#d4d4d4] truncate">{peer.name}</span>
+                              <span className="text-ui-primary truncate">{peer.name}</span>
                               {isFollowing && (
-                                <Eye className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                                <Eye className="w-3 h-3 text-ui-accent shrink-0" />
                               )}
                             </div>
                             {peer.activeBrushName && (
-                              <div className="text-[10px] text-[#7a7a7a] truncate">
+                              <div className="text-[10px] text-ui-muted truncate">
                                 {peer.activeBrushName}
                               </div>
                             )}
@@ -789,17 +789,17 @@ export const HostModal: React.FC<HostModalProps> = ({
                               disabled={isGrabbing}
                               title={`Try ${peer.name}'s Brush`}
                               aria-label={`Try ${peer.name}'s Brush`}
-                              className="flex items-center gap-1 rounded border border-[#2c2c2c] bg-[#202020] hover:bg-[#2a2a2a] hover:border-[var(--accent-border)] disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-[#d4d4d4] hover:text-white transition-colors cursor-pointer"
+                              className="flex items-center gap-1 rounded-ui-xs border border-ui-default bg-ui-control hover:bg-ui-control-hover hover:border-ui-accent-border disabled:opacity-50 px-1.5 py-0.5 text-[10px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
                             >
                               {isGrabbing ? (
-                                <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                                <Loader2 className="w-3 h-3 animate-spin text-ui-accent" />
                               ) : (
-                                <Paintbrush className="w-3 h-3 text-[var(--accent)]" />
+                                <Paintbrush className="w-3 h-3 text-ui-accent" />
                               )}
                               <span>Try Brush</span>
                             </button>
                           )}
-                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#262626] text-[#8a8a8a] capitalize">
+                          <span className="text-[10px] font-ui-mono px-1.5 py-0.5 rounded-ui-xs bg-ui-control text-ui-muted capitalize">
                             {peer.isHost ? 'Host' : peer.role || 'Editor'}
                           </span>
                         </div>
@@ -816,7 +816,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                     onLeaveRoom();
                     onClose();
                   }}
-                  className="w-full flex items-center justify-center gap-2 rounded border border-red-500/30 bg-red-500/10 hover:bg-red-500/20 py-2 text-xs font-medium text-red-400 transition-colors cursor-pointer"
+                  className="w-full flex items-center justify-center gap-2 rounded-ui-sm border border-ui-danger/35 bg-ui-danger/15 hover:bg-ui-danger/25 py-2 text-xs font-medium text-ui-danger transition-colors cursor-pointer"
                 >
                   <LogOut className="w-3.5 h-3.5" />
                   <span>Leave Session</span>
@@ -826,14 +826,14 @@ export const HostModal: React.FC<HostModalProps> = ({
           ) : (
             // Disconnected: Host / Join Tabs
             <div className="space-y-4">
-              <div className="grid grid-cols-2 rounded-md border border-[#2c2c2c] bg-[#161616] p-0.5">
+              <div className="grid grid-cols-2 rounded-ui-md border border-ui-subtle bg-ui-input p-0.5 gap-0.5">
                 <button
                   type="button"
                   onClick={() => setActiveTab('host')}
-                  className={`rounded py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`rounded-ui-sm py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                     activeTab === 'host'
-                      ? 'bg-[#2c2c2c] text-[#e5e5e5]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                      ? 'bg-ui-control-active text-ui-primary'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   Host Session
@@ -841,10 +841,10 @@ export const HostModal: React.FC<HostModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setActiveTab('join')}
-                  className={`rounded py-1.5 text-xs font-medium transition-colors cursor-pointer ${
+                  className={`rounded-ui-sm py-1.5 text-xs font-medium transition-colors cursor-pointer ${
                     activeTab === 'join'
-                      ? 'bg-[#2c2c2c] text-[#e5e5e5]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                      ? 'bg-ui-control-active text-ui-primary'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   Join Room
@@ -852,8 +852,8 @@ export const HostModal: React.FC<HostModalProps> = ({
               </div>
 
               <div>
-                <label className="text-[11px] font-medium text-[#b5b5b5] mb-1.5 flex items-center gap-1.5">
-                  <User className="w-3.5 h-3.5 text-[#8a8a8a]" />
+                <label className="text-[11px] font-medium text-ui-secondary mb-1.5 flex items-center gap-1.5">
+                  <User className="w-3.5 h-3.5 text-ui-icon-muted" />
                   <span>Your Nickname</span>
                 </label>
                 <input
@@ -865,14 +865,14 @@ export const HostModal: React.FC<HostModalProps> = ({
                   }}
                   maxLength={40}
                   placeholder="Your name"
-                  className="w-full rounded border border-[#2c2c2c] bg-[#161616] px-3 py-2 text-xs text-[#e5e5e5] focus:border-[var(--accent-border)] focus:outline-hidden"
+                  className="w-full rounded-ui-sm border border-ui-default bg-ui-input px-3 py-2 text-xs text-ui-primary placeholder:text-ui-muted/60 focus:border-ui-focus focus:outline-hidden"
                 />
               </div>
 
               {activeTab === 'host' ? (
                 <>
                   <div>
-                    <label className="block text-[11px] font-medium text-[#b5b5b5] mb-1.5">
+                    <label className="block text-[11px] font-medium text-ui-secondary mb-1.5">
                       Room / Canvas Name
                     </label>
                     <input
@@ -883,13 +883,13 @@ export const HostModal: React.FC<HostModalProps> = ({
                         setRoomName(e.target.value);
                       }}
                       placeholder="Ink Studio Session"
-                      className="w-full rounded border border-[#2c2c2c] bg-[#161616] px-3 py-2 text-xs text-[#e5e5e5] focus:border-[var(--accent-border)] focus:outline-hidden"
+                      className="w-full rounded-ui-sm border border-ui-default bg-ui-input px-3 py-2 text-xs text-ui-primary placeholder:text-ui-muted/60 focus:border-ui-focus focus:outline-hidden"
                     />
                   </div>
 
                   {/* Network Mode Switcher */}
                   <div>
-                    <label className="block text-[11px] font-medium text-[#b5b5b5] mb-1.5">
+                    <label className="block text-[11px] font-medium text-ui-secondary mb-1.5">
                       Connection Mode
                     </label>
                     <div className="space-y-2">
@@ -902,25 +902,25 @@ export const HostModal: React.FC<HostModalProps> = ({
                             setHostMode('p2p');
                             setStartError(null);
                           }}
-                          className={`w-full flex items-start gap-2.5 rounded-md border p-2.5 text-left transition-colors cursor-pointer ${
+                          className={`w-full flex items-start gap-2.5 rounded-ui-md border p-2.5 text-left transition-colors cursor-pointer ${
                             hostMode === 'p2p'
-                              ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[#e5e5e5]'
-                              : 'border-[#2c2c2c] bg-[#161616] text-[#8a8a8a] hover:border-[#3a3a3a] hover:text-[#e5e5e5]'
+                              ? 'border-ui-accent-border bg-ui-accent-subtle text-ui-primary'
+                              : 'border-ui-subtle bg-ui-header text-ui-muted hover:border-ui-strong hover:text-ui-primary'
                           }`}
                         >
                           <Radio
-                            className={`w-4 h-4 shrink-0 mt-0.5 ${hostMode === 'p2p' ? 'text-[var(--accent)]' : 'text-[#8a8a8a]'}`}
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${hostMode === 'p2p' ? 'text-ui-accent' : 'text-ui-icon-muted'}`}
                           />
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 flex-wrap">
-                              <span className="text-xs font-medium">
+                              <span className="text-xs font-medium text-ui-primary">
                                 Worldwide P2P (Room Code)
                               </span>
-                              <span className="text-[9px] font-medium px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/25 leading-none">
+                              <span className="text-[9px] font-medium px-1.5 py-0.5 rounded-ui-xs bg-ui-success/15 text-ui-success border border-ui-success/30 leading-none">
                                 Recommended
                               </span>
                             </div>
-                            <div className="text-[10px] opacity-75 mt-0.5">
+                            <div className="text-[10px] text-ui-muted mt-0.5">
                               Fast direct INK-XXXX code for PC &amp; Android tablets · No setup
                             </div>
                           </div>
@@ -936,20 +936,20 @@ export const HostModal: React.FC<HostModalProps> = ({
                             setHostMode('tunnel');
                             setStartError(null);
                           }}
-                          className={`flex items-start gap-2 rounded-md border p-2.5 text-left transition-colors cursor-pointer ${
+                          className={`flex items-start gap-2 rounded-ui-md border p-2.5 text-left transition-colors cursor-pointer ${
                             hostMode === 'tunnel'
-                              ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[#e5e5e5]'
-                              : 'border-[#2c2c2c] bg-[#161616] text-[#8a8a8a] hover:border-[#3a3a3a] hover:text-[#e5e5e5]'
+                              ? 'border-ui-accent-border bg-ui-accent-subtle text-ui-primary'
+                              : 'border-ui-subtle bg-ui-header text-ui-muted hover:border-ui-strong hover:text-ui-primary'
                           }`}
                         >
                           <Globe
-                            className={`w-4 h-4 shrink-0 mt-0.5 ${hostMode === 'tunnel' ? 'text-[var(--accent)]' : 'text-[#8a8a8a]'}`}
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${hostMode === 'tunnel' ? 'text-ui-accent' : 'text-ui-icon-muted'}`}
                           />
                           <div className="min-w-0">
-                            <div className="text-xs font-medium leading-tight">
+                            <div className="text-xs font-medium text-ui-primary leading-tight">
                               Web Link (Cloudflare Tunnel)
                             </div>
-                            <div className="text-[10px] opacity-75 mt-0.5">
+                            <div className="text-[10px] text-ui-muted mt-0.5">
                               Browser guests &amp; up to 16 peers
                             </div>
                           </div>
@@ -963,20 +963,20 @@ export const HostModal: React.FC<HostModalProps> = ({
                             setHostMode('lan');
                             setStartError(null);
                           }}
-                          className={`flex items-start gap-2 rounded-md border p-2.5 text-left transition-colors cursor-pointer ${
+                          className={`flex items-start gap-2 rounded-ui-md border p-2.5 text-left transition-colors cursor-pointer ${
                             hostMode === 'lan'
-                              ? 'border-[var(--accent-border)] bg-[var(--accent-subtle)] text-[#e5e5e5]'
-                              : 'border-[#2c2c2c] bg-[#161616] text-[#8a8a8a] hover:border-[#3a3a3a] hover:text-[#e5e5e5]'
+                              ? 'border-ui-accent-border bg-ui-accent-subtle text-ui-primary'
+                              : 'border-ui-subtle bg-ui-header text-ui-muted hover:border-ui-strong hover:text-ui-primary'
                           }`}
                         >
                           <Wifi
-                            className={`w-4 h-4 shrink-0 mt-0.5 ${hostMode === 'lan' ? 'text-[var(--accent)]' : 'text-[#8a8a8a]'}`}
+                            className={`w-4 h-4 shrink-0 mt-0.5 ${hostMode === 'lan' ? 'text-ui-accent' : 'text-ui-icon-muted'}`}
                           />
                           <div className="min-w-0">
-                            <div className="text-xs font-medium leading-tight">
+                            <div className="text-xs font-medium text-ui-primary leading-tight">
                               Local Network (LAN)
                             </div>
-                            <div className="text-[10px] opacity-75 mt-0.5">Same Wi-Fi network</div>
+                            <div className="text-[10px] text-ui-muted mt-0.5">Same Wi-Fi network</div>
                           </div>
                         </button>
                       </div>
@@ -985,25 +985,25 @@ export const HostModal: React.FC<HostModalProps> = ({
 
                   {hostMode === 'lan' && (
                     <div>
-                      <label className="block text-[11px] font-medium text-[#b5b5b5] mb-1.5">
+                      <label className="block text-[11px] font-medium text-ui-secondary mb-1.5">
                         Local Port
                       </label>
                       <input
                         type="number"
                         value={port}
                         onChange={(e) => setPort(Number(e.target.value))}
-                        className="w-full rounded border border-[#2c2c2c] bg-[#161616] px-3 py-2 text-xs text-[#e5e5e5] focus:border-[var(--accent-border)] focus:outline-hidden font-mono"
+                        className="w-full rounded-ui-sm border border-ui-default bg-ui-input px-3 py-2 text-xs text-ui-primary focus:border-ui-focus focus:outline-hidden font-ui-mono tabular-nums"
                       />
-                      <p className="text-[10px] text-[#8a8a8a] mt-1">
+                      <p className="text-[10px] text-ui-muted mt-1">
                         Default is 30303. Works over local Wi-Fi or virtual LAN (Tailscale).
                       </p>
                     </div>
                   )}
 
                   {startError && (
-                    <div className="rounded-md border border-red-500/35 bg-red-500/10 p-3 text-[11px] text-red-300 space-y-2">
+                    <div className="rounded-ui-md border border-ui-danger/40 bg-ui-danger/15 p-3 text-[11px] text-ui-danger space-y-2">
                       <div className="flex items-start gap-2">
-                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-red-400" />
+                        <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-ui-danger" />
                         <span className="break-words">{startError}</span>
                       </div>
                       {hostMode === 'tunnel' && (
@@ -1015,7 +1015,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                                 setHostMode('p2p');
                                 void handleStart('p2p');
                               }}
-                              className="text-[11px] text-[#e5e5e5] underline hover:text-white cursor-pointer"
+                              className="text-[11px] text-ui-primary underline hover:opacity-80 cursor-pointer"
                             >
                               Start Quick P2P Room instead
                             </button>
@@ -1026,7 +1026,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                               setHostMode('lan');
                               void handleStart('lan');
                             }}
-                            className="text-[11px] text-[#e5e5e5] underline hover:text-white cursor-pointer"
+                            className="text-[11px] text-ui-primary underline hover:opacity-80 cursor-pointer"
                           >
                             Start Local Wi-Fi Server instead
                           </button>
@@ -1035,9 +1035,9 @@ export const HostModal: React.FC<HostModalProps> = ({
                     </div>
                   )}
 
-                  <div className="rounded-md border border-[#2c2c2c] bg-[#161616] p-3 text-[11px] text-[#8a8a8a] space-y-1">
-                    <div className="flex items-center gap-1.5 text-[#e5e5e5] font-medium">
-                      <Shield className="w-3.5 h-3.5 text-[#8a8a8a]" />
+                  <div className="rounded-ui-md border border-ui-subtle bg-ui-header p-3 text-[11px] text-ui-muted space-y-1">
+                    <div className="flex items-center gap-1.5 text-ui-primary font-medium">
+                      <Shield className="w-3.5 h-3.5 text-ui-icon-muted" />
                       <span>
                         {hostMode === 'p2p'
                           ? 'Direct Encrypted WebRTC P2P'
@@ -1060,7 +1060,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                     data-testid="host-start-btn"
                     disabled={isStarting}
                     onClick={() => void handleStart()}
-                    className="w-full flex items-center justify-center gap-2 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 py-2 text-xs font-medium transition-opacity disabled:opacity-50 cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 py-2 text-xs font-medium transition-opacity disabled:opacity-50 cursor-pointer"
                   >
                     {isStarting ? (
                       <>
@@ -1095,8 +1095,8 @@ export const HostModal: React.FC<HostModalProps> = ({
               ) : (
                 <form onSubmit={handleJoinSubmit} className="space-y-4">
                   <div>
-                    <label className="text-[11px] font-medium text-[#b5b5b5] mb-1.5 flex items-center gap-1.5">
-                      <Link2 className="w-3.5 h-3.5 text-[#8a8a8a]" />
+                    <label className="text-[11px] font-medium text-ui-secondary mb-1.5 flex items-center gap-1.5">
+                      <Link2 className="w-3.5 h-3.5 text-ui-icon-muted" />
                       <span>Room Code (INK-XXXX...) or Invite Link</span>
                     </label>
                     <input
@@ -1105,12 +1105,12 @@ export const HostModal: React.FC<HostModalProps> = ({
                       value={joinUrl}
                       onChange={(e) => setJoinUrl(e.target.value)}
                       placeholder="INK-7429-K8P2M9 or invite link (ws://, wss://, trycloudflare.com)"
-                      className="w-full rounded border border-[#2c2c2c] bg-[#161616] px-3 py-2 text-xs text-[#e5e5e5] font-mono focus:border-[var(--accent-border)] focus:outline-hidden"
+                      className="w-full rounded-ui-sm border border-ui-default bg-ui-input px-3 py-2 text-xs text-ui-primary placeholder:text-ui-muted/60 font-ui-mono focus:border-ui-focus focus:outline-hidden"
                     />
                     {parsedJoinTarget && (
                       <div
                         data-testid="join-target-badge"
-                        className="mt-1.5 flex items-center gap-1.5 text-[10px] font-mono text-emerald-400"
+                        className="mt-1.5 flex items-center gap-1.5 text-[10px] font-ui-mono text-ui-success"
                       >
                         {parsedJoinTarget.kind === 'p2p' ? (
                           <>
@@ -1132,7 +1132,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                         )}
                       </div>
                     )}
-                    <p className="text-[10px] text-[#8a8a8a] mt-1">
+                    <p className="text-[10px] text-ui-muted mt-1">
                       Paste an Android/PC P2P Room Code (INK-XXXX-XXXXXX), P2P invite link, or
                       Cloudflare / LAN WebSocket URL.
                     </p>
@@ -1140,7 +1140,7 @@ export const HostModal: React.FC<HostModalProps> = ({
 
                   {parsedJoinTarget?.kind === 'p2p' && !parsedJoinTarget.roomSecret && (
                     <div>
-                      <label className="block text-[11px] font-medium text-[#b5b5b5] mb-1.5">
+                      <label className="block text-[11px] font-medium text-ui-secondary mb-1.5">
                         Room Passcode (if separate)
                       </label>
                       <input
@@ -1148,7 +1148,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                         value={manualSecret}
                         onChange={(e) => setManualSecret(e.target.value.toUpperCase())}
                         placeholder="e.g. K8P2M9"
-                        className="w-full rounded border border-[#2c2c2c] bg-[#161616] px-3 py-2 text-xs text-[#e5e5e5] font-mono focus:border-[var(--accent-border)] focus:outline-hidden"
+                        className="w-full rounded-ui-sm border border-ui-default bg-ui-input px-3 py-2 text-xs text-ui-primary placeholder:text-ui-muted/60 font-ui-mono focus:border-ui-focus focus:outline-hidden"
                       />
                     </div>
                   )}
@@ -1156,7 +1156,7 @@ export const HostModal: React.FC<HostModalProps> = ({
                   <button
                     type="submit"
                     disabled={isJoining || !joinUrl.trim()}
-                    className="w-full flex items-center justify-center gap-2 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 py-2 text-xs font-medium transition-opacity disabled:opacity-50 cursor-pointer"
+                    className="w-full flex items-center justify-center gap-2 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 py-2 text-xs font-medium transition-opacity disabled:opacity-50 cursor-pointer"
                   >
                     {isJoining ? (
                       <>

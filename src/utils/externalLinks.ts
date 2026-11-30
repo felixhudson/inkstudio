@@ -1,9 +1,11 @@
 import { isTauriEnvironment } from '../hooks/useMultiplayer';
 
 export const DISCORD_INVITE_URL = 'https://discord.gg/37dYhgBePe';
+export const TWITTER_X_URL = 'https://x.com/inkstudio_app';
 export const GITHUB_REPO_URL = 'https://github.com/praisesora/inkstudio';
 export const GITHUB_ISSUES_URL = 'https://github.com/praisesora/inkstudio/issues';
 export const GITHUB_LICENSE_URL = 'https://github.com/praisesora/inkstudio/blob/main/LICENSE';
+export const WEBSITE_URL = 'https://praisesora.github.io/inkstudio/';
 
 /**
  * Safely opens an external http/https URL in the user's default browser

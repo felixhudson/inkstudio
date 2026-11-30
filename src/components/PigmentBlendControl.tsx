@@ -4,6 +4,7 @@ import {
   parseColorToRgb,
   rgbToHex,
 } from '../utils/colorMixingEngine';
+import { ScrubSlider } from './ui';
 
 export interface PigmentBlendControlProps {
   /** Whether physical spectral pigment blending is active (false = Regular RGB). */
@@ -118,8 +119,8 @@ export const PigmentBlendControl: React.FC<PigmentBlendControlProps> = React.mem
           <span
             className={
               isStudio
-                ? 'text-[11px] font-medium text-[#d4d4d4]'
-                : 'text-[11px] text-[#8a8a8a] truncate'
+                ? 'text-[11px] font-medium text-ui-primary'
+                : 'text-[11px] text-ui-muted truncate'
             }
           >
             {label}
@@ -127,8 +128,8 @@ export const PigmentBlendControl: React.FC<PigmentBlendControlProps> = React.mem
           <span
             className={`px-1.5 py-[1px] rounded-full text-[9px] font-medium tracking-wide border transition-colors ${
               enabled
-                ? 'bg-emerald-500/12 text-emerald-300 border-emerald-400/25'
-                : 'bg-white/[0.04] text-[#7a7a7a] border-white/[0.07]'
+                ? 'bg-ui-success/15 text-ui-success border-ui-success/30'
+                : 'bg-ui-control text-ui-muted border-ui-subtle'
             }`}
           >
             {enabled ? 'Pigment' : 'RGB'}
@@ -139,27 +140,23 @@ export const PigmentBlendControl: React.FC<PigmentBlendControlProps> = React.mem
         <div
           role="radiogroup"
           aria-label={label}
-          className={`grid grid-cols-2 gap-0.5 rounded p-0.5 border ${
-            isStudio
-              ? 'bg-[#141414] border-white/[0.06]'
-              : 'bg-[#161616] border-white/[0.05]'
-          }`}
+          className="grid grid-cols-2 gap-0.5 rounded-ui-sm p-0.5 border bg-ui-input border-ui-subtle"
         >
           <button
             type="button"
             role="radio"
             aria-checked={!enabled}
             onClick={() => onEnabledChange(false)}
-            className={`flex items-center justify-center gap-1.5 rounded transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 rounded-ui-xs transition-colors cursor-pointer border ${
               isStudio ? 'py-1.5 text-[11px]' : 'py-1 text-[10px]'
             } ${
               !enabled
-                ? 'bg-[#2c2c2c] text-[#f2f2f2] font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.08)]'
-                : 'text-[#8a8a8a] hover:text-[#e0e0e0] hover:bg-white/[0.03]'
+                ? 'bg-ui-control-active text-ui-primary font-medium border-ui-default'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
             }`}
           >
             <span
-              className="w-2 h-2 rounded-full shrink-0 border border-white/15"
+              className="w-2 h-2 rounded-full shrink-0 border border-ui-default"
               style={{
                 background: 'linear-gradient(135deg, #3b82f6 0%, #9ca3af 50%, #facc15 100%)',
                 opacity: !enabled ? 0.9 : 0.45,
@@ -173,19 +170,18 @@ export const PigmentBlendControl: React.FC<PigmentBlendControlProps> = React.mem
             role="radio"
             aria-checked={enabled}
             onClick={() => onEnabledChange(true)}
-            className={`flex items-center justify-center gap-1.5 rounded transition-all cursor-pointer ${
+            className={`flex items-center justify-center gap-1.5 rounded-ui-xs transition-colors cursor-pointer border ${
               isStudio ? 'py-1.5 text-[11px]' : 'py-1 text-[10px]'
             } ${
               enabled
-                ? 'bg-[#2c2c2c] text-[#f5f5f5] font-medium shadow-[inset_0_1px_0_rgba(255,255,255,0.10)] ring-1 ring-emerald-400/25'
-                : 'text-[#8a8a8a] hover:text-[#e0e0e0] hover:bg-white/[0.03]'
+                ? 'bg-ui-control-active text-ui-primary font-medium border-ui-success/40'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
             }`}
           >
             <span
-              className="w-2 h-2 rounded-full shrink-0 border border-white/20"
+              className="w-2 h-2 rounded-full shrink-0 border border-ui-default"
               style={{
                 background: 'linear-gradient(135deg, #0084ff 0%, #34c759 50%, #fff000 100%)',
-                boxShadow: enabled ? '0 0 6px rgba(52, 199, 89, 0.55)' : 'none',
                 opacity: enabled ? 1 : 0.55,
               }}
             />
@@ -199,25 +195,18 @@ export const PigmentBlendControl: React.FC<PigmentBlendControlProps> = React.mem
             type="button"
             onClick={() => setPairIndex((i) => (i + 1) % pairs.length)}
             title={`${activePair.label} (${enabled ? `Pigment ${strengthPct}%` : 'Regular RGB'}) — Click to cycle preview colors`}
-            className="group relative w-full rounded overflow-hidden border border-white/[0.10] hover:border-white/[0.22] transition-all cursor-pointer block focus:outline-none focus:ring-1 focus:ring-[var(--accent)]"
+            className="group relative w-full rounded-ui-sm overflow-hidden border border-ui-default hover:border-ui-strong transition-colors cursor-pointer block focus:outline-none focus:ring-1 focus:ring-ui-focus"
             style={{ height: isStudio ? 22 : 17 }}
           >
             <div
               className="w-full h-full transition-[background] duration-200"
               style={{ background: previewGradient }}
             />
-            <div
-              className="pointer-events-none absolute inset-0"
-              style={{
-                background:
-                  'linear-gradient(180deg, rgba(255,255,255,0.14) 0%, rgba(255,255,255,0) 45%, rgba(0,0,0,0.18) 100%)',
-              }}
-            />
             <div className="pointer-events-none absolute inset-x-1.5 inset-y-0 flex items-center justify-between">
-              <span className="text-[9px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] opacity-80 group-hover:opacity-100 transition-opacity">
+              <span className="text-[9px] font-medium text-white drop-shadow-[0_1px_2px_rgba(0,0,0,0.85)] opacity-85 group-hover:opacity-100 transition-opacity">
                 {activePair.label}
               </span>
-              <span className="text-[8.5px] font-mono uppercase tracking-wider text-white/90 bg-black/35 px-1 rounded backdrop-blur-[2px] opacity-85 group-hover:opacity-100 transition-opacity">
+              <span className="text-[8.5px] font-ui-mono uppercase tracking-wider text-white/95 bg-black/50 px-1 rounded-ui-xs opacity-90 group-hover:opacity-100 transition-opacity">
                 {enabled ? 'Pigment' : 'Regular'}
               </span>
             </div>
@@ -226,23 +215,17 @@ export const PigmentBlendControl: React.FC<PigmentBlendControlProps> = React.mem
 
         {/* Pigment Strength slider (only shown when Pigment mode is active & callback provided) */}
         {enabled && onStrengthChange && (
-          <div className="space-y-1 pt-0.5">
-            <div className="flex items-center justify-between text-[11px]">
-              <span className={isStudio ? 'text-[#a3a3a3]' : 'text-[#8a8a8a] truncate'}>
-                {strengthLabel}
-              </span>
-              <span className="font-mono text-[10px] text-[#e5e5e5] ml-1 shrink-0">
-                {strengthPct}%
-              </span>
-            </div>
-            <input
-              type="range"
+          <div className="pt-0.5">
+            <ScrubSlider
+              label={strengthLabel}
+              value={strengthPct}
               min={0}
               max={100}
               step={1}
-              value={strengthPct}
-              onChange={(e) => onStrengthChange(Number(e.target.value) / 100)}
-              className={`w-full ${isStudio ? 'accent-[var(--accent)]' : ''}`}
+              defaultValue={100}
+              unit="%"
+              size={isStudio ? 'sm' : 'xs'}
+              onChange={(v) => onStrengthChange(v / 100)}
             />
           </div>
         )}

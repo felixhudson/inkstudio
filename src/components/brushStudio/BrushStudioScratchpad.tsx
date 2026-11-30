@@ -1,6 +1,7 @@
 import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { Eraser, Droplets, Sun, Moon, Square } from 'lucide-react';
 import type { BrushSettings, Point } from '../../types/editor';
+import { IconButton, SegmentedControl } from '../ui';
 import {
   buildBrushRenderOptions,
   centripetalCatmullRomToBezier,
@@ -28,19 +29,26 @@ import {
   isPigmentCompatibleCombineMode,
 } from '../../utils/pigmentEngine';
 
-type ScratchpadBg = 'white' | 'gray' | 'dark';
+type ScratchpadBg = 'dark' | 'gray' | 'white';
 
 const BG_COLORS: Record<ScratchpadBg, string> = {
-  white: '#f6f4ef',
+  dark: '#18181b',
   gray: '#525252',
-  dark: '#1c1c1e',
+  white: '#f6f4ef',
+};
+
+const BG_LABELS: Record<ScratchpadBg, string> = {
+  dark: 'Dark',
+  gray: 'Mid-Grey',
+  white: 'Paper White',
 };
 
 const QUICK_SWATCHES = [
-  { label: 'Cadmium Yellow', hex: '#facc15' },
-  { label: 'Ultramarine Violet', hex: '#6d28d9' },
+  { label: 'Sumi Ink', hex: '#18181b' },
   { label: 'Prussian Blue', hex: '#1d4ed8' },
   { label: 'Vermilion Red', hex: '#dc2626' },
+  { label: 'Cadmium Yellow', hex: '#facc15' },
+  { label: 'Ultramarine Violet', hex: '#6d28d9' },
 ];
 
 export interface BrushStudioScratchpadProps {
@@ -64,6 +72,7 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
     pointerId: number;
     points: Point[];
     natSession: NaturalPaintStrokeSession | null;
+    natFlushRaf: number | null;
     ribbonSession: RibbonStrokeSession | null;
     useCompleteCommit: boolean;
     sampler: LayerPixelSampler | null;
@@ -76,6 +85,7 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
     pointerId: -1,
     points: [],
     natSession: null,
+    natFlushRaf: null,
     ribbonSession: null,
     useCompleteCommit: false,
     sampler: null,
@@ -100,6 +110,10 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
 
   useEffect(() => {
     return () => {
+      if (sessionRef.current.natFlushRaf !== null) {
+        cancelAnimationFrame(sessionRef.current.natFlushRaf);
+        sessionRef.current.natFlushRaf = null;
+      }
       if (sessionRef.current.natSession) {
         sessionRef.current.natSession.finishAndDispose();
         sessionRef.current.natSession = null;
@@ -148,6 +162,10 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
 
     const pt = toCanvasPoint(e);
     const s = sessionRef.current;
+    if (s.natFlushRaf !== null) {
+      cancelAnimationFrame(s.natFlushRaf);
+      s.natFlushRaf = null;
+    }
     s.drawing = true;
     s.pointerId = e.pointerId;
     s.points = [pt];
@@ -222,7 +240,17 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
     const { c1, c2 } = centripetalCatmullRomToBezier(p0, p1, p2, p2);
 
     if (s.natSession) {
-      s.natSession.drawCubicSegment(dCtx, p1, c1, c2, p2, s.sampler || undefined, true);
+      s.natSession.appendCubicSegment(p1, c1, c2, p2, s.sampler || undefined);
+      if (s.natFlushRaf === null) {
+        s.natFlushRaf = requestAnimationFrame(() => {
+          s.natFlushRaf = null;
+          const draftEl = draftCanvasRef.current;
+          const ctx2d = draftEl?.getContext('2d');
+          if (ctx2d && s.natSession) {
+            s.natSession.flushPendingDirtyToContext(ctx2d, true);
+          }
+        });
+      }
     } else if (s.ribbonSession) {
       const previewBs: BrushSettings = {
         ...brushSettings,
@@ -367,6 +395,11 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
           }
         } else {
           if (s.natSession) {
+            if (s.natFlushRaf !== null) {
+              cancelAnimationFrame(s.natFlushRaf);
+              s.natFlushRaf = null;
+            }
+            s.natSession.flushPendingDirtyToContext(dCtx, true);
             s.natSession.flushPendingTapIfNeeded(s.sampler || undefined);
             const tapBounds = s.natSession.getDirtyBounds();
             if (tapBounds && s.points.length <= 1) {
@@ -400,20 +433,27 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
   };
 
   return (
-    <div className="flex flex-col h-full bg-[#161616] border-r border-white/[0.08]">
-      {/* Scratchpad Toolbar */}
-      <div className="px-2.5 py-2 border-b border-white/[0.08] flex items-center justify-between gap-2 bg-[#1c1c1c]">
-        <div className="flex items-center gap-1.5">
+    <div
+      data-testid="brush-studio-scratchpad"
+      className="flex flex-col h-full bg-ui-void"
+    >
+      {/* Compact Top Scratchpad Toolbar: Ink Swatches | Background Switcher | Clear */}
+      <div className="px-2.5 py-1.5 border-b border-ui-subtle flex items-center justify-between gap-2 bg-ui-header shrink-0">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={() => setUseActiveColor(true)}
-            title="Use active foreground color"
-            className={`w-5 h-5 rounded-full border cursor-pointer transition-transform ${
-              useActiveColor ? 'border-white scale-110 ring-1 ring-[var(--accent)]' : 'border-white/30'
+            title={`Active foreground ink (${brushSettings.color || '#1d4ed8'})`}
+            aria-label="Use active foreground color"
+            aria-pressed={useActiveColor}
+            className={`w-4 h-4 rounded-full border cursor-pointer transition-transform shrink-0 ${
+              useActiveColor
+                ? 'border-ui-strong scale-110 ring-1 ring-ui-accent ring-offset-1 ring-offset-ui-header'
+                : 'border-ui-default hover:scale-105'
             }`}
             style={{ backgroundColor: brushSettings.color || '#1d4ed8' }}
           />
-          <div className="w-px h-3.5 bg-white/10 mx-0.5" />
+          <div className="w-px h-3.5 bg-ui-default mx-0.5 shrink-0" />
           {QUICK_SWATCHES.map((sw) => {
             const selected = !useActiveColor && testColor === sw.hex;
             return (
@@ -424,9 +464,13 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
                   setUseActiveColor(false);
                   setTestColor(sw.hex);
                 }}
-                title={`Test color: ${sw.label}`}
-                className={`w-4 h-4 rounded-full border cursor-pointer transition-transform ${
-                  selected ? 'border-white scale-110 ring-1 ring-[var(--accent)]' : 'border-white/20 hover:scale-105'
+                title={`Test ink: ${sw.label}`}
+                aria-label={`Test ink: ${sw.label}`}
+                aria-pressed={selected}
+                className={`w-3.5 h-3.5 rounded-full border cursor-pointer transition-transform shrink-0 ${
+                  selected
+                    ? 'border-ui-strong scale-110 ring-1 ring-ui-accent ring-offset-1 ring-offset-ui-header'
+                    : 'border-ui-default hover:scale-105'
                 }`}
                 style={{ backgroundColor: sw.hex }}
               />
@@ -434,93 +478,104 @@ export const BrushStudioScratchpad: React.FC<BrushStudioScratchpadProps> = ({
           })}
         </div>
 
-        <div className="flex items-center gap-1">
-          <div className="flex items-center bg-[#141414] rounded p-0.5 border border-white/[0.06]">
-            <button
-              type="button"
-              onClick={() => setBgMode('white')}
-              title="White Canvas"
-              className={`p-1 rounded cursor-pointer ${
-                bgMode === 'white' ? 'bg-[#2c2c2c] text-white' : 'text-[#8a8a8a] hover:text-white'
-              }`}
-            >
-              <Sun className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setBgMode('gray')}
-              title="Neutral Gray"
-              className={`p-1 rounded cursor-pointer ${
-                bgMode === 'gray' ? 'bg-[#2c2c2c] text-white' : 'text-[#8a8a8a] hover:text-white'
-              }`}
-            >
-              <Square className="w-3 h-3" />
-            </button>
-            <button
-              type="button"
-              onClick={() => setBgMode('dark')}
-              title="Dark Canvas"
-              className={`p-1 rounded cursor-pointer ${
-                bgMode === 'dark' ? 'bg-[#2c2c2c] text-white' : 'text-[#8a8a8a] hover:text-white'
-              }`}
-            >
-              <Moon className="w-3 h-3" />
-            </button>
-          </div>
+        <div className="flex items-center gap-1.5 shrink-0">
+          <SegmentedControl<ScratchpadBg>
+            size="xs"
+            aria-label="Scratchpad Surface"
+            data-testid="scratchpad-bg-switcher"
+            value={bgMode}
+            onChange={setBgMode}
+            options={[
+              {
+                value: 'dark',
+                label: 'Dark',
+                icon: <Moon className="w-2.5 h-2.5" />,
+                title: 'Dark Studio Surface',
+              },
+              {
+                value: 'gray',
+                label: 'Grey',
+                icon: <Square className="w-2.5 h-2.5" />,
+                title: 'Mid-Grey Surface',
+              },
+              {
+                value: 'white',
+                label: 'Paper',
+                icon: <Sun className="w-2.5 h-2.5" />,
+                title: 'Paper White Surface',
+              },
+            ]}
+          />
 
           {brushSettings.naturalPaint?.autoClean === false && (
-            <button
-              type="button"
+            <IconButton
+              size="xs"
+              variant="subtle"
               onClick={() => cleanDirtyBrush(brushSettings.preset)}
               title="Wash dirty pigment off bristles"
-              className="px-1.5 py-1 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[10px] text-sky-300 flex items-center gap-1 cursor-pointer"
-            >
-              <Droplets className="w-3 h-3" />
-              <span>Clean</span>
-            </button>
+              icon={<Droplets className="w-3 h-3 text-ui-accent" />}
+              label="Clean"
+            />
           )}
 
-          <button
-            type="button"
+          <IconButton
+            size="xs"
+            variant="subtle"
             onClick={clearScratchpad}
             title="Clear Scratchpad"
-            className="px-1.5 py-1 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[10px] text-[#d4d4d4] flex items-center gap-1 cursor-pointer"
-          >
-            <Eraser className="w-3 h-3" />
-            <span>Clear</span>
-          </button>
+            icon={<Eraser className="w-3 h-3" />}
+            label="Clear"
+          />
         </div>
       </div>
 
-      {/* Interactive Dual-Canvas Live Painting Surface */}
-      <div
-        className="relative flex-1 overflow-hidden select-none touch-none"
-        style={{ backgroundColor: BG_COLORS[bgMode] }}
-      >
-        <canvas
-          ref={baseCanvasRef}
-          width={560}
-          height={440}
-          className="absolute inset-0 w-full h-full pointer-events-none"
-        />
-        <canvas
-          ref={draftCanvasRef}
-          width={560}
-          height={440}
-          onPointerDown={handlePointerDown}
-          onPointerMove={handlePointerMove}
-          onPointerUp={finishStroke}
-          onPointerCancel={finishStroke}
-          style={{ opacity: Math.max(0.01, Math.min(1, brushSettings.opacity ?? 1.0)) }}
-          className="absolute inset-0 w-full h-full cursor-crosshair"
-        />
-        <div className="absolute bottom-2 left-2.5 right-2.5 flex items-center justify-between pointer-events-none">
-          <span className="text-[10px] px-2 py-0.5 rounded bg-black/45 text-white/80 backdrop-blur-sm">
-            Live Scratchpad — Draw & overlap colors to test mixing & impasto
+      {/* Framed Interactive Dual-Canvas Live Painting Surface */}
+      <div className="flex-1 min-h-0 p-2.5 bg-ui-void flex">
+        <div
+          className="relative flex-1 rounded-ui-md border border-ui-default overflow-hidden select-none touch-none"
+          style={{ backgroundColor: BG_COLORS[bgMode] }}
+        >
+          <canvas
+            ref={baseCanvasRef}
+            width={560}
+            height={440}
+            className="absolute inset-0 w-full h-full pointer-events-none"
+          />
+          <canvas
+            ref={draftCanvasRef}
+            width={560}
+            height={440}
+            onPointerDown={handlePointerDown}
+            onPointerMove={handlePointerMove}
+            onPointerUp={finishStroke}
+            onPointerCancel={finishStroke}
+            style={{ opacity: Math.max(0.01, Math.min(1, brushSettings.opacity ?? 1.0)) }}
+            className="absolute inset-0 w-full h-full cursor-crosshair"
+          />
+        </div>
+      </div>
+
+      {/* Clean Bottom Micro-Status Readout */}
+      <div className="h-6 px-3 bg-ui-header border-t border-ui-subtle flex items-center justify-between gap-2 shrink-0 text-[10px]">
+        <div className="flex items-center gap-1.5 min-w-0 text-ui-muted">
+          <span
+            aria-hidden="true"
+            className="w-2 h-2 rounded-full border border-ui-strong shrink-0"
+            style={{ backgroundColor: activeColor }}
+          />
+          <span className="font-ui-mono uppercase text-ui-secondary shrink-0">
+            {activeColor}
           </span>
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-black/45 text-white/80">
-            {Math.round(brushSettings.size)}px
-          </span>
+          <span className="text-ui-disabled">·</span>
+          <span className="truncate">{BG_LABELS[bgMode]} — Draw &amp; overlap strokes</span>
+        </div>
+
+        <div className="flex items-center gap-2 font-ui-mono tabular-nums text-ui-secondary shrink-0">
+          <span title="Brush Size">{Math.round(brushSettings.size ?? 14)}px</span>
+          <span className="text-ui-disabled">·</span>
+          <span title="Opacity">{Math.round((brushSettings.opacity ?? 1) * 100)}%</span>
+          <span className="text-ui-disabled">·</span>
+          <span title="Spacing">{Math.round((brushSettings.spacing ?? 0.06) * 100)}% spc</span>
         </div>
       </div>
     </div>

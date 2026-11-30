@@ -240,6 +240,95 @@ describe('Semantic OKLCH theme presets & contrast guardrails', () => {
     }
   });
 
+  it('maintains readable disabled, muted, secondary, icon, and semantic contrast on elevated and panel surfaces across all presets and extreme surfaceBrightness', () => {
+    // Explicit regression check for studio-neutral-18 elevated dropdown menus
+    const studioNeutral = resolveAppearanceTokens(createAppearanceFromPreset('studio-neutral-18'));
+    const studioDisabledOnElevated = getContrastRatio(
+      studioNeutral.tokens['--ui-text-disabled'],
+      studioNeutral.tokens['--ui-bg-elevated']
+    );
+    const studioDisabledOnPanel = getContrastRatio(
+      studioNeutral.tokens['--ui-text-disabled'],
+      studioNeutral.tokens['--ui-bg-panel']
+    );
+    const studioMutedOnElevated = getContrastRatio(
+      studioNeutral.tokens['--ui-text-muted'],
+      studioNeutral.tokens['--ui-bg-elevated']
+    );
+    expect(studioDisabledOnElevated).toBeGreaterThanOrEqual(2.1);
+    expect(studioDisabledOnPanel).toBeGreaterThanOrEqual(2.1);
+    expect(studioDisabledOnElevated).toBeLessThan(studioMutedOnElevated);
+
+    const brightnessSweep = [-100, -75, -50, -25, 0, 25, 50, 75, 100];
+    const contrastSweep = [0.7, 1.0, 1.4];
+
+    for (const presetId of BUILT_IN_LOOK_PRESET_IDS) {
+      for (const surfaceBrightness of brightnessSweep) {
+        for (const surfaceContrast of contrastSweep) {
+          const config: AppearanceConfig =
+            surfaceBrightness === 0 && surfaceContrast === 1.0
+              ? createAppearanceFromPreset(presetId)
+              : {
+                  ...createAppearanceFromPreset(presetId),
+                  lookPreset: 'custom',
+                  baseLookPreset: presetId,
+                  surfaceBrightness,
+                  surfaceContrast,
+                };
+          const resolved = resolveAppearanceTokens(config);
+          const { tokens } = resolved;
+          const surfaces = [
+            tokens['--ui-bg-panel'],
+            tokens['--ui-bg-control'],
+            tokens['--ui-bg-elevated'],
+          ];
+          const label = `${presetId} b=${surfaceBrightness} c=${surfaceContrast}`;
+
+          for (const surf of surfaces) {
+            expect(
+              getContrastRatio(tokens['--ui-text-disabled'], surf),
+              `--ui-text-disabled contrast failed for ${label}`
+            ).toBeGreaterThanOrEqual(2.1);
+            expect(
+              getContrastRatio(tokens['--ui-text-muted'], surf),
+              `--ui-text-muted contrast failed for ${label}`
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              getContrastRatio(tokens['--ui-text-secondary'], surf),
+              `--ui-text-secondary contrast failed for ${label}`
+            ).toBeGreaterThanOrEqual(4.5);
+            expect(
+              getContrastRatio(tokens['--ui-icon-muted'], surf),
+              `--ui-icon-muted contrast failed for ${label}`
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              getContrastRatio(tokens['--ui-danger'], surf),
+              `--ui-danger contrast failed for ${label}`
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              getContrastRatio(tokens['--ui-warning'], surf),
+              `--ui-warning contrast failed for ${label}`
+            ).toBeGreaterThanOrEqual(3.0);
+            expect(
+              getContrastRatio(tokens['--ui-success'], surf),
+              `--ui-success contrast failed for ${label}`
+            ).toBeGreaterThanOrEqual(3.0);
+          }
+
+          // Disabled text stays visibly dimmer than muted text on elevated and panel surfaces
+          expect(
+            getContrastRatio(tokens['--ui-text-disabled'], tokens['--ui-bg-elevated']),
+            `--ui-text-disabled should be dimmer than --ui-text-muted on elevated for ${label}`
+          ).toBeLessThan(getContrastRatio(tokens['--ui-text-muted'], tokens['--ui-bg-elevated']));
+          expect(
+            getContrastRatio(tokens['--ui-text-disabled'], tokens['--ui-bg-panel']),
+            `--ui-text-disabled should be dimmer than --ui-text-muted on panel for ${label}`
+          ).toBeLessThan(getContrastRatio(tokens['--ui-text-muted'], tokens['--ui-bg-panel']));
+        }
+      }
+    }
+  });
+
   it('resolves independent canvas matte modes accurately', () => {
     const dark = resolveAppearanceTokens({
       ...DEFAULT_APPEARANCE_CONFIG,
@@ -568,5 +657,58 @@ describe('.inktheme serialization & strict schema validation', () => {
     expect(sanitized.floatingOpacity).toBe(0.96);
     expect(sanitized.iconStrokeWidth).toBe(1.5);
     expect(sanitized.tokenOverrides).toEqual({ '--ui-bg-panel': '#242424' });
+  });
+
+  it('maps scrollbarSize options to --ui-scrollbar-size tokens, applies data-scrollbar-size, and round-trips in .inktheme', () => {
+    const expectedMap = {
+      slim: '5px',
+      standard: '9px',
+      tablet: '13px',
+      large: '16px',
+    } as const;
+
+    for (const [size, px] of Object.entries(expectedMap)) {
+      const config: AppearanceConfig = {
+        ...DEFAULT_APPEARANCE_CONFIG,
+        scrollbarSize: size as AppearanceConfig['scrollbarSize'],
+      };
+      const resolved = resolveAppearanceTokens(config);
+      expect(resolved.tokens['--ui-scrollbar-size']).toBe(px);
+
+      const styles = new Map<string, string>();
+      const attrs = new Map<string, string>();
+      const element = {
+        style: { setProperty: (k: string, v: string) => styles.set(k, v) },
+        setAttribute: (k: string, v: string) => attrs.set(k, v),
+      } as unknown as HTMLElement;
+      applyAppearanceTokens(element, config);
+      expect(styles.get('--ui-scrollbar-size')).toBe(px);
+      expect(attrs.get('data-scrollbar-size')).toBe(size);
+    }
+
+    // Round-trip tablet scrollbarSize in .inktheme
+    const tabletConfig: AppearanceConfig = {
+      ...DEFAULT_APPEARANCE_CONFIG,
+      scrollbarSize: 'tablet',
+    };
+    const parsed = parseThemePreset(serializeThemePreset(tabletConfig, { name: 'Pen Display' }));
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.preset.appearance.scrollbarSize).toBe('tablet');
+      expect(parsed.warnings).toEqual([]);
+    }
+
+    // Invalid scrollbarSize in .inktheme is strictly rejected like other enum fields
+    const invalidPayload = JSON.stringify({
+      format: INK_THEME_FORMAT_ID,
+      version: INK_THEME_SCHEMA_VERSION,
+      name: 'Invalid Scrollbar',
+      appearance: { scrollbarSize: 'enormous' },
+    });
+    const parsedInvalid = parseThemePreset(invalidPayload);
+    expect(parsedInvalid.ok).toBe(false);
+    if (!parsedInvalid.ok) {
+      expect(parsedInvalid.error).toContain('scrollbarSize');
+    }
   });
 });

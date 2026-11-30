@@ -8,6 +8,7 @@ import { Local3DContainer } from '../Local3DContainer';
 import { GradientOverlay } from '../GradientOverlay';
 import { PenPathOverlay } from '../PenPathOverlay';
 import { QuickShapeOverlay } from '../QuickShapeOverlay';
+import { RemotePeerCursorsOverlay } from './RemotePeerCursorsOverlay';
 import { CanvasAreaProps, formatArtboardTransform } from './types';
 
 export interface CanvasArtboardOverlaysProps {
@@ -31,10 +32,10 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
 }) => {
   const {
     dimensions,
-    zoom,
     peers = [],
+    peerCursorStore,
     activePings = [],
-    remoteDraftCanvasesRef,
+    remoteDraftManager,
     selection = null,
     onDeselect,
     onTransformSelection,
@@ -114,54 +115,23 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
         backgroundImage: 'none',
       }}
     >
-      {/* Remote Peer Live Stroke Draft Overlay Canvases */}
-      {peers.map((peer) => (
-        <canvas
-          key={`peer-canvas-${peer.id}`}
-          ref={(el) => {
-            if (remoteDraftCanvasesRef) {
-              if (el) remoteDraftCanvasesRef.current.set(peer.id, el);
-              else remoteDraftCanvasesRef.current.delete(peer.id);
-            }
-          }}
-          width={dimensions.width}
-          height={dimensions.height}
-          className="absolute inset-0 block pointer-events-none z-15"
-          style={{ imageRendering: zoom > 1 ? 'pixelated' : 'auto' }}
+      {/* Lazy, Viewport-Cropped Bounded Remote Peer Live Stroke Draft Container */}
+      {remoteDraftManager && peers.length > 0 && (
+        <div
+          data-testid="remote-draft-layer"
+          ref={remoteDraftManager.attachContainer}
+          className="absolute inset-0 pointer-events-none z-15"
         />
-      ))}
+      )}
 
-      {/* Remote Peer Ghost Cursors with Nametag Badges */}
-      {peers.map((peer) => {
-        if (peer.x === undefined || peer.y === undefined) return null;
-        return (
-          <div
-            key={`peer-cursor-${peer.id}`}
-            className="absolute pointer-events-none transition-transform duration-75 ease-out z-25 select-none -translate-x-1/2 -translate-y-1/2"
-            style={{
-              left: `${peer.x}px`,
-              top: `${peer.y}px`,
-            }}
-          >
-            {/* Colored Cursor Ring */}
-            <div
-              className="w-3.5 h-3.5 rounded-full border-2 border-white shadow-md animate-in fade-in"
-              style={{ backgroundColor: peer.color }}
-            />
-            {/* Floating Nametag Pill */}
-            <div
-              className="absolute top-4 left-2 px-1.5 py-0.5 rounded text-[10px] font-semibold text-white shadow-lg whitespace-nowrap flex items-center space-x-1 pointer-events-none"
-              style={{
-                backgroundColor: peer.color,
-                transform: `scale(${liveFlipX ? -1 : 1}, ${liveFlipY ? -1 : 1})`,
-              }}
-            >
-              <span>{peer.name}</span>
-              {peer.isDrawing && <span className="w-1.5 h-1.5 rounded-full bg-white animate-pulse" />}
-            </div>
-          </div>
-        );
-      })}
+      {/* Zero-Rerender Remote Peer Ghost Cursors (GPU-composited translate3d + rAF smoothing) */}
+      <RemotePeerCursorsOverlay
+        peers={peers}
+        peerCursorStore={peerCursorStore}
+        navigation={canvasProps.navigation}
+        liveFlipX={liveFlipX}
+        liveFlipY={liveFlipY}
+      />
 
       {/* Canvas Radar Pings */}
       {activePings.map((ping) => (
@@ -357,15 +327,15 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
                   width={geom.width}
                   height={geom.height}
                   fill="none"
-                  stroke="#e5e5e5"
-                  strokeOpacity={0.55}
+                  stroke="var(--ui-accent)"
+                  strokeOpacity={0.65}
                   strokeWidth={1 * invZoom}
                   strokeDasharray={`${4 * invZoom} ${3 * invZoom}`}
                 />
               )}
             </svg>
             <div
-              className="absolute pointer-events-none z-30 px-1.5 py-0.5 rounded bg-[#161616]/90 border border-white/15 text-[#e5e5e5] font-mono text-[10px] whitespace-nowrap"
+              className="absolute pointer-events-none z-30 px-1.5 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-default text-ui-primary shadow-ui-floating font-ui-mono tabular-nums text-[10px] whitespace-nowrap"
               style={{
                 left: `${geom.x2}px`,
                 top: `${geom.y2}px`,

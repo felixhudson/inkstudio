@@ -21,6 +21,7 @@
 
   <!-- Twitter / X / Bluesky Card -->
   <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:site" content="@inkstudio_app">
   <meta name="twitter:title" content="Ink Studio: Free Painting, Comics, and Shared Canvas App">
   <meta name="twitter:description" content="Free desktop painting, comics, and live shared canvas app. No subscriptions, no login, no generative AI.">
   <meta name="twitter:image" content="https://praisesora.github.io/inkstudio/assets/og-preview.jpg">
@@ -48,6 +49,7 @@
 
       <div class="header-actions">
         <a href="https://discord.gg/37dYhgBePe" target="_blank" rel="noopener noreferrer" class="header-link hide-sm" title="Join Discord community">Discord</a>
+        <a href="https://x.com/inkstudio_app" target="_blank" rel="noopener noreferrer" class="header-link hide-sm" title="Follow @inkstudio_app on X (Twitter)">X</a>
         <a href="https://github.com/praisesora/inkstudio" target="_blank" rel="noopener noreferrer" class="header-link hide-sm" title="Source code on GitHub">GitHub</a>
         <a href="#download" id="header-download-btn" class="btn btn-paper btn-sm">Download</a>
       </div>
@@ -111,82 +113,83 @@
         <div class="section-intro-split">
           <h2>Inside the <em>workspace</em></h2>
           <p>
-            Start with a layout matched to oils, manga inking, sketching, or a stripped-down tablet screen,
-            and rearrange panels whenever you want. Click any screenshot to view it full size.
+            Pick a look from dark charcoal and warm sepia to daylight paper, switch between Photoshop,
+            Clip Studio, or distraction-free Focus Mode layouts, and tune surfaces, chrome, and accents live.
+            Click any screenshot to view it full size.
           </p>
         </div>
 
         <div class="tour-shell">
-          <div class="tour-tabs" role="tablist" aria-label="Ink Studio workspace screenshots">
+          <div class="tour-tabs" role="tablist" aria-label="Ink Studio workspace and theme screenshots">
             <button
               type="button"
               class="tour-tab active"
               role="tab"
               aria-selected="true"
-              data-src="./assets/gallery/app-workspace-meri.webp"
-              data-alt="Ink Studio painting workspace with an oil portrait and Loaded Impasto Oil brush selected"
-              data-caption="Default illustration layout with the Loaded Impasto Oil brush, pigment color mixing, and layers."
-            >Oil Painting</button>
+              data-src="./assets/gallery/app-workspace-graphite.webp"
+              data-alt="Ink Studio Graphite Atelier dark workspace with an oil portrait and Loaded Impasto Oil brush selected"
+              data-caption="Graphite Atelier dark studio with Default Illustration panels, brush stroke previews, pigment mixing, and layers."
+            >Graphite Atelier</button>
+            <button
+              type="button"
+              class="tour-tab"
+              role="tab"
+              aria-selected="false"
+              data-src="./assets/gallery/app-workspace-light.webp"
+              data-alt="Ink Studio Warm Paper Light theme with floating Islands chrome, Matcha Celadon accent, and Photoshop Studio layout"
+              data-caption="Warm Paper Light theme with rounded Islands chrome, Matcha accent, top Tool Options Bar, and Photoshop Studio layout."
+            >Warm Paper Light</button>
+            <button
+              type="button"
+              class="tour-tab"
+              role="tab"
+              aria-selected="false"
+              data-src="./assets/gallery/app-appearance-studio.webp"
+              data-alt="Ink Studio live Appearance Studio drawer showing six look presets, OKLCH surface sliders, and pigment accent swatches"
+              data-caption="Live Appearance Studio lets you switch between six calibrated themes and dial brightness, contrast, warmth, and accents in real time."
+            >Appearance Studio</button>
             <button
               type="button"
               class="tour-tab"
               role="tab"
               aria-selected="false"
               data-src="./assets/gallery/app-workspace-sepia.webp"
-              data-alt="Ink Studio painting workspace showing a warm sepia chiaroscuro portrait study"
-              data-caption="Warm portrait study on textured canvas grain with brush size presets and quick sliders on the left."
-            >Warm Study</button>
+              data-alt="Ink Studio Sumi Sepia dark theme with Yellow Ochre accent, Islands chrome, and Clip Studio layout over a chiaroscuro portrait"
+              data-caption="Sumi Sepia warm ink-stone atelier with Yellow Ochre accent, Islands cards, and Clip Studio panel layout."
+            >Sumi Sepia</button>
             <button
               type="button"
               class="tour-tab"
               role="tab"
               aria-selected="false"
-              data-src="./assets/gallery/app-color-sphere.webp"
-              data-alt="Ink Studio showing the floating 3D Color Sphere and live split Color and B/W Navigator over a portrait"
-              data-caption="Floating 3D Color Sphere right beside the canvas, paired with the live Color and B/W split Navigator."
-            >Color Sphere</button>
+              data-src="./assets/gallery/app-focus-mode.webp"
+              data-alt="Ink Studio Focus Mode Atelier HUD on Obsidian OLED with floating Brush Sliders, Color Wheel, and Quick Action Dock over an oil portrait"
+              data-caption="Focus Mode (Tab) on Obsidian OLED clears every docked panel and floats compact Brush Sliders, Color Wheel, and Quick Actions."
+            >Focus Mode</button>
             <button
               type="button"
               class="tour-tab"
               role="tab"
               aria-selected="false"
-              data-src="./assets/gallery/ui-manga.webp"
-              data-alt="Ink Studio Manga workspace showing crisp black and white inked character art with G-Pen and Quick Access panel"
-              data-caption="Manga workspace with G-Pen, Quick Access buttons for flipping and merging, and crisp black ink."
-            >Manga Ink</button>
-            <button
-              type="button"
-              class="tour-tab"
-              role="tab"
-              aria-selected="false"
-              data-src="./assets/gallery/ui-pencil.webp"
-              data-alt="Ink Studio pencil sketching workspace with 6B and 8B graphite sketch"
-              data-caption="Sketching with 6B and 8B graphite pencils, textured paper tooth, and pen tilt shading."
-            >Pencil Sketch</button>
-            <button
-              type="button"
-              class="tour-tab"
-              role="tab"
-              aria-selected="false"
-              data-src="./assets/gallery/app-minimalist-meri.webp"
-              data-alt="Ink Studio Minimalist Tablet workspace with panels collapsed into narrow icon rails"
-              data-caption="Minimalist Tablet layout collapses panels to thin icon strips so your drawing fills the screen."
-            >Tablet View</button>
+              data-src="./assets/gallery/app-workspace-neutral18.webp"
+              data-alt="Ink Studio Studio Neutral 18% mid-grey theme with Vermilion Seal accent and Split Color and B/W Navigator over a crimson portrait"
+              data-caption="Studio Neutral 18% mid-grey surround with Vermilion accent and live Split Color / B&amp;W Navigator for unbiased value judgment."
+            >Neutral 18%</button>
           </div>
 
           <figure class="tour-frame">
             <button type="button" class="tour-zoom" id="tour-zoom-btn" aria-label="Inspect screenshot full size">
               <img
                 id="tour-img"
-                src="./assets/gallery/app-workspace-meri.webp"
-                alt="Ink Studio painting workspace with an oil portrait and Loaded Impasto Oil brush selected"
+                src="./assets/gallery/app-workspace-graphite.webp"
+                alt="Ink Studio Graphite Atelier dark workspace with an oil portrait and Loaded Impasto Oil brush selected"
                 width="1600"
                 height="1000"
                 decoding="async"
               >
             </button>
             <figcaption class="tour-caption-bar">
-              <span id="tour-caption">Default illustration layout with the Loaded Impasto Oil brush, pigment color mixing, and layers.</span>
+              <span id="tour-caption">Graphite Atelier dark studio with Default Illustration panels, brush stroke previews, pigment mixing, and layers.</span>
               <span class="tour-hint">Click to zoom</span>
             </figcaption>
           </figure>
@@ -216,9 +219,9 @@
             >
               <img
                 src="./assets/gallery/app-brush-studio.webp"
-                alt="Ink Studio Brush Studio window showing textured 3D Impasto Bristle Oil strokes mixing blue, yellow, and red on a dark scratchpad"
-                width="1156"
-                height="723"
+                alt="Ink Studio Brush Studio window showing textured 3D Impasto Bristle Oil strokes mixing blue, yellow into green, and red on a dark scratchpad"
+                width="1261"
+                height="788"
                 loading="lazy"
                 decoding="async"
               >
@@ -330,9 +333,9 @@
                     class="mini-pill"
                     role="tab"
                     aria-selected="false"
-                    data-src="./assets/gallery/app-value-crimson.webp"
-                    data-alt="Ink Studio showing crimson portrait with Split Color and Black and White Navigator preview"
-                    data-caption="Check light and dark contrast in real time with the Split Color and B/W Navigator."
+                    data-src="./assets/gallery/app-workspace-neutral18.webp"
+                    data-alt="Ink Studio Studio Neutral 18% workspace showing crimson portrait with Split Color and Black and White Navigator preview"
+                    data-caption="Check light and dark contrast in real time with Studio Neutral 18% and the Split Color and B/W Navigator."
                   >Split B/W Value Check</button>
                 </div>
               </div>
@@ -358,15 +361,15 @@
                 <button
                   type="button"
                   class="zoom-frame"
-                  data-lightbox-src="./assets/gallery/ui-collab.webp"
+                  data-lightbox-src="./assets/gallery/app-collab.webp"
                   data-lightbox-caption="Host a live canvas session with a short P2P room code, a browser web link, or over local Wi-Fi."
                   aria-label="Inspect collaborative drawing window full size"
                 >
                   <img
-                    src="./assets/gallery/ui-collab.webp"
+                    src="./assets/gallery/app-collab.webp"
                     alt="Ink Studio Collaborative Drawing window showing Worldwide P2P Room Code, Web Link Tunnel, and Local Network modes"
-                    width="1184"
-                    height="740"
+                    width="1200"
+                    height="750"
                     loading="lazy"
                     decoding="async"
                   >
@@ -397,14 +400,14 @@
                     type="button"
                     class="zoom-frame"
                     data-switcher-zoom
-                    data-lightbox-src="./assets/gallery/ui-manga.webp"
-                    data-lightbox-caption="Manga Studio workspace with G-Pen, Quick Access strip, frame borders, and screentones."
+                    data-lightbox-src="./assets/gallery/app-manga-studio.webp"
+                    data-lightbox-caption="Manga Studio workspace in Daylight Crisp light mode with G-Pen, Quick Access strip, and live 60 LPI halftone screentone."
                     aria-label="Inspect comic and perspective tools full size"
                   >
                     <img
                       data-switcher-img
-                      src="./assets/gallery/ui-manga.webp"
-                      alt="Ink Studio Manga Studio workspace with inked black and white character"
+                      src="./assets/gallery/app-manga-studio.webp"
+                      alt="Ink Studio Manga Studio workspace in Daylight Crisp theme showing live 60 LPI halftone screentone over a portrait with G-Pen and Quick Access panel"
                       width="1600"
                       height="1000"
                       loading="lazy"
@@ -418,10 +421,10 @@
                     class="mini-pill active"
                     role="tab"
                     aria-selected="true"
-                    data-src="./assets/gallery/ui-manga.webp"
-                    data-alt="Ink Studio Manga Studio workspace with inked black and white character"
-                    data-caption="Manga Studio workspace with G-Pen, Quick Access strip, frame borders, and screentones."
-                  >Manga Studio</button>
+                    data-src="./assets/gallery/app-manga-studio.webp"
+                    data-alt="Ink Studio Manga Studio workspace in Daylight Crisp theme showing live 60 LPI halftone screentone over a portrait with G-Pen and Quick Access panel"
+                    data-caption="Manga Studio workspace in Daylight Crisp light mode with G-Pen, Quick Access strip, and live 60 LPI halftone screentone."
+                  >Manga &amp; Screentones</button>
                   <button
                     type="button"
                     class="mini-pill"
@@ -668,6 +671,7 @@
       </div>
       <div class="footer-links">
         <a href="https://discord.gg/37dYhgBePe" target="_blank" rel="noopener noreferrer">Discord</a>
+        <a href="https://x.com/inkstudio_app" target="_blank" rel="noopener noreferrer">X (Twitter)</a>
         <a href="https://github.com/praisesora/inkstudio" target="_blank" rel="noopener noreferrer">GitHub</a>
         <a href="https://github.com/praisesora/inkstudio/releases" target="_blank" rel="noopener noreferrer">Releases</a>
         <a href="https://github.com/praisesora/inkstudio/issues" target="_blank" rel="noopener noreferrer">Issues</a>

@@ -266,18 +266,21 @@ export function validateIncomingRemoteMutation(
   }
 
   if (msg.type === 'LAYER_TREE_SYNC') {
-    const incomingIds = new Set(msg.layers.map((l) => l.id));
+    const incomingById = new Map(msg.layers.map((l) => [l.id, l]));
+    const removedIds = new Set(msg.removedLayerIds || []);
     for (const existing of currentLayers) {
-      if (!incomingIds.has(existing.id)) {
-        const delCheck = canDeleteLayer(existing.id, currentLayers, senderId, senderRole);
-        if (!delCheck.allowed) return delCheck;
-      } else {
-        const next = msg.layers.find((l) => l.id === existing.id);
-        if (next && isLayerLockedByOther(existing, senderId, senderRole)) {
-          // Reject unlocking or modifying locked layer owned by someone else
-          if (!peerIdEquals(next.reservedByPeerId, existing.reservedByPeerId)) {
-            return { allowed: false, reason: 'Cannot unlock another user layer' };
-          }
+      const next = incomingById.get(existing.id);
+      if (!next) {
+        // Conflict-safe LAYER_TREE_SYNC only deletes layers explicitly listed in removedLayerIds;
+        // concurrently-added layers omitted by a peer's reorder are preserved by mergeRemoteLayerTree.
+        if (removedIds.has(existing.id)) {
+          const delCheck = canDeleteLayer(existing.id, currentLayers, senderId, senderRole);
+          if (!delCheck.allowed) return delCheck;
+        }
+      } else if (isLayerLockedByOther(existing, senderId, senderRole)) {
+        // Reject unlocking a locked layer owned by someone else
+        if (!peerIdEquals(next.reservedByPeerId, existing.reservedByPeerId)) {
+          return { allowed: false, reason: 'Cannot unlock another user layer' };
         }
       }
     }

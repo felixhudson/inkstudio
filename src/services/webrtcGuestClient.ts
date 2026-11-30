@@ -1,11 +1,17 @@
+import { CollabIceCandidateType } from '../types/multiplayer';
 import {
   ChunkReassembler,
+  CollabSendOptions,
+  DataChannelSendQueue,
   ICollabTransport,
-  sendFramedOverDataChannel,
+  encodeTransportFrames,
+  isEphemeralWireBinary,
+  queryPeerConnectionIceCandidateType,
 } from './collabTransport';
 import {
   buildIceServers,
   WEBRTC_DATACHANNEL_LABEL,
+  WEBRTC_EPHEMERAL_DATACHANNEL_LABEL,
   WebRtcTurnConfig,
 } from './webrtcHostHub';
 import {
@@ -21,14 +27,21 @@ export interface WebRtcGuestClientOptions {
   customSignalingUrl?: string;
   signalingClient?: ISignalingClient;
   connectTimeoutMs?: number;
+  bufferedAmountLowThreshold?: number;
+  ephemeralSoftLimit?: number;
+  reliableHighWaterMark?: number;
+  reliableQueueHardLimit?: number;
 }
 
 /**
  * WebRTC Star-Topology Guest Client.
  *
  * Exchanges SDP offer/answer & ICE via the pluggable zero-cost signaling client,
- * then opens a reliable ordered RTCDataChannel carrying 48 KB framed JSON + binary
- * packets directly to/from the Host Hub.
+ * then opens dual RTCDataChannels to the Host Hub:
+ *  - `inkstudio-collab`: ordered reliable channel for tiles, masks, layers, strokes, and chat
+ *  - `inkstudio-collab-ephemeral`: optional unordered unreliable channel (`maxRetransmits: 0`)
+ *    for low-latency cursors and follow-camera updates (falling back seamlessly to reliable
+ *    if the remote peer only supports a single channel).
  */
 export class WebRtcGuestClient implements ICollabTransport {
   public readonly kind = 'webrtc-guest' as const;
@@ -38,10 +51,13 @@ export class WebRtcGuestClient implements ICollabTransport {
   private readonly iceServers: RTCIceServer[];
   private readonly connectTimeoutMs: number;
   private readonly signaling: ISignalingClient;
+  private readonly sender: DataChannelSendQueue;
 
   private pc: RTCPeerConnection | null = null;
   private dc: RTCDataChannel | null = null;
+  private ephemeralDc: RTCDataChannel | null = null;
   private reassembler = new ChunkReassembler();
+  private ephemeralReassembler = new ChunkReassembler({ maxInflight: 16, timeoutMs: 5_000 });
   private remoteDescSet = false;
   private pendingIce: RTCIceCandidateInit[] = [];
   private localIceCandidates: NonNullable<SignalingEnvelope['candidate']>[] = [];
@@ -65,6 +81,15 @@ export class WebRtcGuestClient implements ICollabTransport {
     this.peerId = options.peerId;
     this.iceServers = buildIceServers(options.turnConfig);
     this.connectTimeoutMs = options.connectTimeoutMs ?? 20_000;
+    this.sender = new DataChannelSendQueue({
+      bufferedAmountLowThreshold: options.bufferedAmountLowThreshold,
+      ephemeralSoftLimit: options.ephemeralSoftLimit,
+      reliableHighWaterMark: options.reliableHighWaterMark,
+      reliableQueueHardLimit: options.reliableQueueHardLimit,
+      onOverflow: (reason) => {
+        this.emitCloseOnce(reason);
+      },
+    });
     this.signaling =
       options.signalingClient ??
       createSignalingClient({
@@ -136,15 +161,7 @@ export class WebRtcGuestClient implements ICollabTransport {
       const pc = new RTCPeerConnection({ iceServers: this.iceServers });
       this.pc = pc;
 
-      const dc = pc.createDataChannel(WEBRTC_DATACHANNEL_LABEL, { ordered: true });
-      dc.binaryType = 'arraybuffer';
-      this.dc = dc;
-
-      dc.onopen = () => {
-        settleResolve();
-      };
-
-      dc.onmessage = async (msgEv) => {
+      const wireOnMessage = (reassembler: ChunkReassembler) => async (msgEv: MessageEvent) => {
         if (this.closed) return;
         try {
           const rawBuf =
@@ -155,7 +172,7 @@ export class WebRtcGuestClient implements ICollabTransport {
                 : null;
           if (!rawBuf) return;
 
-          const assembled = this.reassembler.pushFrame(rawBuf);
+          const assembled = reassembler.pushFrame(rawBuf);
           if (!assembled) return;
 
           if (assembled.kind === 'text') {
@@ -167,6 +184,50 @@ export class WebRtcGuestClient implements ICollabTransport {
           // drop malformed frame
         }
       };
+
+      // Open optional unordered/unreliable ephemeral channel first so legacy single-channel
+      // hosts/mocks that only retain the latest channel still bind to the reliable channel.
+      let ephemeralDc: RTCDataChannel | null = null;
+      try {
+        const candidate = pc.createDataChannel(WEBRTC_EPHEMERAL_DATACHANNEL_LABEL, {
+          ordered: false,
+          maxRetransmits: 0,
+        });
+        if (candidate) {
+          candidate.binaryType = 'arraybuffer';
+          ephemeralDc = candidate;
+        }
+      } catch {
+        ephemeralDc = null;
+      }
+
+      const dc = pc.createDataChannel(WEBRTC_DATACHANNEL_LABEL, { ordered: true });
+      dc.binaryType = 'arraybuffer';
+      this.dc = dc;
+      this.sender.attachReliableChannel(dc);
+
+      if (ephemeralDc && ephemeralDc !== dc) {
+        this.ephemeralDc = ephemeralDc;
+        this.sender.attachEphemeralChannel(ephemeralDc);
+        ephemeralDc.onmessage = wireOnMessage(this.ephemeralReassembler);
+
+        // Ephemeral channel failures/closes never tear down the session — fall back to reliable
+        const detachEphemeral = () => {
+          if (this.ephemeralDc === ephemeralDc) {
+            this.ephemeralDc = null;
+            this.sender.detachEphemeralChannel();
+            this.ephemeralReassembler.clear();
+          }
+        };
+        ephemeralDc.onclose = detachEphemeral;
+        ephemeralDc.onerror = detachEphemeral;
+      }
+
+      dc.onopen = () => {
+        settleResolve();
+      };
+
+      dc.onmessage = wireOnMessage(this.reassembler);
 
       dc.onclose = () => {
         if (!settled) {
@@ -349,18 +410,42 @@ export class WebRtcGuestClient implements ICollabTransport {
     return !this.closed && this.dc !== null && this.dc.readyState === 'open';
   }
 
+  public hasOpenEphemeralChannel(): boolean {
+    return !this.closed && this.sender.hasOpenEphemeralChannel();
+  }
+
   public getBufferedAmount(): number {
-    return this.dc && this.dc.readyState === 'open' ? this.dc.bufferedAmount || 0 : 0;
+    return this.closed ? 0 : this.sender.getTotalBufferedAmount();
   }
 
-  public sendText(text: string): void {
-    if (!this.dc || this.dc.readyState !== 'open') return;
-    sendFramedOverDataChannel(this.dc, 'text', text, this.allocMessageId);
+  public getDroppedEphemeralCount(): number {
+    return this.sender.getDroppedEphemeralCount();
   }
 
-  public sendBinary(data: ArrayBuffer | Uint8Array): void {
-    if (!this.dc || this.dc.readyState !== 'open') return;
-    sendFramedOverDataChannel(this.dc, 'binary', data, this.allocMessageId);
+  public async getActiveIceCandidateType(): Promise<CollabIceCandidateType | null> {
+    if (this.closed) return null;
+    return queryPeerConnectionIceCandidateType(this.pc);
+  }
+
+  public sendText(text: string, options?: CollabSendOptions): void {
+    if (!this.isOpen()) return;
+    try {
+      const frames = encodeTransportFrames('text', text, this.allocMessageId());
+      this.sender.sendFrames(frames, Boolean(options?.ephemeral));
+    } catch {
+      // ignore encode failure on oversized payload
+    }
+  }
+
+  public sendBinary(data: ArrayBuffer | Uint8Array, options?: CollabSendOptions): void {
+    if (!this.isOpen()) return;
+    try {
+      const ephemeral = options?.ephemeral ?? isEphemeralWireBinary(data);
+      const frames = encodeTransportFrames('binary', data, this.allocMessageId());
+      this.sender.sendFrames(frames, ephemeral);
+    } catch {
+      // ignore encode failure on oversized payload
+    }
   }
 
   public onTextMessage(handler: (text: string) => void): () => void {
@@ -414,7 +499,22 @@ export class WebRtcGuestClient implements ICollabTransport {
     this.unsubSignaling?.();
     this.unsubSignaling = null;
     this.signaling.close();
+    this.sender.dispose();
     this.reassembler.clear();
+    this.ephemeralReassembler.clear();
+
+    try {
+      if (this.ephemeralDc) {
+        this.ephemeralDc.onopen = null;
+        this.ephemeralDc.onmessage = null;
+        this.ephemeralDc.onclose = null;
+        this.ephemeralDc.onerror = null;
+        this.ephemeralDc.close();
+      }
+    } catch {
+      // ignore
+    }
+    this.ephemeralDc = null;
 
     try {
       if (this.dc) {

@@ -22,6 +22,9 @@ export interface RecentDocument {
   lastOpened: number; // unix timestamp ms
   isStarred: boolean;
   fileType?: string;
+  width?: number;
+  height?: number;
+  dpi?: number;
   isSaved?: boolean;
   handle?: FileSystemFileHandleLike;
 }

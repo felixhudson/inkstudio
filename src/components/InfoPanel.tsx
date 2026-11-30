@@ -172,23 +172,23 @@ export const InfoPanel: React.FC<InfoPanelProps> = React.memo(
       <div
         data-testid="info-panel"
         data-theme-preset={themePreset}
-        className="flex flex-col h-full min-h-0 overflow-y-auto no-scrollbar select-none bg-[#202020] text-[#e5e5e5] p-2 gap-2 text-[11px]"
+        className="flex flex-col h-full min-h-0 overflow-y-auto no-scrollbar select-none bg-ui-panel text-ui-primary p-2 gap-2 text-[11px]"
       >
         {/* Clean Automatic Artwork Time Counter (Text-Only, No Manual Controls) */}
         <section
           data-testid="info-work-time-section"
           data-status={timeSnap.status}
-          className="rounded-md bg-[#181818] border border-white/[0.06] px-2 py-1.5 flex flex-col gap-1"
+          className="rounded-ui-md bg-ui-input border border-ui-subtle px-2 py-1.5 flex flex-col gap-1"
           title="Automatically tracks active time spent drawing and editing this artwork"
         >
           <div className="flex items-center justify-between gap-2">
-            <span className="flex items-center gap-1 text-[10px] text-[#8a8a8a]">
-              <Clock className="w-3 h-3 text-[#7a7a7a]" />
+            <span className="flex items-center gap-1 text-[10px] text-ui-muted">
+              <Clock className="w-3 h-3 text-ui-icon-muted" />
               <span>Work Time</span>
             </span>
             <span
               data-testid="info-work-time-hm"
-              className="font-mono tabular-nums text-[10px] text-[#8a8a8a]"
+              className="font-ui-mono tabular-nums text-[10px] text-ui-muted"
             >
               {formatWorkTimeHoursMinutes(timeSnap.accumulatedMs)}
             </span>
@@ -197,13 +197,13 @@ export const InfoPanel: React.FC<InfoPanelProps> = React.memo(
           <div className="flex items-baseline justify-between gap-2">
             <span
               data-testid="info-work-time-clock"
-              className="font-mono tabular-nums text-[15px] leading-tight font-medium text-[#f0f0f0] tracking-tight"
+              className="font-ui-mono tabular-nums text-[15px] leading-tight font-medium text-ui-primary tracking-tight"
             >
               {formatWorkTimeClock(timeSnap.accumulatedMs)}
             </span>
             <span
               data-testid="info-session-time"
-              className="font-mono tabular-nums text-[10px] text-[#7a7a7a]"
+              className="font-ui-mono tabular-nums text-[10px] text-ui-muted"
               title="Time spent in the current session"
             >
               Session {formatWorkTimeClock(timeSnap.sessionMs)}
@@ -212,110 +212,110 @@ export const InfoPanel: React.FC<InfoPanelProps> = React.memo(
         </section>
 
         {/* CSP-Style Cursor Coordinates & Active Color */}
-        <section className="rounded-md bg-[#181818] border border-white/[0.06] p-2 flex flex-col gap-1.5">
-          <div className="flex items-center justify-between text-[10px] text-[#8a8a8a]">
+        <section className="rounded-ui-md bg-ui-input border border-ui-subtle p-2 flex flex-col gap-1.5">
+          <div className="flex items-center justify-between text-[10px] text-ui-muted">
             <div className="flex items-center gap-1 uppercase tracking-wider font-medium">
-              <Crosshair className="w-3 h-3 text-[#7a7a7a]" />
+              <Crosshair className="w-3 h-3 text-ui-icon-muted" />
               <span>Cursor</span>
             </div>
-            <span className="font-mono tabular-nums text-[#9a9a9a]">
-              P: <span ref={pressureRef} className="text-[#d4d4d4]">0%</span>
+            <span className="font-ui-mono tabular-nums text-ui-muted">
+              P: <span ref={pressureRef} className="text-ui-primary">0%</span>
             </span>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 font-mono tabular-nums text-[10px]">
-            <div className="flex items-center justify-between px-1.5 py-0.5 rounded bg-[#222222] border border-white/[0.04]">
-              <span className="text-[#7a7a7a]">X</span>
-              <span ref={posXRef} data-testid="info-cursor-x" className="text-[#e5e5e5]">
+          <div className="grid grid-cols-2 gap-1.5 font-ui-mono tabular-nums text-[10px]">
+            <div className="flex items-center justify-between px-1.5 py-0.5 rounded-ui-xs bg-ui-panel border border-ui-subtle">
+              <span className="text-ui-muted">X</span>
+              <span ref={posXRef} data-testid="info-cursor-x" className="text-ui-primary">
                 —
               </span>
             </div>
-            <div className="flex items-center justify-between px-1.5 py-0.5 rounded bg-[#222222] border border-white/[0.04]">
-              <span className="text-[#7a7a7a]">Y</span>
-              <span ref={posYRef} data-testid="info-cursor-y" className="text-[#e5e5e5]">
+            <div className="flex items-center justify-between px-1.5 py-0.5 rounded-ui-xs bg-ui-panel border border-ui-subtle">
+              <span className="text-ui-muted">Y</span>
+              <span ref={posYRef} data-testid="info-cursor-y" className="text-ui-primary">
                 —
               </span>
             </div>
           </div>
 
           {/* Active Color RGB / HSV */}
-          <div className="flex items-center gap-2 pt-1 border-t border-white/[0.05]">
+          <div className="flex items-center gap-2 pt-1 border-t border-ui-subtle">
             <div
-              className="w-6 h-6 rounded border border-white/[0.15] shrink-0 shadow-inner"
+              className="w-6 h-6 rounded-ui-xs border border-ui-default shrink-0 shadow-inner"
               style={{ backgroundColor: colorBreakdown.hex }}
               title={`Active Color: ${colorBreakdown.hex}`}
             />
-            <div className="flex-1 min-w-0 grid grid-cols-2 gap-x-2 gap-y-0.5 font-mono tabular-nums text-[10px]">
+            <div className="flex-1 min-w-0 grid grid-cols-2 gap-x-2 gap-y-0.5 font-ui-mono tabular-nums text-[10px]">
               <div className="flex justify-between">
-                <span className="text-[#7a7a7a]">R</span>
-                <span className="text-[#d4d4d4]">{colorBreakdown.rgb.r}</span>
+                <span className="text-ui-muted">R</span>
+                <span className="text-ui-primary">{colorBreakdown.rgb.r}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#7a7a7a]">H</span>
-                <span className="text-[#d4d4d4]">{colorBreakdown.hsv.h}°</span>
+                <span className="text-ui-muted">H</span>
+                <span className="text-ui-primary">{colorBreakdown.hsv.h}°</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#7a7a7a]">G</span>
-                <span className="text-[#d4d4d4]">{colorBreakdown.rgb.g}</span>
+                <span className="text-ui-muted">G</span>
+                <span className="text-ui-primary">{colorBreakdown.rgb.g}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#7a7a7a]">S</span>
-                <span className="text-[#d4d4d4]">{colorBreakdown.hsv.s}%</span>
+                <span className="text-ui-muted">S</span>
+                <span className="text-ui-primary">{colorBreakdown.hsv.s}%</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#7a7a7a]">B</span>
-                <span className="text-[#d4d4d4]">{colorBreakdown.rgb.b}</span>
+                <span className="text-ui-muted">B</span>
+                <span className="text-ui-primary">{colorBreakdown.rgb.b}</span>
               </div>
               <div className="flex justify-between">
-                <span className="text-[#7a7a7a]">V</span>
-                <span className="text-[#d4d4d4]">{colorBreakdown.hsv.v}%</span>
+                <span className="text-ui-muted">V</span>
+                <span className="text-ui-primary">{colorBreakdown.hsv.v}%</span>
               </div>
             </div>
           </div>
         </section>
 
         {/* Canvas & Memory Info (CSP Info Palette Style) */}
-        <section className="rounded-md bg-[#181818] border border-white/[0.06] p-2 flex flex-col gap-1">
+        <section className="rounded-ui-md bg-ui-input border border-ui-subtle p-2 flex flex-col gap-1">
           <div className="flex items-center justify-between text-[10px]">
-            <span className="text-[#8a8a8a]">Canvas</span>
-            <span className="font-mono tabular-nums text-[#d4d4d4]">
+            <span className="text-ui-muted">Canvas</span>
+            <span className="font-ui-mono tabular-nums text-ui-primary">
               {dimensions.width} × {dimensions.height} px
             </span>
           </div>
           <div className="flex items-center justify-between text-[10px]">
-            <span className="text-[#8a8a8a]">Resolution</span>
-            <span className="font-mono tabular-nums text-[#d4d4d4]">
+            <span className="text-ui-muted">Resolution</span>
+            <span className="font-ui-mono tabular-nums text-ui-primary">
               {dimensions.dpi ?? 300} dpi · {formatColorModeLabel(colorMode)}
             </span>
           </div>
           <div className="flex items-center justify-between text-[10px]">
-            <span className="text-[#8a8a8a] flex items-center gap-1">
-              <Layers className="w-2.5 h-2.5 text-[#7a7a7a]" />
+            <span className="text-ui-muted flex items-center gap-1">
+              <Layers className="w-2.5 h-2.5 text-ui-icon-muted" />
               <span>Layers</span>
             </span>
-            <span className="font-mono tabular-nums text-[#d4d4d4]">
+            <span className="font-ui-mono tabular-nums text-ui-primary">
               {visibleLayerCount} / {layers.length}
             </span>
           </div>
           <div className="flex items-center justify-between text-[10px]">
-            <span className="text-[#8a8a8a] flex items-center gap-1">
-              <Monitor className="w-2.5 h-2.5 text-[#7a7a7a]" />
+            <span className="text-ui-muted flex items-center gap-1">
+              <Monitor className="w-2.5 h-2.5 text-ui-icon-muted" />
               <span>Engine</span>
             </span>
-            <span className="font-mono tabular-nums text-[#d4d4d4]">
+            <span className="font-ui-mono tabular-nums text-ui-primary">
               {memoryStats.backend === 'webgl2'
                 ? `WebGL2${memoryStats.vramMb > 0 ? ` · ${memoryStats.vramMb} MB` : ''}`
                 : 'Canvas 2D (CPU)'}
             </span>
           </div>
-          <div className="flex flex-col gap-1 pt-1 mt-0.5 border-t border-white/[0.05]">
+          <div className="flex flex-col gap-1 pt-1 mt-0.5 border-t border-ui-subtle">
             <div className="flex items-center justify-between text-[10px]">
-              <span className="text-[#8a8a8a] flex items-center gap-1">
-                <Cpu className="w-2.5 h-2.5 text-[#7a7a7a]" />
+              <span className="text-ui-muted flex items-center gap-1">
+                <Cpu className="w-2.5 h-2.5 text-ui-icon-muted" />
                 <span>Tile RAM</span>
               </span>
               <div className="flex items-center gap-1.5">
-                <span className="font-mono tabular-nums text-[#d4d4d4]">
+                <span className="font-ui-mono tabular-nums text-ui-primary">
                   {memoryStats.usedMb} / {memoryStats.budgetMb} MB
                 </span>
                 <button
@@ -328,19 +328,20 @@ export const InfoPanel: React.FC<InfoPanelProps> = React.memo(
                         : 'Memory & GPU caches flushed'
                     );
                   }}
-                  className="p-0.5 rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-white/10 transition-colors cursor-pointer"
+                  className="p-0.5 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
                   title="Purge Tile, Undo & GPU Caches"
                 >
                   <Trash2 className="w-2.5 h-2.5" />
                 </button>
               </div>
             </div>
-            <div className="w-full h-1 rounded-full bg-white/[0.08] overflow-hidden">
+            <div className="w-full h-1 rounded-full bg-ui-control overflow-hidden">
               <div
-                className="h-full rounded-full transition-all duration-300"
+                className={`h-full rounded-full transition-all duration-300 ${
+                  memPercent > 85 ? 'bg-ui-danger' : 'bg-ui-accent'
+                }`}
                 style={{
                   width: `${memPercent}%`,
-                  backgroundColor: memPercent > 85 ? '#f43f5e' : 'var(--accent)',
                 }}
               />
             </div>

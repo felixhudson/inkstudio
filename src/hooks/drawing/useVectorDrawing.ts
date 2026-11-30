@@ -219,7 +219,7 @@ export function commitVectorStrokeOrErase({
     undefined,
     { before: prevStrokes, after: updatedStrokes },
     undefined,
-    strokeId || undefined
+    newStroke.id
   );
 
   return newStroke;

@@ -1,6 +1,15 @@
 import React, { useEffect, useRef } from 'react';
-import { ToolType, BrushSettings, CanvasColorMode, SoftProofSettings, CmykStandard } from '../types/editor';
+import { Contrast } from 'lucide-react';
+import {
+  ToolType,
+  BrushSettings,
+  CanvasColorMode,
+  CanvasDimensions,
+  SoftProofSettings,
+  CmykStandard,
+} from '../types/editor';
 import { ThemePreset } from '../types/settings';
+import { DEFAULT_STATUS_BAR_MODULES, StatusBarModulesConfig } from '../types/workspace';
 import { formatZoomPercent } from '../hooks/useCanvasNavigation';
 import { formatRotationDegrees } from '../utils/canvasUtils';
 
@@ -15,6 +24,7 @@ interface StatusBarProps {
   currentPressure?: number;
   tool: ToolType;
   brushSettings: BrushSettings;
+  dimensions?: CanvasDimensions;
   zoom: number;
   rotation: number;
   onResetRotation: () => void;
@@ -22,6 +32,7 @@ interface StatusBarProps {
   colorMode?: CanvasColorMode;
   showCursorCoordinates?: boolean;
   showPressureInStatusBar?: boolean;
+  modules?: Partial<StatusBarModulesConfig>;
   hasOpenDocument?: boolean;
   themePreset?: ThemePreset;
   softProofSettings?: SoftProofSettings;
@@ -32,6 +43,7 @@ interface StatusBarProps {
 export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   tool,
   brushSettings,
+  dimensions,
   zoom,
   rotation,
   onResetRotation,
@@ -39,6 +51,7 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   colorMode = 'color',
   showCursorCoordinates = true,
   showPressureInStatusBar = true,
+  modules,
   hasOpenDocument = true,
   themePreset: _themePreset = 'modern',
   softProofSettings,
@@ -48,6 +61,13 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   const posTextRef = useRef<HTMLSpanElement>(null);
   const pressureBarRef = useRef<HTMLDivElement>(null);
   const pressureTextRef = useRef<HTMLSpanElement>(null);
+
+  const resolvedModules: StatusBarModulesConfig = {
+    ...DEFAULT_STATUS_BAR_MODULES,
+    ...modules,
+  };
+  const showCoords = showCursorCoordinates && resolvedModules.cursorCoords;
+  const showPressure = showPressureInStatusBar && resolvedModules.pressureMeter;
 
   useEffect(() => {
     let animId: number;
@@ -59,7 +79,12 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
       animId = requestAnimationFrame(() => {
         if (!latestDetail) return;
         if (posTextRef.current) {
-          if (latestDetail.x !== null && latestDetail.y !== null && latestDetail.x !== undefined && latestDetail.y !== undefined) {
+          if (
+            latestDetail.x !== null &&
+            latestDetail.y !== null &&
+            latestDetail.x !== undefined &&
+            latestDetail.y !== undefined
+          ) {
             posTextRef.current.textContent = `${latestDetail.x}, ${latestDetail.y}px`;
           } else {
             posTextRef.current.textContent = '— , —';
@@ -83,129 +108,184 @@ export const StatusBar: React.FC<StatusBarProps> = React.memo(({
   return (
     <footer
       data-testid="status-bar"
+      data-chrome-bar="status"
       data-theme-preset="modern"
-      className="h-7 bg-[#1a1a1a] border-t border-white/[0.06] px-3 text-white/70 flex items-center justify-between text-xs select-none z-20 shrink-0"
+      className="h-7 bg-ui-header border-t border-ui-subtle px-2.5 text-ui-secondary flex items-center justify-between gap-2 text-xs select-none z-20 shrink-0 overflow-x-auto no-scrollbar"
     >
-        {/* Tool & Smoothing Status */}
-        <div className="flex items-center space-x-2">
-          <div className="bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md flex items-center space-x-2">
-            <span className="text-white capitalize font-medium text-[11px]">{tool}</span>
-            <span className="text-white/20">|</span>
+      {/* Left Cluster: Tool Info, Canvas Info & Value Check */}
+      <div className="flex items-center gap-1.5 shrink-0">
+        {resolvedModules.toolInfo && (
+          <div
+            data-testid="status-module-tool-info"
+            className="bg-ui-input border border-ui-subtle px-2 py-0.5 rounded-ui-sm flex items-center gap-1.5"
+          >
+            <span className="text-ui-primary capitalize font-medium text-[11px]">{tool}</span>
+            <span className="text-ui-disabled">|</span>
+            <span className="text-[10px] font-ui-mono text-ui-secondary">
+              {brushSettings.smoothing ? 'Bézier' : 'Direct'}
+            </span>
+            <span className="text-ui-disabled">|</span>
+            <span className="text-ui-accent font-ui-mono tabular-nums text-[10px]">
+              Stab: {brushSettings.stabilization ?? 0}
+            </span>
+          </div>
+        )}
+
+        {resolvedModules.canvasInfo && (
+          <div
+            data-testid="status-module-canvas-info"
+            className="bg-ui-input border border-ui-subtle px-2 py-0.5 rounded-ui-sm flex items-center gap-1.5 font-ui-mono tabular-nums text-[10px]"
+          >
             {hasOpenDocument ? (
               <>
+                {dimensions && (
+                  <>
+                    <span className="text-ui-primary" title="Canvas Dimensions">
+                      {dimensions.width}×{dimensions.height}px
+                    </span>
+                    {dimensions.dpi ? (
+                      <span className="text-ui-muted">{dimensions.dpi}dpi</span>
+                    ) : null}
+                    <span className="text-ui-disabled">|</span>
+                  </>
+                )}
                 <span
-                  className={`font-mono text-[10px] font-medium ${
+                  className={`font-medium ${
                     colorMode === 'monochrome'
-                      ? 'text-amber-400'
+                      ? 'text-ui-warning'
                       : colorMode === 'grayscale'
-                      ? 'text-slate-300'
-                      : 'text-[var(--modern-accent)]'
+                        ? 'text-ui-secondary'
+                        : 'text-ui-accent'
                   }`}
                   title={`Active Document Color Mode: ${colorMode}`}
                 >
-                  {colorMode === 'monochrome' ? '1-bit Manga' : colorMode === 'grayscale' ? 'Grayscale' : 'Color RGB'}
+                  {colorMode === 'monochrome'
+                    ? '1-bit Manga'
+                    : colorMode === 'grayscale'
+                      ? 'Grayscale'
+                      : 'Color RGB'}
                 </span>
                 {softProofSettings?.enabled && (
                   <>
-                    <span className="text-white/20">|</span>
+                    <span className="text-ui-disabled">|</span>
                     <span
-                      className="text-cyan-400 font-mono text-[10px] font-medium"
+                      className="text-ui-accent font-medium"
                       title={`CMYK Soft Proofing: ${softProofSettings.standard}${softProofSettings.gamutWarning ? ' (Gamut Warning ON)' : ''}`}
                     >
                       [CMYK Proof: {CMYK_STANDARD_LABELS[softProofSettings.standard] || 'US Web Coated'}]
                     </span>
                   </>
                 )}
-                {valueCheckEnabled && (
-                  <>
-                    <span className="text-white/20">|</span>
-                    <button
-                      type="button"
-                      data-testid="status-value-check-badge"
-                      onClick={onToggleValueCheck}
-                      className="text-[var(--modern-accent)] hover:text-white font-mono text-[10px] font-medium cursor-pointer transition-colors"
-                      title="1-Click Value Check (Live B/W Tone Check) is ON — Click or press Shift+Y to disable"
-                    >
-                      [Value Check: B/W]
-                    </button>
-                  </>
-                )}
               </>
             ) : (
-              <span className="text-white/30 italic text-[10px]">No active document</span>
+              <span className="text-ui-disabled italic">No active document</span>
             )}
-            <span className="text-white/20">|</span>
-            <span className="text-[10px] font-mono text-white/60">
-              {brushSettings.smoothing ? 'Bézier' : 'Direct'}
-            </span>
-            <span className="text-white/20">|</span>
-            <span className="text-[var(--modern-accent)] font-mono text-[10px]">
-              Stab: {brushSettings.stabilization ?? 0}
-            </span>
           </div>
-        </div>
+        )}
 
-        {/* Real-time Pointer Stats */}
-        <div className="flex items-center space-x-2 font-mono text-xs">
-          {/* Coordinates */}
-          {showCursorCoordinates && (
-            <div className="bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md flex items-center space-x-1.5">
-              <span className="text-white/40 text-[10px]">Pos:</span>
-              <span ref={posTextRef} className="text-white/90 text-[11px]">
-                — , —
-              </span>
-            </div>
-          )}
-
-          {/* Stylus Pressure Bar */}
-          {showPressureInStatusBar && (
-            <div className="bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md flex items-center space-x-2">
-              <span className="text-white/40 text-[10px]">Pressure:</span>
-              <div className="w-14 h-1.5 bg-white/10 rounded-full overflow-hidden">
-                <div
-                  ref={pressureBarRef}
-                  className="h-full bg-[var(--modern-accent)] transition-all duration-75"
-                  style={{ width: `0%` }}
-                />
-              </div>
-              <span ref={pressureTextRef} className="w-7 text-right text-white/80 text-[10px]">0%</span>
-            </div>
-          )}
-
-          {/* Rotation */}
-          <div
-            onClick={hasOpenDocument ? onResetRotation : undefined}
-            onDoubleClick={hasOpenDocument ? onResetRotation : undefined}
-            className={`bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md flex items-center space-x-1.5 ${
-              hasOpenDocument ? 'cursor-pointer hover:bg-white/[0.08] text-white/90 hover:text-white' : 'opacity-40 pointer-events-none'
-            }`}
-            title="Canvas Rotation (Click or Double-click to Reset 0°)"
-          >
-            <span className="text-white/40 text-[10px]">Angle:</span>
-            <span className="text-white/90 font-medium text-[11px]">{hasOpenDocument ? formatRotationDegrees(rotation) : '0°'}</span>
-          </div>
-
-          {/* Zoom */}
-          <div
-            onClick={hasOpenDocument ? onResetZoomTo100 : undefined}
-            className={`bg-white/[0.04] border border-white/[0.06] px-2 py-0.5 rounded-md flex items-center space-x-1.5 ${
-              hasOpenDocument
-                ? onResetZoomTo100
-                  ? 'cursor-pointer hover:bg-white/[0.08] text-white/90 hover:text-white'
-                  : ''
-                : 'opacity-40 pointer-events-none'
+        {resolvedModules.valueCheck && hasOpenDocument && (valueCheckEnabled || onToggleValueCheck) && (
+          <button
+            type="button"
+            data-testid={valueCheckEnabled ? 'status-value-check-badge' : 'status-value-check-toggle'}
+            aria-pressed={valueCheckEnabled}
+            onClick={onToggleValueCheck}
+            className={`px-2 py-0.5 rounded-ui-sm border font-ui-mono text-[10px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+              valueCheckEnabled
+                ? 'bg-ui-control-active border-ui-accent-border text-ui-accent hover:text-ui-primary'
+                : 'bg-ui-input border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
             title={
-              onResetZoomTo100
-                ? 'Canvas Zoom Level (Click to Reset to 100% — Ctrl+1)'
-                : 'Canvas Zoom Level'
+              valueCheckEnabled
+                ? '1-Click Value Check (Live B/W Tone Check) is ON — Click or press Shift+Y to disable'
+                : '1-Click Value Check (Shift+Y) — Toggle Live B/W Tone Preview'
             }
           >
-            <span className="text-white/40 text-[10px]">Zoom:</span>
-            <span className="text-white/90 font-medium text-[11px]">{hasOpenDocument ? formatZoomPercent(zoom) : '—'}</span>
+            <Contrast className="w-3 h-3 shrink-0" />
+            <span>{valueCheckEnabled ? '[Value Check: B/W]' : 'Value'}</span>
+          </button>
+        )}
+      </div>
+
+      {/* Right Cluster: Pointer Stats, Rotation & Zoom */}
+      <div className="flex items-center gap-1.5 font-ui-mono tabular-nums text-xs shrink-0">
+        {/* Coordinates */}
+        {showCoords && (
+          <div
+            data-testid="status-module-cursor-coords"
+            className="bg-ui-input border border-ui-subtle px-2 py-0.5 rounded-ui-sm flex items-center gap-1.5"
+          >
+            <span className="text-ui-muted text-[10px]">Pos:</span>
+            <span ref={posTextRef} className="text-ui-primary text-[11px] tabular-nums">
+              — , —
+            </span>
           </div>
-        </div>
-      </footer>
+        )}
+
+        {/* Stylus Pressure Bar */}
+        {showPressure && (
+          <div
+            data-testid="status-module-pressure"
+            className="bg-ui-input border border-ui-subtle px-2 py-0.5 rounded-ui-sm flex items-center gap-2"
+          >
+            <span className="text-ui-muted text-[10px]">Pressure:</span>
+            <div className="w-14 h-1.5 bg-ui-control rounded-full overflow-hidden">
+              <div
+                ref={pressureBarRef}
+                className="h-full bg-ui-accent transition-all duration-75"
+                style={{ width: `0%` }}
+              />
+            </div>
+            <span ref={pressureTextRef} className="w-7 text-right text-ui-secondary text-[10px] tabular-nums">
+              0%
+            </span>
+          </div>
+        )}
+
+        {/* Rotation & Zoom */}
+        {resolvedModules.rotationZoom && (
+          <>
+            <div
+              data-testid="status-module-rotation"
+              onClick={hasOpenDocument ? onResetRotation : undefined}
+              onDoubleClick={hasOpenDocument ? onResetRotation : undefined}
+              className={`bg-ui-input border border-ui-subtle px-2 py-0.5 rounded-ui-sm flex items-center gap-1.5 transition-colors ${
+                hasOpenDocument
+                  ? 'cursor-pointer hover:bg-ui-control-hover text-ui-primary'
+                  : 'opacity-40 pointer-events-none'
+              }`}
+              title="Canvas Rotation (Click or Double-click to Reset 0°)"
+            >
+              <span className="text-ui-muted text-[10px]">Angle:</span>
+              <span className="text-ui-primary font-medium text-[11px] tabular-nums">
+                {hasOpenDocument ? formatRotationDegrees(rotation) : '0°'}
+              </span>
+            </div>
+
+            <div
+              data-testid="status-module-zoom"
+              onClick={hasOpenDocument ? onResetZoomTo100 : undefined}
+              className={`bg-ui-input border border-ui-subtle px-2 py-0.5 rounded-ui-sm flex items-center gap-1.5 transition-colors ${
+                hasOpenDocument
+                  ? onResetZoomTo100
+                    ? 'cursor-pointer hover:bg-ui-control-hover text-ui-primary'
+                    : ''
+                  : 'opacity-40 pointer-events-none'
+              }`}
+              title={
+                onResetZoomTo100
+                  ? 'Canvas Zoom Level (Click to Reset to 100% — Ctrl+1)'
+                  : 'Canvas Zoom Level'
+              }
+            >
+              <span className="text-ui-muted text-[10px]">Zoom:</span>
+              <span className="text-ui-primary font-medium text-[11px] tabular-nums">
+                {hasOpenDocument ? formatZoomPercent(zoom) : '—'}
+              </span>
+            </div>
+          </>
+        )}
+      </div>
+    </footer>
   );
 });
 

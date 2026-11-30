@@ -211,18 +211,18 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
   if (!is3DToolActive) {
     return (
       <div
-        className="fixed top-12 left-1/2 -translate-x-1/2 z-40 bg-[#202020]/90 backdrop-blur-md border border-white/[0.1] rounded-full px-2.5 py-1 shadow-xl flex items-center gap-2 text-[11px] text-[#e5e5e5] select-none"
+        className="fixed top-12 left-1/2 -translate-x-1/2 z-40 bg-ui-floating border border-ui-default rounded-full px-2.5 py-1 shadow-ui-floating flex items-center gap-2 text-[11px] text-ui-primary select-none"
         onPointerDown={(e) => e.stopPropagation()}
       >
-        <span className="flex items-center gap-1.5 text-[#a3a3a3]">
-          <Box className="w-3.5 h-3.5 text-[var(--accent)]" />
+        <span className="flex items-center gap-1.5 text-ui-secondary">
+          <Box className="w-3.5 h-3.5 text-ui-accent" />
           <span className="max-w-[120px] truncate">{loadedModelName || '3D Reference'}</span>
         </span>
         <button
           type="button"
           onClick={onActivate3DTool}
           title="Switch to 3D Tool (K) to rotate, move, scale, or adjust lighting"
-          className="px-2 py-0.5 rounded-full bg-[var(--accent)] text-[var(--accent-contrast)] font-medium hover:opacity-90 transition-opacity cursor-pointer"
+          className="px-2 py-0.5 rounded-full bg-ui-accent text-ui-accent-contrast font-medium hover:opacity-90 transition-opacity cursor-pointer"
         >
           Edit 3D (K)
         </button>
@@ -230,7 +230,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           type="button"
           onClick={() => store3DActions.toggleReferenceVisible()}
           title={isReferenceVisible ? 'Hide 3D Reference' : 'Show 3D Reference'}
-          className="p-1 rounded-full text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
+          className="p-1 rounded-full text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
         >
           {isReferenceVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
         </button>
@@ -238,7 +238,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           type="button"
           onClick={onClose}
           title="Close 3D Stage"
-          className="p-1 rounded-full text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
+          className="p-1 rounded-full text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
         >
           <X className="w-3.5 h-3.5" />
         </button>
@@ -249,7 +249,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
   return (
     <div
       data-drop-zone="3d-stage"
-      className="fixed top-12 left-1/2 -translate-x-1/2 z-50 bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-lg px-2 py-1 shadow-2xl flex items-center gap-1.5 text-xs text-[#e5e5e5] select-none max-w-[calc(100vw-24px)]"
+      className="fixed top-12 left-1/2 -translate-x-1/2 z-50 bg-ui-floating border border-ui-default rounded-ui-lg px-2 py-1 shadow-ui-floating flex items-center gap-1.5 text-xs text-ui-primary select-none max-w-[calc(100vw-24px)]"
       onPointerDown={(e) => e.stopPropagation()}
     >
       {/* 1. Import 3D Model & Primitives */}
@@ -257,13 +257,13 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         type="button"
         onClick={onTriggerImport}
         title="Import 3D Model (.glb, .gltf, .obj) — or drag & drop onto canvas"
-        className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] border border-white/[0.06] transition-colors cursor-pointer max-w-[110px] truncate ${
+        className={`flex items-center gap-1 px-2 py-1 rounded-ui-sm text-[11px] border border-ui-subtle transition-colors cursor-pointer max-w-[110px] truncate ${
           loadedModelName
-            ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-            : 'bg-[#161616] text-[#cccccc] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+            ? 'bg-ui-control-active text-ui-primary font-medium'
+            : 'bg-ui-input text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
         }`}
       >
-        <Upload className="w-3 h-3 shrink-0 text-[var(--accent)]" />
+        <Upload className="w-3 h-3 shrink-0 text-ui-accent" />
         <span className="truncate">{loadedModelName || 'Import 3D'}</span>
       </button>
 
@@ -273,10 +273,10 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           onClick={() => setOpenPopover((p) => (p === 'primitives' ? null : 'primitives'))}
           title="Create 3D Primitive (Cube, Sphere, Capsule, Cylinder, Pyramid)"
           data-testid="toolbar-3d-primitives-btn"
-          className={`flex items-center gap-1 px-2 py-1 rounded text-[11px] border border-white/[0.06] transition-colors cursor-pointer ${
+          className={`flex items-center gap-1 px-2 py-1 rounded-ui-sm text-[11px] border transition-colors cursor-pointer ${
             openPopover === 'primitives' || modelKind === 'primitive'
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border-[var(--accent-border)] font-medium'
-              : 'bg-[#161616] text-[#cccccc] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border font-medium'
+              : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           <Shapes className="w-3 h-3 shrink-0" />
@@ -286,9 +286,9 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         {openPopover === 'primitives' && (
           <div
             data-testid="toolbar-3d-primitives-popover"
-            className="absolute top-full mt-2 left-0 w-44 bg-[#202020] border border-white/[0.1] rounded-lg p-1.5 shadow-2xl z-50 space-y-0.5"
+            className="absolute top-full mt-2 left-0 w-44 bg-ui-elevated border border-ui-default rounded-ui-md p-1.5 shadow-ui-popover z-50 space-y-0.5"
           >
-            <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-[#6e6e6e]">
+            <div className="px-2 py-1 text-[10px] uppercase tracking-wider text-ui-muted">
               Create Primitive
             </div>
             {PRIMITIVE_3D_ITEMS.map((item) => {
@@ -303,10 +303,10 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
                   }}
                   title={item.description}
                   data-testid={`toolbar-3d-primitive-${item.type}`}
-                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded text-[11px] transition-colors cursor-pointer ${
+                  className={`w-full flex items-center gap-2 px-2 py-1.5 rounded-ui-xs text-[11px] transition-colors cursor-pointer ${
                     isSelected
-                      ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-medium'
-                      : 'text-[#cccccc] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                      ? 'bg-ui-accent text-ui-accent-contrast font-medium'
+                      : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
                 >
                   <Primitive3DIcon type={item.type} className="w-3.5 h-3.5 shrink-0" />
@@ -318,20 +318,20 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         )}
       </div>
 
-      <div className="w-px h-4 bg-white/[0.08]" />
+      <div className="w-px h-4 bg-ui-subtle" />
 
       {/* 2. Object Transform Modes (Click or Scrub-Drag) */}
-      <div className="flex items-center bg-[#161616] rounded p-0.5 border border-white/[0.06]">
+      <div className="flex items-center bg-ui-input rounded-ui-sm p-0.5 border border-ui-subtle">
         {OBJECT_MODES.map((item) => (
           <button
             key={item.mode}
             type="button"
             onPointerDown={(e) => handleModeButtonPointerDown(item.mode, e)}
             title={item.title}
-            className={`px-2 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+            className={`px-2 py-0.5 rounded-ui-xs text-[11px] transition-colors cursor-pointer ${
               activeMode === item.mode
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-medium'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                ? 'bg-ui-accent text-ui-accent-contrast font-medium'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             {item.label}
@@ -340,18 +340,18 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
       </div>
 
       {/* 3. Camera Modes (Click or Scrub-Drag) */}
-      <div className="flex items-center bg-[#161616] rounded p-0.5 border border-white/[0.06]">
-        <span className="px-1 text-[10px] text-[#666666] font-medium">Cam</span>
+      <div className="flex items-center bg-ui-input rounded-ui-sm p-0.5 border border-ui-subtle">
+        <span className="px-1 text-[10px] text-ui-muted font-medium">Cam</span>
         {CAMERA_MODES.map((item) => (
           <button
             key={item.mode}
             type="button"
             onPointerDown={(e) => handleModeButtonPointerDown(item.mode, e)}
             title={item.title}
-            className={`px-1.5 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
+            className={`px-1.5 py-0.5 rounded-ui-xs text-[11px] transition-colors cursor-pointer ${
               activeMode === item.mode
-                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-medium'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                ? 'bg-ui-accent text-ui-accent-contrast font-medium'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             {item.label}
@@ -359,20 +359,20 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         ))}
       </div>
 
-      <div className="w-px h-4 bg-white/[0.08]" />
+      <div className="w-px h-4 bg-ui-subtle" />
 
       {/* 4. On-Canvas Gizmo Mode + Snap Floor + Undo/Redo */}
-      <div className="flex items-center bg-[#161616] rounded p-0.5 border border-white/[0.06]">
+      <div className="flex items-center bg-ui-input rounded-ui-sm p-0.5 border border-ui-subtle">
         {GIZMO_BUTTONS.map((g) => (
           <button
             key={g.mode}
             type="button"
             onClick={() => store3DActions.setGizmoMode(g.mode)}
             title={g.label}
-            className={`p-1 rounded transition-colors cursor-pointer ${
+            className={`p-1 rounded-ui-xs transition-colors cursor-pointer ${
               gizmoMode === g.mode
-                ? 'bg-[#2c2c2c] text-[var(--accent)]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                ? 'bg-ui-control-active text-ui-accent'
+                : 'text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             {g.icon}
@@ -385,7 +385,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         onClick={onSnapToGround}
         disabled={!hasModel}
         title="Snap Model to Ground Floor (Y = 0)"
-        className="p-1 rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] disabled:opacity-40 cursor-pointer"
+        className="p-1 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-40 transition-colors cursor-pointer"
       >
         <Magnet className="w-3.5 h-3.5" />
       </button>
@@ -396,7 +396,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           onClick={onUndo}
           disabled={!canUndo3D}
           title="Undo 3D Action (Ctrl+Z)"
-          className="p-1 rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          className="p-1 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <Undo2 className="w-3.5 h-3.5" />
         </button>
@@ -405,7 +405,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           onClick={onRedo}
           disabled={!canRedo3D}
           title="Redo 3D Action (Ctrl+Y)"
-          className="p-1 rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] disabled:opacity-30 disabled:cursor-not-allowed cursor-pointer"
+          className="p-1 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-30 disabled:cursor-not-allowed transition-colors cursor-pointer"
         >
           <Redo2 className="w-3.5 h-3.5" />
         </button>
@@ -417,17 +417,17 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           type="button"
           onClick={() => setOpenPopover((p) => (p === 'light' ? null : 'light'))}
           title="Quick Lighting & 3D Light Sphere"
-          className={`p-1 rounded transition-colors cursor-pointer ${
+          className={`p-1 rounded-ui-xs transition-colors cursor-pointer ${
             openPopover === 'light'
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              ? 'bg-ui-accent-subtle text-ui-accent'
+              : 'text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           <Sun className="w-3.5 h-3.5" />
         </button>
 
         {openPopover === 'light' && (
-          <div className="absolute top-full mt-2 right-0 w-64 bg-[#202020] border border-white/[0.1] rounded-lg p-2.5 shadow-2xl z-50">
+          <div className="absolute top-full mt-2 right-0 w-64 bg-ui-elevated border border-ui-default rounded-ui-md p-2.5 shadow-ui-popover z-50">
             <LightSourceWidget
               embedded
               compact
@@ -461,23 +461,23 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
           type="button"
           onClick={() => setOpenPopover((p) => (p === 'help' ? null : 'help'))}
           title="3D Tool Controls & Behavior Rules"
-          className={`p-1 rounded transition-colors cursor-pointer ${
+          className={`p-1 rounded-ui-xs transition-colors cursor-pointer ${
             openPopover === 'help'
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              ? 'bg-ui-accent-subtle text-ui-accent'
+              : 'text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           <HelpCircle className="w-3.5 h-3.5" />
         </button>
 
         {openPopover === 'help' && (
-          <div className="absolute top-full mt-2 right-0 w-72 bg-[#202020] border border-white/[0.1] rounded-lg p-3 shadow-2xl z-50 space-y-2">
-            <div className="flex items-center justify-between pb-1.5 border-b border-white/[0.06]">
-              <span className="text-[11px] font-medium text-[#e5e5e5]">3D Tool Behavior Rules</span>
+          <div className="absolute top-full mt-2 right-0 w-72 bg-ui-elevated border border-ui-default rounded-ui-md p-3 shadow-ui-popover z-50 space-y-2">
+            <div className="flex items-center justify-between pb-1.5 border-b border-ui-subtle">
+              <span className="text-[11px] font-medium text-ui-primary">3D Tool Behavior Rules</span>
               <button
                 type="button"
                 onClick={() => setOpenPopover(null)}
-                className="text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+                className="text-ui-icon-muted hover:text-ui-primary cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -485,8 +485,8 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
             <div className="space-y-1.5">
               {TOOL_3D_BEHAVIOR_RULES.map((rule) => (
                 <div key={rule.gesture} className="flex items-start justify-between gap-2 text-[10px]">
-                  <span className="font-mono text-[#e5e5e5] shrink-0">{rule.gesture}</span>
-                  <span className="text-[#8a8a8a] text-right">{rule.action}</span>
+                  <span className="font-ui-mono text-ui-primary shrink-0">{rule.gesture}</span>
+                  <span className="text-ui-muted text-right">{rule.action}</span>
                 </div>
               ))}
             </div>
@@ -494,7 +494,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         )}
       </div>
 
-      <div className="w-px h-4 bg-white/[0.08]" />
+      <div className="w-px h-4 bg-ui-subtle" />
 
       {/* 7. Open Separate Line & Tone Extraction Modal with Live Preview */}
       <button
@@ -505,10 +505,10 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         }}
         disabled={isBaking || !hasModel}
         title="Open Line & Tone Extraction Preview Dialog"
-        className={`px-2 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+        className={`px-2 py-1 rounded-ui-sm text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
           isLTModalOpen
-            ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]'
-            : 'bg-[#2c2c2c] text-[#e5e5e5] hover:bg-[#383838]'
+            ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-ui-accent-border'
+            : 'bg-ui-control border border-ui-subtle text-ui-primary hover:bg-ui-control-hover'
         }`}
       >
         LT
@@ -524,7 +524,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
             ? 'Load a 3D model first'
             : 'Rasterize 3D view into a 2D Layer (Shift+Click to keep 3D stage open)'
         }
-        className="flex items-center gap-1 px-2.5 py-1 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 font-medium rounded text-[11px] transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+        className="flex items-center gap-1 px-2.5 py-1 bg-ui-accent text-ui-accent-contrast hover:opacity-90 font-medium rounded-ui-sm text-[11px] transition-opacity disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
       >
         <Layers className="w-3 h-3" />
         <span>{isBaking ? 'Baking...' : 'Bake'}</span>
@@ -535,7 +535,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         type="button"
         onClick={() => store3DActions.toggleReferenceVisible()}
         title={isReferenceVisible ? 'Hide 3D Reference' : 'Show 3D Reference'}
-        className="p-1 text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] rounded transition-colors cursor-pointer"
+        className="p-1 text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover rounded-ui-xs transition-colors cursor-pointer"
       >
         {isReferenceVisible ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
       </button>
@@ -544,7 +544,7 @@ export const Csp3DToolbar: React.FC<Csp3DToolbarProps> = ({
         type="button"
         onClick={onClose}
         title="Close 3D Stage"
-        className="p-1 text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] rounded transition-colors cursor-pointer"
+        className="p-1 text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover rounded-ui-xs transition-colors cursor-pointer"
       >
         <X className="w-3.5 h-3.5" />
       </button>

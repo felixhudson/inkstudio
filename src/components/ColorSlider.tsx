@@ -19,6 +19,7 @@ import {
   enforceColorMode,
   isValidHex,
 } from '../utils/colorUtils';
+import { safeLocalStorageGetItem, safeLocalStorageSetItem } from '../utils/safeStorage';
 
 export interface ColorSliderProps {
   primaryColor: string;
@@ -35,6 +36,8 @@ export interface ColorSliderProps {
   activeTarget?: 'primary' | 'secondary';
   onActiveTargetChange?: (target: 'primary' | 'secondary') => void;
   hideHeader?: boolean;
+  /** Compact mode for inline placement directly below ColorWheel (hides duplicate swatches & hex field) */
+  compact?: boolean;
 }
 
 type SliderMode = 'rgb' | 'hsv' | 'cmyk';
@@ -64,6 +67,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
   activeTarget: controlledActiveTarget,
   onActiveTargetChange,
   hideHeader = false,
+  compact = false,
 }) => {
   // Target swatch being edited: 'primary' or 'secondary'
   const [internalActiveTarget, setInternalActiveTarget] = useState<'primary' | 'secondary'>('primary');
@@ -77,12 +81,21 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
     }
   };
 
-  // Color slider mode: 'rgb' | 'hsv' | 'cmyk' (RGB selected by default matching CSP screenshot)
-  const [mode, setMode] = useState<SliderMode>('rgb');
+  // Color slider mode: 'rgb' | 'hsv' | 'cmyk' (persisted across sessions)
+  const [mode, setModeState] = useState<SliderMode>(() => {
+    const saved = safeLocalStorageGetItem('ink_color_slider_mode');
+    if (saved === 'rgb' || saved === 'hsv' || saved === 'cmyk') return saved;
+    return 'rgb';
+  });
+  const setMode = useCallback((next: SliderMode) => {
+    setModeState(next);
+    safeLocalStorageSetItem('ink_color_slider_mode', next, 'color slider mode');
+  }, []);
   const [copiedHex, setCopiedHex] = useState(false);
 
   // Active hex color string
   const activeColor = activeTarget === 'primary' ? primaryColor : secondaryColor;
+  const [hexDraft, setHexDraft] = useState(() => activeColor.replace('#', '').toUpperCase());
 
   // Track dragging channel
   const [draggingChannel, setDraggingChannel] = useState<string | null>(null);
@@ -103,7 +116,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
 
   useEffect(() => {
     const el = containerRef.current;
-    if (!el) return;
+    if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver((entries) => {
       for (const entry of entries) {
         const { width: w, height: h } = entry.contentRect;
@@ -118,9 +131,15 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
   }, [containerWidth, containerHeight]);
 
   const effectiveHeight = containerHeight || measuredSize.height || 0;
-  const trackHeight = effectiveHeight > 340 ? 12 : effectiveHeight > 260 ? 10 : 8;
+  const trackHeight = compact ? 8 : effectiveHeight > 340 ? 12 : effectiveHeight > 260 ? 10 : 8;
   const swatchHeight = effectiveHeight > 300 ? 'h-7' : 'h-6';
-  const spacingClass = effectiveHeight > 320 ? 'space-y-3' : effectiveHeight > 240 ? 'space-y-2' : 'space-y-1';
+  const spacingClass = compact
+    ? 'space-y-1'
+    : effectiveHeight > 320
+      ? 'space-y-3'
+      : effectiveHeight > 240
+        ? 'space-y-2'
+        : 'space-y-1';
 
   // Sync color representation when external activeColor changes (if not dragging)
   useEffect(() => {
@@ -130,6 +149,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
     setRgbValues(rgb);
     setHsvValues(hexToHsv(cleanHex));
     setCmykValues(hexToCmyk(cleanHex));
+    setHexDraft(cleanHex.replace('#', '').toUpperCase());
   }, [activeColor]);
 
   // Emit color updates to parent
@@ -342,15 +362,29 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
 
   // Direct Hex Input Handler
   const handleHexInput = (valStr: string) => {
-    const trimmed = valStr.trim();
+    const cleaned = valStr.replace('#', '').toUpperCase().slice(0, 6);
+    setHexDraft(cleaned);
+    if (cleaned.length === 6 && isValidHex(cleaned)) {
+      commitHexColor(`#${cleaned}`, true);
+    }
+  };
+
+  const handleHexCommit = () => {
+    const trimmed = hexDraft.trim();
     if (isValidHex(trimmed)) {
       const formatted = trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
       commitHexColor(formatted, true);
+    } else {
+      setHexDraft(activeColor.replace('#', '').toUpperCase());
     }
   };
 
   const copyHexToClipboard = () => {
-    navigator.clipboard.writeText(activeColor.toUpperCase());
+    try {
+      void navigator.clipboard?.writeText(activeColor.toUpperCase());
+    } catch {
+      // ignore clipboard errors
+    }
     setCopiedHex(true);
     setTimeout(() => setCopiedHex(false), 1500);
   };
@@ -368,14 +402,20 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
   };
 
   return (
-    <div ref={containerRef} className="flex flex-col select-none text-[#e5e5e5] text-xs h-full justify-between">
+    <div
+      ref={containerRef}
+      data-testid={compact ? 'color-slider-compact' : 'color-slider-panel'}
+      className={`flex flex-col select-none text-ui-primary text-xs ${
+        compact ? 'w-full' : 'h-full justify-between'
+      }`}
+    >
       {/* Optional Standalone Header if rendered outside ColorPanel */}
       {!hideHeader && (
-        <div className="bg-[#161616] px-3 py-1.5 border-b border-[#2c2c2c] flex items-center justify-between shrink-0">
-          <div className="flex items-center space-x-2 text-xs font-medium text-[#e5e5e5]">
-            <Menu className="w-3.5 h-3.5 text-[#8a8a8a] cursor-pointer hover:text-[#e5e5e5] transition-colors" />
+        <div className="bg-ui-header px-3 py-1.5 border-b border-ui-subtle flex items-center justify-between shrink-0">
+          <div className="flex items-center space-x-2 text-xs font-medium text-ui-primary">
+            <Menu className="w-3.5 h-3.5 text-ui-icon-muted cursor-pointer hover:text-ui-primary transition-colors" />
             <div className="flex items-center space-x-1.5">
-              <Sliders className="w-3.5 h-3.5 text-[var(--accent)]" />
+              <Sliders className="w-3.5 h-3.5 text-ui-accent" />
               <span className="font-medium tracking-wide">Color Slider</span>
             </div>
           </div>
@@ -385,21 +425,27 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
               type="button"
               onClick={onSwapColors}
               title="Swap Primary & Secondary Colors (X)"
-              className="flex items-center space-x-1 px-1.5 py-0.5 bg-[#202020] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] rounded border border-[#2c2c2c] transition-colors cursor-pointer"
+              className="flex items-center space-x-1 px-1.5 py-0.5 bg-ui-control hover:bg-ui-control-hover text-ui-muted hover:text-ui-primary rounded-ui-xs border border-ui-subtle transition-colors cursor-pointer"
             >
               <ArrowLeftRight className="w-3 h-3" />
-              <span className="text-[10px] font-mono">X</span>
+              <span className="text-[10px] font-ui-mono">X</span>
             </button>
           )}
         </div>
       )}
 
       {/* Main Slider Area */}
-      <div className="p-2 flex-1 flex flex-col justify-between space-y-2">
+      <div
+        className={
+          compact
+            ? 'p-1.5 flex flex-col'
+            : 'p-2 flex-1 flex flex-col justify-between space-y-2 overflow-y-auto min-h-0'
+        }
+      >
         {/* Sliders Container with Left Vertical Mode Selector Strip */}
         <div className="flex items-stretch">
           {/* Vertical Color Model Selector */}
-          <div className="flex flex-col w-[22px] shrink-0 border border-[#2c2c2c] border-r-0 rounded-l bg-[#161616] overflow-hidden">
+          <div className="flex flex-col w-[22px] shrink-0 border border-ui-default border-r-0 rounded-l-ui-sm bg-ui-input overflow-hidden">
             {/* RGB Mode */}
             <button
               type="button"
@@ -407,11 +453,11 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
               title="RGB Color Model"
               className={`flex-1 py-1 flex items-center justify-center cursor-pointer transition-colors relative ${
                 mode === 'rgb'
-                  ? 'bg-[#2c2c2c] text-[#e5e5e5] font-semibold'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#202020]'
+                  ? 'bg-ui-control-active text-ui-primary font-semibold'
+                  : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
-              <span className="-rotate-90 whitespace-nowrap text-[9px] font-mono tracking-wider">
+              <span className="-rotate-90 whitespace-nowrap text-[9px] font-ui-mono tracking-wider">
                 RGB
               </span>
             </button>
@@ -421,13 +467,13 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
               type="button"
               onClick={() => setMode('hsv')}
               title="HSV Color Model"
-              className={`flex-1 py-1 flex items-center justify-center cursor-pointer transition-colors border-t border-[#2c2c2c] relative ${
+              className={`flex-1 py-1 flex items-center justify-center cursor-pointer transition-colors border-t border-ui-subtle relative ${
                 mode === 'hsv'
-                  ? 'bg-[#2c2c2c] text-[#e5e5e5] font-semibold'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#202020]'
+                  ? 'bg-ui-control-active text-ui-primary font-semibold'
+                  : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
-              <span className="-rotate-90 whitespace-nowrap text-[9px] font-mono tracking-wider">
+              <span className="-rotate-90 whitespace-nowrap text-[9px] font-ui-mono tracking-wider">
                 HSV
               </span>
             </button>
@@ -437,24 +483,28 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
               type="button"
               onClick={() => setMode('cmyk')}
               title="CMYK Color Model"
-              className={`flex-1 py-1 flex items-center justify-center cursor-pointer transition-colors border-t border-[#2c2c2c] relative ${
+              className={`flex-1 py-1 flex items-center justify-center cursor-pointer transition-colors border-t border-ui-subtle relative ${
                 mode === 'cmyk'
-                  ? 'bg-[#2c2c2c] text-[#e5e5e5] font-semibold'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#202020]'
+                  ? 'bg-ui-control-active text-ui-primary font-semibold'
+                  : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
-              <span className="-rotate-90 whitespace-nowrap text-[8.5px] font-mono tracking-wider">
+              <span className="-rotate-90 whitespace-nowrap text-[8.5px] font-ui-mono tracking-wider">
                 CMYK
               </span>
             </button>
           </div>
 
           {/* Main Slider Box */}
-          <div className={`flex-1 bg-[#161616] border border-[#2c2c2c] rounded-r p-2.5 ${spacingClass}`}>
+          <div
+            className={`flex-1 min-w-0 bg-ui-input border border-ui-default rounded-r-ui-sm ${
+              compact ? 'px-2 py-1.5' : 'p-2.5'
+            } ${spacingClass}`}
+          >
             {channels.map((channel) => (
               <div key={channel.id} className="flex items-center space-x-2">
                 {/* Channel Label (R, G, B, H, S, V, C, M, Y, K) */}
-                <span className="w-3 text-[11px] font-medium text-[#b5b5b5] text-center shrink-0">
+                <span className="w-3 text-[11px] font-medium text-ui-secondary text-center shrink-0">
                   {channel.label}
                 </span>
 
@@ -472,7 +522,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
                       trackRefs.current[channel.id] = el;
                     }}
                     style={{ background: channel.gradient, height: trackHeight }}
-                    className="relative w-full rounded-[2px] border border-black/40"
+                    className="relative w-full rounded-[2px] border border-ui-default"
                   />
 
                   {/* Caret Row */}
@@ -485,7 +535,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
                         width="9"
                         height="5"
                         viewBox="0 0 9 5"
-                        className="fill-[#e5e5e5] stroke-[#161616] stroke-[0.5]"
+                        className="fill-ui-primary stroke-ui-void stroke-[0.5]"
                       >
                         <polygon points="4.5,0 9,5 0,5" />
                       </svg>
@@ -506,7 +556,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
                         handleChannelChange(channel.id, val, true);
                       }
                     }}
-                    className="w-7 bg-transparent text-right font-mono text-[11px] text-[#e5e5e5] outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
+                    className="w-7 bg-transparent text-right font-ui-mono tabular-nums text-[11px] text-ui-primary outline-none [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none"
                   />
                   {/* Stepper Chevrons */}
                   <div className="flex flex-col justify-center -space-y-1">
@@ -514,7 +564,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
                       type="button"
                       onClick={() => handleStep(channel.id, 1)}
                       title="Increment (+1)"
-                      className="p-0 text-[#8a8a8a] hover:text-[var(--accent)] active:text-white cursor-pointer transition-colors"
+                      className="p-0 text-ui-icon-muted hover:text-ui-accent active:text-ui-primary cursor-pointer transition-colors"
                     >
                       <ChevronUp className="w-2.5 h-2.5" />
                     </button>
@@ -522,7 +572,7 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
                       type="button"
                       onClick={() => handleStep(channel.id, -1)}
                       title="Decrement (-1)"
-                      className="p-0 text-[#8a8a8a] hover:text-[var(--accent)] active:text-white cursor-pointer transition-colors"
+                      className="p-0 text-ui-icon-muted hover:text-ui-accent active:text-ui-primary cursor-pointer transition-colors"
                     >
                       <ChevronDown className="w-2.5 h-2.5" />
                     </button>
@@ -533,87 +583,97 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
           </div>
         </div>
 
-        {/* Bottom 3 Swatches */}
-        <div className="flex items-center space-x-2 pt-0.5">
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTarget('primary');
-              if (currentTool === 'eraser' && onSelectTool) onSelectTool('brush');
-            }}
-            title={`Primary Color: ${primaryColor} (Click to select & edit)`}
-            className={`flex-1 ${swatchHeight} rounded cursor-pointer transition-all relative overflow-hidden ${
-              activeTarget === 'primary' && !isTransparentActive
-                ? 'ring-1 ring-[var(--accent)] ring-offset-1 ring-offset-[#202020] border border-black/80 z-10'
-                : 'border border-[#2c2c2c] hover:border-[#4a4a4a]'
-            }`}
-            style={{ backgroundColor: primaryColor }}
-          />
+        {/* Bottom 3 Swatches & Hex Input (omitted in inline compact mode where ColorPanel renders them above) */}
+        {!compact && (
+          <>
+            <div className="flex items-center space-x-2 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTarget('primary');
+                  if (currentTool === 'eraser' && onSelectTool) onSelectTool('brush');
+                }}
+                title={`Primary Color: ${primaryColor} (Click to select & edit)`}
+                className={`flex-1 ${swatchHeight} rounded-ui-sm cursor-pointer transition-all relative overflow-hidden ${
+                  activeTarget === 'primary' && !isTransparentActive
+                    ? 'ring-1 ring-ui-accent ring-offset-1 ring-offset-ui-panel border border-ui-strong z-10'
+                    : 'border border-ui-default hover:border-ui-strong'
+                }`}
+                style={{ backgroundColor: primaryColor }}
+              />
 
-          <button
-            type="button"
-            onClick={() => {
-              setActiveTarget('secondary');
-              if (currentTool === 'eraser' && onSelectTool) onSelectTool('brush');
-            }}
-            title={`Secondary Color: ${secondaryColor} (Click to select & edit)`}
-            className={`flex-1 ${swatchHeight} rounded cursor-pointer transition-all relative overflow-hidden ${
-              activeTarget === 'secondary' && !isTransparentActive
-                ? 'ring-1 ring-[var(--accent)] ring-offset-1 ring-offset-[#202020] border border-black/80 z-10'
-                : 'border border-[#2c2c2c] hover:border-[#4a4a4a]'
-            }`}
-            style={{ backgroundColor: secondaryColor }}
-          />
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTarget('secondary');
+                  if (currentTool === 'eraser' && onSelectTool) onSelectTool('brush');
+                }}
+                title={`Secondary Color: ${secondaryColor} (Click to select & edit)`}
+                className={`flex-1 ${swatchHeight} rounded-ui-sm cursor-pointer transition-all relative overflow-hidden ${
+                  activeTarget === 'secondary' && !isTransparentActive
+                    ? 'ring-1 ring-ui-accent ring-offset-1 ring-offset-ui-panel border border-ui-strong z-10'
+                    : 'border border-ui-default hover:border-ui-strong'
+                }`}
+                style={{ backgroundColor: secondaryColor }}
+              />
 
-          <button
-            type="button"
-            onClick={handleToggleTransparent}
-            title="Transparent Color / Eraser Mode (C)"
-            className={`flex-1 ${swatchHeight} rounded cursor-pointer transition-all relative overflow-hidden ${
-              isTransparentActive
-                ? 'ring-1 ring-[var(--accent)] ring-offset-1 ring-offset-[#202020] border border-black/80 z-10'
-                : 'border border-[#2c2c2c] hover:border-[#4a4a4a]'
-            }`}
-            style={{
-              backgroundImage: 'repeating-conic-gradient(#888888 0% 25%, #444444 0% 50%)',
-              backgroundSize: '8px 8px',
-            }}
-          />
-        </div>
+              <button
+                type="button"
+                onClick={handleToggleTransparent}
+                title="Transparent Color / Eraser Mode (C)"
+                className={`flex-1 ${swatchHeight} rounded-ui-sm cursor-pointer transition-all relative overflow-hidden ${
+                  isTransparentActive
+                    ? 'ring-1 ring-ui-accent ring-offset-1 ring-offset-ui-panel border border-ui-strong z-10'
+                    : 'border border-ui-default hover:border-ui-strong'
+                }`}
+                style={{
+                  backgroundImage: 'repeating-conic-gradient(#888888 0% 25%, #444444 0% 50%)',
+                  backgroundSize: '8px 8px',
+                }}
+              />
+            </div>
 
-        {/* Hex Input & Copy Shortcut */}
-        <div className="pt-0.5">
-          <div className="relative flex items-center">
-            <span className="absolute left-2 text-[#8a8a8a] font-mono text-[11px]">#</span>
-            <input
-              type="text"
-              value={activeColor.replace('#', '').toUpperCase()}
-              onChange={(e) => handleHexInput(e.target.value)}
-              className="w-full bg-[#161616] border border-[#2c2c2c] focus:border-[var(--accent-border)] rounded pl-5 pr-7 py-1 text-[#e5e5e5] font-mono text-xs outline-none"
-              maxLength={6}
-              placeholder="000000"
-            />
-            <button
-              type="button"
-              onClick={copyHexToClipboard}
-              title="Copy Hex Code"
-              className="absolute right-1.5 p-1 text-[#8a8a8a] hover:text-[#e5e5e5] rounded transition-colors cursor-pointer"
-            >
-              {copiedHex ? (
-                <Check className="w-3 h-3 text-emerald-400" />
-              ) : (
-                <Copy className="w-3 h-3" />
-              )}
-            </button>
-          </div>
-        </div>
+            {/* Hex Input & Copy Shortcut */}
+            <div className="pt-0.5">
+              <div className="relative flex items-center">
+                <span className="absolute left-2 text-ui-muted font-ui-mono text-[11px]">#</span>
+                <input
+                  type="text"
+                  value={hexDraft}
+                  onChange={(e) => handleHexInput(e.target.value)}
+                  onBlur={handleHexCommit}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') handleHexCommit();
+                  }}
+                  className="w-full bg-ui-input border border-ui-default focus:border-ui-focus rounded-ui-sm pl-5 pr-7 py-1 text-ui-primary font-ui-mono tabular-nums text-xs outline-none"
+                  maxLength={6}
+                  placeholder="000000"
+                />
+                <button
+                  type="button"
+                  onClick={copyHexToClipboard}
+                  title="Copy Hex Code"
+                  className="absolute right-1.5 p-1 text-ui-icon-muted hover:text-ui-primary rounded-ui-xs transition-colors cursor-pointer"
+                >
+                  {copiedHex ? (
+                    <Check className="w-3 h-3 text-ui-success" />
+                  ) : (
+                    <Copy className="w-3 h-3" />
+                  )}
+                </button>
+              </div>
+            </div>
+          </>
+        )}
 
         {/* Recent Color History Swatches */}
-        {recentColors && recentColors.length > 0 && (
-          <div className="pt-1.5 border-t border-[#2c2c2c]">
-            <div className="flex items-center justify-between text-[10px] text-[#8a8a8a] mb-1 font-medium">
+        {!compact && recentColors && recentColors.length > 0 && (
+          <div className="pt-1.5 border-t border-ui-subtle">
+            <div className="flex items-center justify-between text-[10px] text-ui-muted mb-1 font-medium">
               <span>Recent Colors</span>
-              <span className="text-[9px] text-[#6e6e6e]">{recentColors.length} items</span>
+              <span className="text-[9px] font-ui-mono tabular-nums text-ui-muted">
+                {recentColors.length} items
+              </span>
             </div>
             <div className="flex items-center space-x-1 overflow-x-auto py-0.5 no-scrollbar">
               {recentColors.map((color, idx) => (
@@ -624,10 +684,10 @@ export const ColorSlider: React.FC<ColorSliderProps> = ({
                     commitHexColor(color, false);
                   }}
                   title={`Recent: ${color}`}
-                  className={`w-5 h-5 rounded border shrink-0 cursor-pointer transition-transform hover:scale-110 ${
+                  className={`w-5 h-5 rounded-ui-xs border shrink-0 cursor-pointer transition-transform hover:scale-110 ${
                     activeColor.toLowerCase() === color.toLowerCase()
-                      ? 'border-[var(--accent)] ring-1 ring-[var(--accent-border)]'
-                      : 'border-[#2c2c2c] hover:border-[#6e6e6e]'
+                      ? 'border-ui-accent ring-1 ring-ui-accent-border'
+                      : 'border-ui-default hover:border-ui-strong'
                   }`}
                   style={{ backgroundColor: color }}
                 />

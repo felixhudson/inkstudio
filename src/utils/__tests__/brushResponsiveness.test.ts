@@ -165,13 +165,27 @@ describe('Brush Responsiveness & Blend Performance', () => {
       expect(extraResizes).toBe(0);
     }
 
-    const naturalPresets: BrushPresetId[] = ['impasto-bristle-oil', 'dry-bristle-rake', 'oil-bristle-blender'];
+    const naturalPresets: BrushPresetId[] = [
+      'impasto-bristle-oil',
+      'wet-mixing-filbert',
+      'dry-bristle-rake',
+      'heavy-body-acrylic',
+      'palette-knife-impasto',
+      'velvet-gouache',
+      'granulating-watercolor',
+      'oil-bristle-blender',
+      'pastel-stick-canvas',
+    ];
+    let sawFirstStroke = false;
     for (const id of naturalPresets) {
       const bs = getEffectiveBrushSettings(id) as BrushSettings;
       const size = Math.max(bs.size, 64);
       const bsRun: BrushSettings = { ...bs, size, color: '#facc15' };
       const sampler = new LayerPixelSampler(srcCanvas);
+      const canvasesBeforeStroke = createdCanvases.length;
       const session = new NaturalPaintStrokeSession(bsRun, '#facc15', undefined, 1337);
+      // Built-in surface textures must use native 1024x1024 heightfields rather than re-decoding 512px swatch PNGs
+      expect(session.grainParams.customTex).toBeNull();
       const t0 = performance.now();
       session.stampInitialPoint(draftCtx, { ...segs[0][0], width: size * 0.6 }, sampler, true);
       // Simulate real animation-frame batching (2 coalesced Bezier segments per frame -> 1 flush/frame)
@@ -191,7 +205,12 @@ describe('Brush Responsiveness & Blend Performance', () => {
       const ms = performance.now() - t0;
       expect(session.getDirtyBounds()).not.toBeNull();
       session.finishAndDispose();
-      console.log(`[BENCH-NAT] ${id.padEnd(20)} time=${ms.toFixed(1)}ms`);
+      if (sawFirstStroke) {
+        // Subsequent Natural Paint strokes reuse the pooled scratch canvas (zero per-stroke canvas allocations!)
+        expect(createdCanvases.length).toBe(canvasesBeforeStroke);
+      }
+      sawFirstStroke = true;
+      console.log(`[BENCH-NAT] ${id.padEnd(23)} time=${ms.toFixed(1)}ms`);
     }
   });
 

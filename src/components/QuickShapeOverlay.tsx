@@ -110,7 +110,7 @@ export const QuickShapeOverlay: React.FC<QuickShapeOverlayProps> = React.memo(
           {preview.handles.map((h) => {
             const isActive = Boolean(h.active);
             const isCorner = h.kind === 'corner';
-            const fill = isActive ? '#38bdf8' : '#161616';
+            const fill = isActive ? '#38bdf8' : '#000000';
             const stroke = '#ffffff';
             const sw = (isActive ? 2 : 1.5) * invZoom;
 
@@ -156,7 +156,7 @@ export const QuickShapeOverlay: React.FC<QuickShapeOverlayProps> = React.memo(
         {/* Compact floating HUD badge showing recognized QuickShape & live dimensions */}
         <div
           data-testid="quick-shape-hud-badge"
-          className="absolute pointer-events-none z-35 px-2 py-1 rounded bg-[#161616]/92 border border-[#38bdf8]/45 shadow-[0_6px_20px_rgba(0,0,0,0.65)] text-[#e5e5e5] whitespace-nowrap flex items-center gap-1.5"
+          className="absolute pointer-events-none z-35 px-2 py-1 rounded-ui-sm bg-ui-floating border border-ui-default shadow-ui-floating text-ui-primary whitespace-nowrap flex items-center gap-1.5"
           style={{
             left: `${preview.anchorPos.x}px`,
             top: `${preview.anchorPos.y}px`,
@@ -164,20 +164,20 @@ export const QuickShapeOverlay: React.FC<QuickShapeOverlayProps> = React.memo(
             transformOrigin: 'top left',
           }}
         >
-          <span className="w-1.5 h-1.5 rounded-full bg-[#38bdf8] shrink-0" />
-          <span className="text-[10px] font-semibold tracking-tight text-[#f5f5f5]">
+          <span className="w-1.5 h-1.5 rounded-full bg-ui-accent shrink-0" />
+          <span className="text-[10px] font-semibold tracking-tight text-ui-primary">
             {preview.label}
           </span>
           {preview.readout && (
             <>
-              <span className="text-[10px] text-[#8a8a8a]">·</span>
-              <span className="font-mono text-[10px] text-[#d4d4d4]">{preview.readout}</span>
+              <span className="text-[10px] text-ui-muted">·</span>
+              <span className="font-ui-mono tabular-nums text-[10px] text-ui-secondary">{preview.readout}</span>
             </>
           )}
           {preview.hint && (
             <>
-              <span className="text-[10px] text-[#8a8a8a]">·</span>
-              <span className="text-[9px] text-[#8a8a8a]">{preview.hint}</span>
+              <span className="text-[10px] text-ui-muted">·</span>
+              <span className="text-[9px] text-ui-muted">{preview.hint}</span>
             </>
           )}
         </div>

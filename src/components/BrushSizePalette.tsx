@@ -53,10 +53,10 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
 
   const renderToolIcon = () => {
     if (tool === 'eraser') {
-      return <Eraser className="w-3.5 h-3.5 text-rose-400 shrink-0" />;
+      return <Eraser className="w-3.5 h-3.5 text-ui-danger shrink-0" />;
     }
     if (tool === 'decoration') {
-      return <Sparkles className="w-3.5 h-3.5 text-violet-300 shrink-0" />;
+      return <Sparkles className="w-3.5 h-3.5 text-ui-accent shrink-0" />;
     }
     if (
       presetId?.startsWith('pencil') ||
@@ -64,16 +64,16 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
       presetId === 'charcoal-pencil' ||
       presetId === 'standard-chalk'
     ) {
-      return <Pencil className="w-3.5 h-3.5 text-amber-400 shrink-0" />;
+      return <Pencil className="w-3.5 h-3.5 text-ui-warning shrink-0" />;
     }
     if (presetId === 'square-digital') {
-      return <Square className="w-3.5 h-3.5 text-teal-400 shrink-0" />;
+      return <Square className="w-3.5 h-3.5 text-ui-success shrink-0" />;
     }
-    return <Paintbrush className="w-3.5 h-3.5 shrink-0 text-[var(--accent)]" />;
+    return <Paintbrush className="w-3.5 h-3.5 shrink-0 text-ui-accent" />;
   };
 
   const renderSizeCircle = (size: number) => {
-    const dotClass = 'bg-[#e5e5e5]';
+    const dotClass = 'bg-ui-primary';
     const smallMap: Array<[number, number]> = [
       [0.7, 1.5],
       [1, 2],
@@ -114,7 +114,7 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
             className={`rounded-full ${dotClass} relative`}
             style={{ width: `${d}px`, height: `${d}px`, top: `${top}px` }}
           />
-          <div className="absolute bottom-0 w-full h-[1px] bg-[#666666]/60" />
+          <div className="absolute bottom-0 w-full h-[1px] bg-ui-strong" />
         </div>
       );
     }
@@ -130,7 +130,7 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
             top: `${domeDiameter * 0.22}px`,
           }}
         />
-        <div className="absolute bottom-0 w-full h-[1px] bg-[#666666]/70" />
+        <div className="absolute bottom-0 w-full h-[1px] bg-ui-strong" />
       </div>
     );
   };
@@ -139,23 +139,23 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
     <div
       data-testid="brush-size-palette"
       data-theme-preset={themePreset}
-      className={`flex flex-col h-full min-h-0 select-none bg-[#202020] text-[#e5e5e5] ${className}`}
+      className={`flex flex-col h-full min-h-0 select-none bg-ui-panel text-ui-primary ${className}`}
     >
       {!hideHeader && (
-        <div className="h-7 px-2 flex items-center justify-between shrink-0 relative bg-[#1a1a1a] border-b border-white/[0.06] text-[#e5e5e5]">
+        <div className="h-7 px-2 flex items-center justify-between shrink-0 relative bg-ui-header border-b border-ui-subtle text-ui-primary">
           <div className="flex items-center space-x-1.5 min-w-0">
             <div className="relative" ref={menuRef}>
               <button
                 type="button"
                 onClick={() => setShowMenu((prev) => !prev)}
                 title="Brush Size Options"
-                className="p-1 rounded transition-colors cursor-pointer text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]"
+                className="p-1 rounded-ui-xs transition-colors cursor-pointer text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover"
               >
                 <Menu className="w-3.5 h-3.5" />
               </button>
 
               {showMenu && (
-                <div className="absolute top-6 left-0 w-44 rounded shadow-xl py-1 z-50 text-[11px] bg-[#1a1a1a] border border-white/[0.1] text-[#cccccc]">
+                <div className="absolute top-6 left-0 w-44 rounded-ui-md shadow-ui-popover py-1 z-50 text-[11px] bg-ui-elevated border border-ui-default text-ui-secondary">
                   {onResetSizeToDefault && (
                     <button
                       type="button"
@@ -163,9 +163,9 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
                         onResetSizeToDefault();
                         setShowMenu(false);
                       }}
-                      className="w-full px-3 py-1.5 text-left hover:bg-[#2c2c2c] hover:text-white flex items-center space-x-2 cursor-pointer"
+                      className="w-full px-3 py-1.5 text-left hover:bg-ui-control-hover hover:text-ui-primary flex items-center space-x-2 cursor-pointer"
                     >
-                      <RotateCcw className="w-3 h-3 text-[var(--accent)]" />
+                      <RotateCcw className="w-3 h-3 text-ui-accent" />
                       <span>Reset Size to Default</span>
                     </button>
                   )}
@@ -176,13 +176,13 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
                         onResetAllSettings();
                         setShowMenu(false);
                       }}
-                      className="w-full px-3 py-1.5 text-left hover:bg-[#2c2c2c] hover:text-rose-400 flex items-center space-x-2 cursor-pointer"
+                      className="w-full px-3 py-1.5 text-left hover:bg-ui-danger/15 hover:text-ui-danger flex items-center space-x-2 cursor-pointer"
                     >
-                      <RotateCcw className="w-3 h-3 text-rose-400" />
+                      <RotateCcw className="w-3 h-3 text-ui-danger" />
                       <span>Reset All Brush Settings</span>
                     </button>
                   )}
-                  <div className="px-3 py-1 text-[10px] text-[#8a8a8a] border-t border-white/[0.06] mt-1">
+                  <div className="px-3 py-1 text-[10px] font-ui-mono tabular-nums text-ui-muted border-t border-ui-subtle mt-1">
                     Current: {currentSize} px
                   </div>
                 </div>
@@ -199,7 +199,7 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
             </span>
           </div>
 
-          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 bg-[#161616] text-[var(--accent)]">
+          <span className="text-[10px] font-ui-mono tabular-nums px-1.5 py-0.5 rounded-ui-xs shrink-0 bg-ui-input border border-ui-subtle text-ui-accent">
             {currentSize}px
           </span>
         </div>
@@ -207,7 +207,7 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
 
       {/* Responsive CSP-style grid of brush size presets */}
       <div className="p-1 flex-1 min-h-0 overflow-y-auto">
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(32px,1fr))] border-t border-l border-[#2a2a2a] bg-[#161616]">
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(32px,1fr))] border-t border-l border-ui-subtle bg-ui-void">
           {BRUSH_SIZE_PRESETS.map((preset) => {
             const isSelected = Math.abs(currentSize - preset) < 0.05;
 
@@ -220,15 +220,15 @@ export const BrushSizePalette: React.FC<BrushSizePaletteProps> = React.memo(({
                 aria-pressed={isSelected}
                 className={`h-10 flex flex-col items-center justify-between py-1 px-0.5 border-r border-b transition-colors cursor-pointer relative ${
                   isSelected
-                    ? 'bg-[var(--accent-subtle)] border-[var(--accent-border)] text-[var(--accent)] font-semibold z-10'
-                    : 'bg-[#202020] hover:bg-[#2c2c2c] border-[#2a2a2a] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                    ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-accent font-semibold z-10'
+                    : 'bg-ui-panel hover:bg-ui-control-hover border-ui-subtle text-ui-muted hover:text-ui-primary'
                 }`}
               >
                 <div className="w-full h-4 flex items-center justify-center overflow-hidden">
                   {renderSizeCircle(preset)}
                 </div>
 
-                <span className="text-[9px] font-mono tracking-tight leading-none text-center">
+                <span className="text-[9px] font-ui-mono tabular-nums tracking-tight leading-none text-center">
                   {preset}
                 </span>
               </button>

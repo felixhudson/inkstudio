@@ -80,6 +80,9 @@ export class SparseTileGrid {
   private listeners: Set<(immediate?: boolean) => void> = new Set();
   private memoryManager: TileMemoryManager | null = null;
   private layerVersions: Map<string, number> = new Map();
+  private tileRemoteEpochs: Map<string, number> = new Map();
+  private layerRemoteEpochs: Map<string, number> = new Map();
+  private remoteMutationClock: number = 0;
   private globalVersionCounter: number = 1;
   private contentVersion: number = 1;
   private gridEpoch: number = 0;
@@ -94,8 +97,11 @@ export class SparseTileGrid {
       ingestedLayers: this.ingestedLayers,
       dirtyLodTiles: this.dirtyLodTiles,
       layerVersions: this.layerVersions,
+      tileRemoteEpochs: this.tileRemoteEpochs,
+      layerRemoteEpochs: this.layerRemoteEpochs,
       scratchRGBA: this.scratchRGBA,
       writeScratchRGBA: this.writeScratchRGBA,
+      getTileRemoteEpoch: (tileKey) => this.getTileRemoteEpoch(tileKey),
       getThumbCanvas: () => this.thumbCanvas,
       setThumbCanvas: (canvas) => { this.thumbCanvas = canvas; },
       getMemoryManager: () => this.memoryManager,
@@ -111,7 +117,7 @@ export class SparseTileGrid {
       getLayerFormat: (id) => this.getLayerFormat(id),
       getTile: (id, tx, ty, lod) => this.getTile(id, tx, ty, lod),
       getOrCreateTile: (id, tx, ty, fmt, lod) => this.getOrCreateTile(id, tx, ty, fmt, lod),
-      setTile: (id, tx, ty, tile) => this.setTile(id, tx, ty, tile),
+      setTile: (id, tx, ty, tile, sup) => this.setTile(id, tx, ty, tile, sup),
       deleteTile: (id, tx, ty, lod) => this.deleteTile(id, tx, ty, lod),
       getLayerTiles: (id, lod) => this.getLayerTiles(id, lod),
       getTileAsRGBA: (tile) => this.getTileAsRGBA(tile),
@@ -162,6 +168,36 @@ export class SparseTileGrid {
 
   public getGridEpoch(): number {
     return this.gridEpoch;
+  }
+
+  /** Records a remote BINARY_TILE mutation on (layerId, tileX, tileY) for conflict-aware collaborative undo. */
+  public recordRemoteTileMutation(layerId: string, tileX: number, tileY: number): number {
+    const seq = ++this.remoteMutationClock;
+    this.tileRemoteEpochs.set(getTileKey(layerId, tileX, tileY, 0), seq);
+    return seq;
+  }
+
+  /** Records a remote mutation directly by LOD 0 tile key (`${layerId}:${tileX}:${tileY}`). */
+  public recordRemoteTileKeyMutation(tileKey: string): number {
+    const seq = ++this.remoteMutationClock;
+    this.tileRemoteEpochs.set(tileKey, seq);
+    return seq;
+  }
+
+  /** Records a remote layer-wide mutation (e.g., LAYER_CLEAR) affecting all tiles of `layerId`. */
+  public recordRemoteLayerMutation(layerId: string): number {
+    const seq = ++this.remoteMutationClock;
+    this.layerRemoteEpochs.set(layerId, seq);
+    return seq;
+  }
+
+  /** Returns the latest remote mutation epoch affecting `tileKey` (max of tile-level and layer-level epochs). */
+  public getTileRemoteEpoch(tileKey: string): number {
+    const tileSeq = this.tileRemoteEpochs.get(tileKey) ?? 0;
+    const colonIdx = tileKey.indexOf(':');
+    const layerId = colonIdx >= 0 ? tileKey.slice(0, colonIdx) : tileKey;
+    const layerSeq = this.layerRemoteEpochs.get(layerId) ?? 0;
+    return tileSeq > layerSeq ? tileSeq : layerSeq;
   }
 
   public setMemoryManager(manager: TileMemoryManager | null): void {
@@ -232,7 +268,13 @@ export class SparseTileGrid {
     return tile;
   }
 
-  public setTile(layerId: string, tileX: number, tileY: number, tile: TileBuffer): void {
+  public setTile(
+    layerId: string,
+    tileX: number,
+    tileY: number,
+    tile: TileBuffer,
+    suppressNotify: boolean = false
+  ): void {
     const key = getTileKey(layerId, tileX, tileY, tile.lod);
     const existing = this.tiles.get(key);
     if (existing) {
@@ -247,7 +289,9 @@ export class SparseTileGrid {
       this.markLodAncestorsDirty(layerId, tileX, tileY);
       this.bumpLayerVersion(layerId);
     }
-    this.notifyChange();
+    if (!suppressNotify) {
+      this.notifyChange();
+    }
   }
 
   public deleteTile(layerId: string, tileX: number, tileY: number, lod: number = 0): void {

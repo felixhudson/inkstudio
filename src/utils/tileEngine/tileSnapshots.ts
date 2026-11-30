@@ -285,6 +285,7 @@ export function computeDeltasFromSnapshot(
         format,
         beforeData,
         afterData: currentData ? new Uint8Array(currentData) : null,
+        remoteEpoch: host.getTileRemoteEpoch(key),
       });
     }
   }
@@ -343,6 +344,8 @@ export function clearAll(host: ISparseTileGridHost): void {
   host.ingestedLayers.clear();
   host.dirtyLodTiles.clear();
   host.layerVersions.clear();
+  host.tileRemoteEpochs.clear();
+  host.layerRemoteEpochs.clear();
   host.incrementGridEpochAndContentVersion();
   host.notifyChange(true);
 }

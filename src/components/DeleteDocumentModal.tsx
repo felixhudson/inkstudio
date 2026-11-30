@@ -37,20 +37,20 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="delete-document-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#202020] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] w-full max-w-[430px] overflow-hidden text-xs text-[#e5e5e5] border border-[#2c2c2c]"
+        className="bg-ui-panel rounded-ui-lg shadow-ui-popover w-full max-w-[430px] overflow-hidden text-xs text-ui-primary border border-ui-default"
       >
         {/* Title Bar */}
-        <div className="h-9 px-3.5 flex items-center justify-between bg-[#161616] border-b border-[#2c2c2c]">
+        <div className="h-10 px-4 flex items-center justify-between bg-ui-header border-b border-ui-subtle">
           <div className="flex items-center gap-2 min-w-0">
-            <Trash2 className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            <Trash2 className="w-3.5 h-3.5 text-ui-danger shrink-0" />
             <span
               id="delete-document-modal-title"
-              className="text-xs font-medium text-[#e5e5e5] tracking-wide"
+              className="text-xs font-medium text-ui-primary tracking-wide"
             >
               Delete Document
             </span>
@@ -60,7 +60,7 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
             onClick={onClose}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -69,8 +69,8 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
         {/* Content */}
         <div className="p-4 space-y-3">
           {/* Target File Info */}
-          <div className="bg-[#161616] border border-[#2c2c2c] rounded-md p-2.5 flex items-center gap-3">
-            <div className="w-11 h-11 bg-[#202020] border border-[#2c2c2c] overflow-hidden shrink-0 flex items-center justify-center rounded">
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-2.5 flex items-center gap-3">
+            <div className="w-11 h-11 bg-ui-panel border border-ui-subtle overflow-hidden shrink-0 flex items-center justify-center rounded-ui-sm">
               {document.coverUrl ? (
                 <img
                   src={document.coverUrl}
@@ -78,20 +78,20 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
                   className="w-full h-full object-cover"
                 />
               ) : (
-                <FileText className="w-4 h-4 text-[#8a8a8a]" />
+                <FileText className="w-4 h-4 text-ui-icon-muted" />
               )}
             </div>
             <div className="flex-1 min-w-0">
-              <div className="text-xs font-medium text-[#e5e5e5] truncate" title={document.title}>
+              <div className="text-xs font-medium text-ui-primary truncate" title={document.title}>
                 {document.title}
               </div>
-              <div className="text-[10px] text-[#8a8a8a] font-mono truncate mt-0.5" title={document.path}>
+              <div className="text-[10px] text-ui-muted font-ui-mono tabular-nums truncate mt-0.5" title={document.path}>
                 {formatFileSize(document.size)} • {document.path}
               </div>
             </div>
           </div>
 
-          <div className="text-[11px] font-medium text-[#8a8a8a] uppercase tracking-wider pt-0.5">
+          <div className="text-[11px] font-medium text-ui-muted uppercase tracking-wider pt-0.5">
             Select action
           </div>
 
@@ -100,16 +100,16 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
             <button
               type="button"
               onClick={() => onHideFromApp(document)}
-              className="w-full flex items-start gap-3 p-3 rounded-md bg-[#262626] hover:bg-[#2c2c2c] border border-[#2c2c2c] hover:border-[#3a3a3a] text-left transition-colors cursor-pointer"
+              className="w-full flex items-start gap-3 p-3 rounded-ui-md bg-ui-control hover:bg-ui-control-hover border border-ui-subtle hover:border-ui-default text-left transition-colors cursor-pointer"
             >
-              <div className="w-7 h-7 rounded bg-[#161616] border border-[#2c2c2c] flex items-center justify-center shrink-0 text-[#8a8a8a]">
+              <div className="w-7 h-7 rounded-ui-sm bg-ui-header border border-ui-subtle flex items-center justify-center shrink-0 text-ui-icon-muted">
                 <EyeOff className="w-3.5 h-3.5" />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-medium text-[#e5e5e5]">
+                <div className="text-xs font-medium text-ui-primary">
                   Remove from Recent List
                 </div>
-                <div className="text-[11px] text-[#8a8a8a] mt-0.5 leading-snug">
+                <div className="text-[11px] text-ui-muted mt-0.5 leading-snug">
                   Removes entry from the studio. Keeps the file intact on disk.
                 </div>
               </div>
@@ -119,16 +119,16 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
             <button
               type="button"
               onClick={() => onPermanentlyDelete(document)}
-              className="w-full flex items-start gap-3 p-3 rounded-md bg-red-500/[0.08] hover:bg-red-500/[0.14] border border-red-500/25 hover:border-red-500/45 text-left transition-colors cursor-pointer"
+              className="w-full flex items-start gap-3 p-3 rounded-ui-md bg-ui-danger/10 hover:bg-ui-danger/15 border border-ui-danger/30 hover:border-ui-danger/50 text-left transition-colors cursor-pointer"
             >
-              <div className="w-7 h-7 rounded bg-red-500/15 border border-red-500/25 flex items-center justify-center shrink-0 text-red-400">
+              <div className="w-7 h-7 rounded-ui-sm bg-ui-danger/15 border border-ui-danger/30 flex items-center justify-center shrink-0 text-ui-danger">
                 <AlertTriangle className="w-3.5 h-3.5" />
               </div>
               <div className="min-w-0">
-                <div className="text-xs font-medium text-red-300">
+                <div className="text-xs font-medium text-ui-danger">
                   Permanently Delete from Disk
                 </div>
-                <div className="text-[11px] text-red-300/70 mt-0.5 leading-snug">
+                <div className="text-[11px] text-ui-danger/80 mt-0.5 leading-snug">
                   Erases file permanently from storage. Cannot be undone.
                 </div>
               </div>
@@ -137,11 +137,11 @@ export const DeleteDocumentModal: React.FC<DeleteDocumentModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-end">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-end">
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] text-xs font-medium text-[#e5e5e5] transition-colors cursor-pointer"
+            className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-xs font-medium text-ui-primary transition-colors cursor-pointer"
           >
             Cancel
           </button>

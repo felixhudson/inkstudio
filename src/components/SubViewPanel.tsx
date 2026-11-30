@@ -646,10 +646,10 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
     };
 
     const btnBase =
-      'h-5 px-1 rounded text-[10px] flex items-center justify-center text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#2c2c2c] disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer';
+      'h-5 px-1 rounded-ui-xs text-[10px] flex items-center justify-center text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer';
 
     const btnActive =
-      'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent-border)]';
+      'bg-ui-accent-subtle text-ui-accent ring-1 ring-inset ring-ui-accent-border';
 
     const stageCursorClass = !activeItem?.src
       ? 'cursor-default'
@@ -666,7 +666,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
         onDragOver={handleDragOver}
         onDragLeave={handleDragLeave}
         onDrop={handleDrop}
-        className="flex flex-col h-full min-h-0 select-none relative bg-[#202020] text-[#e5e5e5]"
+        className="flex flex-col h-full min-h-0 select-none relative bg-ui-panel text-ui-primary"
       >
         {/* Hidden Local Image Inputs */}
         <input
@@ -695,7 +695,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
         />
 
         {/* Top Bar: Reference Management (+, < >, index, list toggle, delete) */}
-        <div className="h-6 px-1 flex items-center justify-between gap-1 shrink-0 border-b bg-[#1b1b1b] border-white/[0.06]">
+        <div className="h-6 px-1 flex items-center justify-between gap-1 shrink-0 border-b bg-ui-header border-ui-subtle">
           <div className="flex items-center gap-0.5 min-w-0">
             <button
               type="button"
@@ -718,7 +718,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
             </button>
             <span
               data-testid="subview-counter"
-              className="text-[10px] font-mono tabular-nums text-[#a8a8a8] px-0.5 shrink-0"
+              className="text-[10px] font-ui-mono tabular-nums text-ui-muted px-0.5 shrink-0"
             >
               {items.length > 0 ? `${activeIndex + 1}/${items.length}` : '0/0'}
             </span>
@@ -737,7 +737,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
           <span
             data-testid="subview-active-name"
             title={activeItem?.name || ''}
-            className="text-[10px] text-[#9e9e9e] truncate flex-1 text-center px-1"
+            className="text-[10px] text-ui-secondary truncate flex-1 text-center px-1"
           >
             {activeItem?.name || 'No reference'}
           </span>
@@ -760,7 +760,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
               disabled={!activeItem}
               onClick={() => activeItem && subViewStoreActions.removeImage(activeItem.id)}
               title="Remove Current Reference"
-              className={`${btnBase} w-5 hover:text-rose-400`}
+              className={`${btnBase} w-5 hover:text-ui-danger`}
             >
               <Trash2 className="w-3 h-3" />
             </button>
@@ -771,7 +771,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
         {showList && items.length > 0 && (
           <div
             data-testid="subview-list-drawer"
-            className="max-h-24 overflow-y-auto shrink-0 border-b px-1 py-0.5 flex flex-col gap-0.5 bg-[#181818] border-white/[0.06]"
+            className="max-h-24 overflow-y-auto shrink-0 border-b px-1 py-0.5 flex flex-col gap-0.5 bg-ui-input border-ui-subtle"
           >
             {items.map((item, idx) => {
               const isSelected = item.id === activeItem?.id;
@@ -780,25 +780,25 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
                   key={item.id}
                   data-testid={`subview-list-item-${item.id}`}
                   onClick={() => subViewStoreActions.selectImage(item.id)}
-                  className={`flex items-center gap-1.5 px-1 py-0.5 rounded text-[10px] cursor-pointer ${
+                  className={`flex items-center gap-1.5 px-1 py-0.5 rounded-ui-xs text-[10px] cursor-pointer transition-colors ${
                     isSelected
-                      ? 'bg-[#2c2c2c] text-[#f5f5f5]'
-                      : 'text-[#a3a3a3] hover:bg-[#242424]'
+                      ? 'bg-ui-control-active text-ui-primary'
+                      : 'text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
                   }`}
                 >
                   {item.src ? (
                     <img
                       src={item.src}
                       alt=""
-                      className="w-4 h-4 object-cover rounded-sm shrink-0 bg-[#111]"
+                      className="w-4 h-4 object-cover rounded-ui-xs shrink-0 bg-ui-void"
                     />
                   ) : (
-                    <div className="w-4 h-4 rounded-sm shrink-0 bg-[#2a2a2a] flex items-center justify-center text-[8px]">
+                    <div className="w-4 h-4 rounded-ui-xs shrink-0 bg-ui-control flex items-center justify-center text-[8px] font-ui-mono tabular-nums">
                       {idx + 1}
                     </div>
                   )}
                   <span className="truncate flex-1">{item.name}</span>
-                  <span className="text-[9px] opacity-60 font-mono shrink-0">
+                  <span className="text-[9px] text-ui-muted font-ui-mono tabular-nums shrink-0">
                     {item.width}x{item.height}
                   </span>
                 </div>
@@ -822,8 +822,8 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
           onPointerCancel={finishStageInteraction}
           className={`relative flex-1 min-h-[76px] overflow-hidden flex items-center justify-center ${stageCursorClass} ${
             isDragOverFiles
-              ? 'ring-2 ring-inset ring-[var(--accent)] bg-[var(--accent-subtle)]'
-              : 'bg-[#141414]'
+              ? 'ring-2 ring-inset ring-ui-accent bg-ui-accent-subtle'
+              : 'bg-ui-void'
           }`}
         >
           <canvas
@@ -838,7 +838,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
               type="button"
               data-testid="subview-empty-dropzone"
               onClick={() => fileInputRef.current?.click()}
-              className="z-10 flex flex-col items-center gap-1 px-3 py-2 rounded border border-dashed border-white/[0.15] hover:border-[var(--accent)] text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+              className="z-10 flex flex-col items-center gap-1 px-3 py-2 rounded-ui-sm border border-dashed border-ui-default hover:border-ui-accent text-ui-muted hover:text-ui-primary transition-colors cursor-pointer"
             >
               <ImagePlus className="w-4 h-4 opacity-75" />
               <span className="text-[10px]">Drop images or click +</span>
@@ -848,13 +848,13 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
           {/* Persisted Metadata-Only Slot (image exceeded localStorage budget) */}
           {activeItem && !activeItem.src && (
             <div className="z-10 flex flex-col items-center gap-1 px-2 text-center">
-              <span className="text-[10px] text-[#9e9e9e]">
+              <span className="text-[10px] text-ui-secondary">
                 {activeItem.name} (reload file)
               </span>
               <button
                 type="button"
                 onClick={() => reloadInputRef.current?.click()}
-                className="h-5 px-2 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[10px] text-[#e5e5e5] flex items-center gap-1 cursor-pointer"
+                className="h-5 px-2 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-primary flex items-center gap-1 cursor-pointer transition-colors"
               >
                 <RefreshCw className="w-3 h-3" />
                 <span>Re-open</span>
@@ -864,7 +864,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
 
           {/* Error Pill */}
           {loadError && (
-            <div className="absolute bottom-1 left-1 right-1 z-20 px-1.5 py-0.5 rounded bg-rose-950/90 border border-rose-500/40 text-[9px] text-rose-200 truncate">
+            <div className="absolute bottom-1 left-1 right-1 z-20 px-1.5 py-0.5 rounded-ui-xs bg-ui-elevated border border-ui-danger/50 text-[9px] text-ui-danger truncate">
               {loadError}
             </div>
           )}
@@ -873,19 +873,19 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
           {sampledHex && (
             <div
               data-testid="subview-sampled-pill"
-              className="absolute top-1 right-1 z-20 px-1.5 py-0.5 rounded bg-[#161616]/90 border border-white/15 flex items-center gap-1 pointer-events-none shadow"
+              className="absolute top-1 right-1 z-20 px-1.5 py-0.5 rounded-ui-sm bg-ui-floating border border-ui-default flex items-center gap-1 pointer-events-none shadow-ui-floating"
             >
               <span
-                className="w-2.5 h-2.5 rounded-sm border border-white/30 shrink-0"
+                className="w-2.5 h-2.5 rounded-ui-xs border border-ui-strong shrink-0"
                 style={{ backgroundColor: sampledHex }}
               />
-              <span className="text-[9px] font-mono text-[#e5e5e5] uppercase">{sampledHex}</span>
+              <span className="text-[9px] font-ui-mono tabular-nums text-ui-primary uppercase">{sampledHex}</span>
             </div>
           )}
         </div>
 
         {/* Bottom Compact Control Bar (Strictly Local Sub View Transforms + Eyedropper Mode) */}
-        <div className="shrink-0 px-1.5 py-1 flex items-center justify-between gap-0.5 flex-wrap border-t bg-[#1b1b1b] border-white/[0.06]">
+        <div className="shrink-0 px-1.5 py-1 flex items-center justify-between gap-0.5 flex-wrap border-t bg-ui-header border-ui-subtle">
           {/* Zoom + Fit */}
           <div className="flex items-center gap-0.5">
             <button
@@ -938,7 +938,7 @@ export const SubViewPanel: React.FC<SubViewPanelProps> = React.memo(
               disabled={!activeItem}
               onClick={handleSubResetRotation}
               title="Reset Sub View Rotation (0°)"
-              className={`${btnBase} px-1 font-mono tabular-nums`}
+              className={`${btnBase} px-1 font-ui-mono tabular-nums`}
             >
               {`${Math.round(activeItem?.rotation ?? 0)}°`}
             </button>

@@ -197,8 +197,11 @@ export interface ISparseTileGridHost extends ISparseTileGridMemoryHost {
   readonly ingestedLayers: Set<string>;
   readonly dirtyLodTiles: Set<string>;
   readonly layerVersions: Map<string, number>;
+  readonly tileRemoteEpochs: Map<string, number>;
+  readonly layerRemoteEpochs: Map<string, number>;
   readonly scratchRGBA: Uint8ClampedArray;
   readonly writeScratchRGBA: Uint8ClampedArray;
+  getTileRemoteEpoch(tileKey: string): number;
   getThumbCanvas(): HTMLCanvasElement | null;
   setThumbCanvas(canvas: HTMLCanvasElement | null): void;
   getMemoryManager(): ITileMemoryManagerHost | null;
@@ -211,7 +214,13 @@ export interface ISparseTileGridHost extends ISparseTileGridMemoryHost {
   getLayerFormat(layerId: string): TileFormat;
   getTile(layerId: string, tileX: number, tileY: number, lod?: number): TileBuffer | null;
   getOrCreateTile(layerId: string, tileX: number, tileY: number, format?: TileFormat, lod?: number): TileBuffer;
-  setTile(layerId: string, tileX: number, tileY: number, tile: TileBuffer): void;
+  setTile(
+    layerId: string,
+    tileX: number,
+    tileY: number,
+    tile: TileBuffer,
+    suppressNotify?: boolean
+  ): void;
   deleteTile(layerId: string, tileX: number, tileY: number, lod?: number): void;
   getLayerTiles(layerId: string, lod?: number): TileBuffer[];
   getTileAsRGBA(tile: TileBuffer): Uint8ClampedArray;

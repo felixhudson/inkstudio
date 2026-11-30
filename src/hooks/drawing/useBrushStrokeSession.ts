@@ -10,7 +10,7 @@ import { CubicBezierSegment } from '../../engine/SplineGenerator';
 import { BrushRenderOptions } from '../../engine/BrushEngine';
 import { GpuDab } from '../../engine/WebGlBrushEngine';
 import { ConstraintAxis } from '../../types/perspective';
-import { useToolStore, toolStoreActions } from '../../stores';
+import { useToolStore, toolStoreActions, uiStoreActions } from '../../stores';
 import { recoveryService } from '../../services/recoveryService';
 import { isNativeRustAvailable } from '../../utils/nativeBackend';
 import {
@@ -21,6 +21,7 @@ import {
   NativeTabletBridgeState,
   processNativeTabletBatch,
 } from './brushStrokeSession/nativeTabletBridge';
+import { isWorkspaceInteractionActive } from '../../utils/workspacePointerGuard';
 import {
   StrokeSessionHelpers,
   StrokeSessionState,
@@ -184,6 +185,7 @@ export function useBrushStrokeSession(
         paramsRef.current.onQuickShapePreviewChangeRef?.current?.(null);
       }
       recoveryService.setDrawingActive(false);
+      uiStoreActions.setIsDrawing(false);
     };
   }, [viewportRef, disabled, activeSessionId]);
 
@@ -197,6 +199,7 @@ export function useBrushStrokeSession(
   const nativeBridgeStateRef = useRef<NativeTabletBridgeState>({
     nativeStrokeActive: false,
     prevToolBeforeEraserFlip: null,
+    contactBlockedUntilPenUp: false,
   });
 
   const abortActiveStroke = useCallback(() => {
@@ -436,6 +439,7 @@ export function useBrushStrokeSession(
     const bridgeState = nativeBridgeStateRef.current;
     bridgeState.nativeStrokeActive = false;
     bridgeState.prevToolBeforeEraserFlip = null;
+    bridgeState.contactBlockedUntilPenUp = false;
     const modKeys = { shift: false, alt: false };
 
     const onKeyDown = (ev: KeyboardEvent) => {
@@ -450,6 +454,7 @@ export function useBrushStrokeSession(
     window.addEventListener('keyup', onKeyUp, true);
 
     const isPointOverCanvasViewport = (x: number, y: number): boolean => {
+      if (isWorkspaceInteractionActive()) return false;
       const vp = viewportRef.current;
       if (!vp) return false;
       const rect = vp.getBoundingClientRect();
@@ -457,8 +462,14 @@ export function useBrushStrokeSession(
       const topEl = typeof document !== 'undefined' ? document.elementFromPoint(x, y) : null;
       if (!topEl) return true;
       if (!vp.contains(topEl)) return false;
-      // Do not hijack clicks on floating UI pills / buttons inside viewport
-      if (topEl.closest('button, input, select, textarea, [data-floating-ui]')) return false;
+      // Do not hijack clicks on floating UI pills / buttons / HUD chrome inside viewport
+      if (
+        topEl.closest(
+          'button, input, select, textarea, [data-floating-ui], [data-chrome-floating], [data-dock-col-splitter], [data-dock-group-splitter], [data-dock-cell-splitter], [data-bottom-dock-splitter]'
+        )
+      ) {
+        return false;
+      }
       return true;
     };
 
@@ -472,7 +483,7 @@ export function useBrushStrokeSession(
       processNativeTabletBatch(batch, bridgeState, modKeys, {
         getTool: helpers.getTool,
         selectTool: (tool) => toolStoreActions.selectTool(tool),
-        isDisabled: () => paramsRef.current.disabled,
+        isDisabled: () => paramsRef.current.disabled || isWorkspaceInteractionActive(),
         isStrokeActive: () => paramsRef.current.isDrawingRef.current,
         isPointOverCanvasViewport,
         onPointerDown: (evt) => runPointerDown(state, paramsRef.current, helpers, evt),

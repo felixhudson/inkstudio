@@ -210,8 +210,12 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
 
     const dist = Math.hypot(x1 - x0, y1 - y0);
     const steps = Math.max(1, Math.ceil(dist / 1.5));
+    const resolvedInk =
+      (typeof window !== 'undefined'
+        ? getComputedStyle(document.documentElement).getPropertyValue('--ui-text-primary').trim()
+        : '') || 'rgb(128, 128, 128)';
     ctx.save();
-    ctx.fillStyle = '#e5e5e5';
+    ctx.fillStyle = resolvedInk;
     for (let i = 0; i <= steps; i++) {
       const t = i / steps;
       const x = x0 + (x1 - x0) * t;
@@ -295,12 +299,12 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
     <section className="space-y-3">
       <div className="flex items-center justify-between">
         <div>
-          <h3 className="text-xs font-medium text-[#e5e5e5]">Global Pen Pressure Curve</h3>
-          <p className="text-[11px] text-[#8a8a8a]">
+          <h3 className="text-xs font-medium text-ui-primary">Global Pen Pressure Curve</h3>
+          <p className="text-[11px] text-ui-muted">
             Click curve to add point, drag to adjust, double-click interior point to remove
           </p>
         </div>
-        <label className="flex items-center gap-1.5 text-[11px] text-[#e5e5e5] cursor-pointer">
+        <label className="flex items-center gap-1.5 text-[11px] text-ui-primary cursor-pointer">
           <input
             type="checkbox"
             checked={value.enabled}
@@ -319,10 +323,10 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
               key={preset}
               type="button"
               onClick={() => onChange(createPressureCurvePreset(preset, value.enabled))}
-              className={`px-2.5 py-1 rounded text-[11px] capitalize transition-colors cursor-pointer ${
+              className={`px-2.5 py-1 rounded-ui-sm text-[11px] capitalize transition-colors cursor-pointer border ${
                 active
-                  ? 'bg-[#2c2c2c] text-[#e5e5e5] ring-1 ring-[var(--accent-border)] font-medium'
-                  : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60'
+                  ? 'bg-ui-control-active text-ui-primary border-ui-accent-border font-medium'
+                  : 'bg-ui-header text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
               {preset}
@@ -330,7 +334,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
           );
         })}
         {liveSample && (
-          <span className="ml-auto font-mono text-[10px] text-[#8a8a8a]">
+          <span className="ml-auto font-ui-mono tabular-nums text-[10px] text-ui-muted">
             In {Math.round(liveSample.input * 100)}% {'->'} Out {Math.round(liveSample.output * 100)}%
           </span>
         )}
@@ -338,7 +342,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
 
       {/* Curve Graph + Live Stylus Test Strip side-by-side */}
       <div className="grid grid-cols-1 sm:grid-cols-[220px_1fr] gap-3 items-stretch">
-        <div className="bg-[#161616] rounded p-1.5 flex flex-col items-center">
+        <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-1.5 flex flex-col items-center">
           <svg
             ref={svgRef}
             viewBox={`0 0 ${SVG_W} ${SVG_H}`}
@@ -356,14 +360,14 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
               y={PAD}
               width={PLOT_W}
               height={PLOT_H}
-              fill="#121212"
-              stroke="#2c2c2c"
+              fill="var(--ui-bg-input)"
+              stroke="var(--ui-border-default)"
               strokeWidth="1"
             />
 
             {/* 25% / 50% / 75% grid lines */}
             {[0.25, 0.5, 0.75].map((t) => (
-              <g key={t} stroke="#242424" strokeWidth="1">
+              <g key={t} stroke="var(--ui-border-subtle)" strokeWidth="1">
                 <line x1={toSvgX(t)} y1={PAD} x2={toSvgX(t)} y2={PAD + PLOT_H} />
                 <line x1={PAD} y1={toSvgY(t)} x2={PAD + PLOT_W} y2={toSvgY(t)} />
               </g>
@@ -375,20 +379,20 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
               y1={toSvgY(0)}
               x2={toSvgX(1)}
               y2={toSvgY(1)}
-              stroke="#3a3a3a"
+              stroke="var(--ui-border-strong)"
               strokeWidth="1"
               strokeDasharray="3 3"
             />
 
             {/* Area fill under curve */}
-            {areaPathD && <path d={areaPathD} fill="var(--accent-subtle)" />}
+            {areaPathD && <path d={areaPathD} fill="var(--ui-accent-subtle)" />}
 
             {/* Monotone spline curve */}
             {curvePathD && (
               <path
                 d={curvePathD}
                 fill="none"
-                stroke="var(--accent)"
+                stroke="var(--ui-accent)"
                 strokeWidth="2"
                 strokeLinecap="round"
                 strokeLinejoin="round"
@@ -403,15 +407,15 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
                   y1={PAD}
                   x2={toSvgX(liveSample.input)}
                   y2={PAD + PLOT_H}
-                  stroke="rgba(255,255,255,0.22)"
+                  stroke="var(--ui-border-strong)"
                   strokeWidth="1"
                 />
                 <circle
                   cx={toSvgX(liveSample.input)}
                   cy={toSvgY(liveSample.output)}
                   r="4"
-                  fill="#ffffff"
-                  stroke="#161616"
+                  fill="var(--ui-text-primary)"
+                  stroke="var(--ui-bg-input)"
                   strokeWidth="1.5"
                 />
               </g>
@@ -427,8 +431,8 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
                   cx={toSvgX(px)}
                   cy={toSvgY(py)}
                   r={isSelected ? 5.5 : 4.5}
-                  fill={isEndpoint ? '#e5e5e5' : 'var(--accent)'}
-                  stroke="#161616"
+                  fill={isEndpoint ? 'var(--ui-text-primary)' : 'var(--ui-accent)'}
+                  stroke="var(--ui-bg-input)"
                   strokeWidth="1.5"
                   className="cursor-grab"
                   onDoubleClick={(e) => {
@@ -444,7 +448,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
               );
             })}
           </svg>
-          <div className="w-full flex justify-between px-2 pt-0.5 text-[9px] font-mono text-[#8a8a8a]">
+          <div className="w-full flex justify-between px-2 pt-0.5 text-[9px] font-ui-mono tabular-nums text-ui-muted">
             <span>Input 0%</span>
             <span>Output Y / Input X</span>
             <span>100%</span>
@@ -452,18 +456,18 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
         </div>
 
         {/* Live Stylus Test Strip */}
-        <div className="bg-[#161616] rounded p-2.5 flex flex-col justify-between gap-2">
+        <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-2.5 flex flex-col justify-between gap-2">
           <div className="flex items-center justify-between">
             <div>
-              <div className="text-[11px] font-medium text-[#e5e5e5]">Live Stylus Test Strip</div>
-              <div className="text-[10px] text-[#8a8a8a]">
+              <div className="text-[11px] font-medium text-ui-primary">Live Stylus Test Strip</div>
+              <div className="text-[10px] text-ui-muted">
                 Draw with pen (or drag left-to-right with mouse) to test size & opacity
               </div>
             </div>
             <button
               type="button"
               onClick={clearTestCanvas}
-              className="flex items-center gap-1 px-2 py-1 rounded bg-[#202020] hover:bg-[#2c2c2c] text-[10px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+              className="flex items-center gap-1 px-2 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary cursor-pointer transition-colors"
               title="Clear test strip"
             >
               <Trash2 className="w-3 h-3" />
@@ -478,7 +482,7 @@ export const PressureCurveEditor: React.FC<PressureCurveEditorProps> = ({ value,
             onPointerMove={handleTestPointerMove}
             onPointerUp={handleTestPointerUp}
             onPointerCancel={handleTestPointerUp}
-            className="w-full h-[132px] rounded bg-[#121212] border border-[#2c2c2c] touch-none cursor-crosshair block"
+            className="w-full h-[132px] rounded-ui-sm bg-ui-input border border-ui-default touch-none cursor-crosshair block"
           />
         </div>
       </div>

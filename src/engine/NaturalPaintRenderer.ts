@@ -25,10 +25,12 @@ import {
   DEFAULT_NATURAL_PAINT_SETTINGS,
 } from '../types/editor';
 import {
+  getSurfaceTextureGradField,
   getSurfaceTextureHeightField,
-  sampleSurfaceTextureGrad,
+  isBuiltinSurfaceTextureUrl,
   SURFACE_TEXELS_PER_PX,
   SURFACE_TEXTURE_SIZE,
+  SurfaceGradientField,
 } from '../utils/proceduralBrushTips';
 import { LayerPixelSampler } from '../utils/colorMixingEngine';
 import { PigmentRgb, pigmentMixRgbOut } from '../utils/pigmentEngine';
@@ -40,10 +42,34 @@ import {
 } from './BristleRibbonEngine';
 import { centripetalCatmullRomToBezier, evaluateFastSpline } from './BrushEngine';
 
-const CHUNK_SIZE = 256;
-const CHUNK_SHIFT = 8;
+const CHUNK_SIZE = 128;
+const CHUNK_SHIFT = 7;
 const CHUNK_MASK = CHUNK_SIZE - 1;
 const CHUNK_PIXELS = CHUNK_SIZE * CHUNK_SIZE;
+const WET_EDGE_Y_STRIDE = CHUNK_SIZE * 2;
+const SURFACE_TEX_MASK = SURFACE_TEXTURE_SIZE - 1;
+
+// Precomputed module-level LUTs (256 bins over [0..1]) to eliminate per-pixel Math.sqrt/Math.sin/Math.pow
+const LUT_STEPS = 256;
+const GROOVE_CROWN_LUT = new Float32Array(LUT_STEPS + 1);
+const TROUGH_CARVE_LUT = new Float32Array(LUT_STEPS + 1);
+const POW_145_INV_LUT = new Float32Array(LUT_STEPS + 1);
+const POW_135_LUT = new Float32Array(LUT_STEPS + 1);
+for (let i = 0; i <= LUT_STEPS; i++) {
+  const x = i / LUT_STEPS;
+  const uCrown = 1.0 - x * x;
+  GROOVE_CROWN_LUT[i] = uCrown > 0 ? Math.sqrt(uCrown) * (0.35 + 0.65 * uCrown) : 0;
+  TROUGH_CARVE_LUT[i] =
+    x > 0.6 && x < 0.98 ? Math.sin(((x - 0.6) / 0.38) * Math.PI) * 0.42 : 0;
+  POW_145_INV_LUT[i] = Math.pow(Math.max(0, 1.0 - x), 1.45);
+  POW_135_LUT[i] = Math.pow(x, 1.35);
+}
+
+// Module-level pooled scratch canvas & RGBA buffer for zero-alloc per-frame live blits
+let pooledScratchDoc: Document | null = null;
+let pooledScratchCanvas: HTMLCanvasElement | null = null;
+let pooledScratchCtx: CanvasRenderingContext2D | null = null;
+let pooledRgbaBuf = new Uint8ClampedArray(0);
 
 // Weak cache extracting luminance height fields from custom uploaded paper textures
 const customTextureHeightCache = new WeakMap<
@@ -293,19 +319,20 @@ export function evaluatePaintCanvasContact(
 interface PaintChunk {
   cx: number;
   cy: number;
-  // Straight RGBA stored in Float32 for banding-free accumulation
+  // Straight RGBA + Paint Height stored in Float32 for banding-free accumulation
   r: Float32Array;
   g: Float32Array;
   b: Float32Array;
   a: Float32Array;
   height: Float32Array;
-  tooth: Float32Array;
+  // Compact 1-byte cached canvas tooth (0 = uncached, 1..255 = [0..1]) & 1-byte bristle index (-1..63)
+  tooth: Uint8Array;
   lastArcU: Float32Array;
-  lastBristle: Int16Array;
+  lastBristle: Int8Array;
 }
 
 const chunkPool: PaintChunk[] = [];
-const MAX_CHUNK_POOL = 24;
+const MAX_CHUNK_POOL = 96;
 
 function acquireChunk(cx: number, cy: number): PaintChunk {
   const recycled = chunkPool.pop();
@@ -317,16 +344,14 @@ function acquireChunk(cx: number, cy: number): PaintChunk {
     recycled.b.fill(0);
     recycled.a.fill(0);
     recycled.height.fill(0);
-    recycled.tooth.fill(-1);
+    recycled.tooth.fill(0);
     recycled.lastArcU.fill(-9999);
     recycled.lastBristle.fill(-1);
     return recycled;
   }
-  const tooth = new Float32Array(CHUNK_PIXELS);
-  tooth.fill(-1);
   const lastArcU = new Float32Array(CHUNK_PIXELS);
   lastArcU.fill(-9999);
-  const lastBristle = new Int16Array(CHUNK_PIXELS);
+  const lastBristle = new Int8Array(CHUNK_PIXELS);
   lastBristle.fill(-1);
   return {
     cx,
@@ -336,7 +361,7 @@ function acquireChunk(cx: number, cy: number): PaintChunk {
     b: new Float32Array(CHUNK_PIXELS),
     a: new Float32Array(CHUNK_PIXELS),
     height: new Float32Array(CHUNK_PIXELS),
-    tooth,
+    tooth: new Uint8Array(CHUNK_PIXELS),
     lastArcU,
     lastBristle,
   };
@@ -395,10 +420,19 @@ export class NaturalPaintStrokeSession {
 
   private readonly chunks = new Map<number, PaintChunk>();
   private readonly chunkStrideX = 65536;
-  private scratchCanvas: HTMLCanvasElement | null = null;
-  private scratchCtx: CanvasRenderingContext2D | null = null;
   private pendingTapPoint: Point | null = null;
   private hasEmittedSegment: boolean = false;
+  // Pre-resolved surface & specular LUTs (zero Map.get / trig / Math.pow in inner pixel loops!)
+  private readonly surfaceField: Uint8Array | null;
+  private readonly dualSurfaceField: Uint8Array | null;
+  private surfaceGradField: SurfaceGradientField | null = null;
+  private readonly grainInvScale: number;
+  private readonly grainRotCos: number;
+  private readonly grainRotSin: number;
+  private readonly hasGrainRot: boolean;
+  private readonly satinSpecLut: Float32Array | null;
+  private readonly glossSpecLut: Float32Array | null;
+
   // Reusable Float32 scratch grids for smooth Sobel impasto relief & 3D cast-shadow ray-marching (zero GC!)
   private hGridRaw: Float32Array = new Float32Array(0);
   private hGridTmp: Float32Array = new Float32Array(0);
@@ -406,6 +440,10 @@ export class NaturalPaintStrokeSession {
   private toothGrid: Float32Array = new Float32Array(0);
   private rowPaintMinX: Int32Array = new Int32Array(0);
   private rowPaintMaxX: Int32Array = new Int32Array(0);
+  private smoothRowMinX: Int32Array = new Int32Array(0);
+  private smoothRowMaxX: Int32Array = new Int32Array(0);
+  private castRowMinX: Int32Array = new Int32Array(0);
+  private castRowMaxX: Int32Array = new Int32Array(0);
 
   // Per-frame deferred dirty region for batched shading & blit (1 flush per animation frame!)
   private pendingDirtyMinX: number = Infinity;
@@ -445,15 +483,30 @@ export class NaturalPaintStrokeSession {
     const s3 = ((strokeSeed * 1103515245 + 12345) >>> 0) / 4294967296;
     const randRot = s3 * Math.PI * 2;
 
+    // Prefer native 1024x1024 power-of-two heightfield for built-in surface textures (avoiding
+    // 512x512 swatch PNG getImageData extraction stall and slow % modulo) while keeping custom
+    // uploaded/imported paper textures working seamlessly.
+    const paperUrl = settings.paperTextureImage?.src || settings.paperTexture;
+    const isBuiltinSurfacePaper = Boolean(
+      settings.surfaceTextureId && (!paperUrl || isBuiltinSurfaceTextureUrl(paperUrl))
+    );
+    const customTex = isBuiltinSurfacePaper
+      ? null
+      : getCustomTextureHeightField(settings.paperTextureImage);
+
+    const surfaceId = settings.surfaceTextureId ?? 'linen-canvas';
+    const scale = Math.max(0.1, settings.paperTextureScale ?? 1.0);
+    const rotateRad = ((settings.paperTextureRotate ?? 0) * Math.PI) / 180;
+
     this.grainParams = {
       mappingMode: settings.grainMappingMode ?? 'canvas-locked',
-      surfaceId: settings.surfaceTextureId ?? 'linen-canvas',
-      customTex: getCustomTextureHeightField(settings.paperTextureImage),
+      surfaceId,
+      customTex,
       dualSurfaceId: settings.dualSurfaceTextureId,
       dualGrainDepth: Math.max(0, Math.min(1, settings.dualGrainDepth ?? 0)),
       grainDepth: Math.max(0, Math.min(1, settings.grain ?? settings.textureDensity ?? 0)),
-      scale: Math.max(0.1, settings.paperTextureScale ?? 1.0),
-      rotateRad: ((settings.paperTextureRotate ?? 0) * Math.PI) / 180,
+      scale,
+      rotateRad,
       contrast: settings.paperTextureContrast ?? 0,
       contrastFactor:
         (settings.paperTextureContrast ?? 0) !== 0
@@ -466,6 +519,34 @@ export class NaturalPaintStrokeSession {
       strokeCos: Math.cos(randRot),
       strokeSin: Math.sin(randRot),
     };
+
+    this.surfaceField = customTex ? null : getSurfaceTextureHeightField(surfaceId);
+    this.dualSurfaceField =
+      settings.dualSurfaceTextureId && this.grainParams.dualGrainDepth > 0.01
+        ? getSurfaceTextureHeightField(settings.dualSurfaceTextureId)
+        : null;
+    this.grainInvScale = 1.0 / Math.max(0.05, scale);
+    this.hasGrainRot = Math.abs(rotateRad) > 1e-4;
+    this.grainRotCos = this.hasGrainRot ? Math.cos(rotateRad) : 1;
+    this.grainRotSin = this.hasGrainRot ? Math.sin(rotateRad) : 0;
+
+    if (this.impasto.enabled && this.impasto.depth > 0.01) {
+      const impGloss = this.impasto.gloss;
+      const satinExp = 10 + impGloss * 11;
+      const glossExp = 30 + impGloss * 46;
+      const sLut = new Float32Array(LUT_STEPS + 1);
+      const gLut = new Float32Array(LUT_STEPS + 1);
+      for (let i = 0; i <= LUT_STEPS; i++) {
+        const x = i / LUT_STEPS;
+        sLut[i] = Math.pow(x, satinExp);
+        gLut[i] = Math.pow(x, glossExp);
+      }
+      this.satinSpecLut = sLut;
+      this.glossSpecLut = gLut;
+    } else {
+      this.satinSpecLut = null;
+      this.glossSpecLut = null;
+    }
   }
 
   private getOrCreateChunk(cx: number, cy: number): PaintChunk {
@@ -482,14 +563,10 @@ export class NaturalPaintStrokeSession {
     return this.chunks.get(cy * this.chunkStrideX + cx);
   }
 
-  private sampleAccumHeight(x: number, y: number): { hPaint: number; tooth: number; alpha: number } {
-    const cx = x >> CHUNK_SHIFT;
-    const cy = y >> CHUNK_SHIFT;
-    const ch = this.getChunk(cx, cy);
-    if (!ch) return { hPaint: 0, tooth: 0.5, alpha: 0 };
-    const idx = ((y & CHUNK_MASK) << CHUNK_SHIFT) + (x & CHUNK_MASK);
-    const tVal = ch.tooth[idx];
-    return { hPaint: ch.height[idx], tooth: tVal < 0 ? 0.5 : tVal, alpha: ch.a[idx] };
+  private sampleAccumAlpha(x: number, y: number): number {
+    const ch = this.getChunk(x >> CHUNK_SHIFT, y >> CHUNK_SHIFT);
+    if (!ch) return 0;
+    return ch.a[((y & CHUNK_MASK) << CHUNK_SHIFT) + (x & CHUNK_MASK)];
   }
 
   /**
@@ -505,6 +582,20 @@ export class NaturalPaintStrokeSession {
     const hasStaticGrain =
       this.grainParams.mappingMode === 'canvas-locked' ||
       this.grainParams.mappingMode === 'random-per-stroke';
+    const surfaceField = this.surfaceField;
+    const canInlineCanvasLockedGrain = Boolean(
+      surfaceField &&
+        !this.grainParams.customTex &&
+        !this.dualSurfaceField &&
+        !this.hasGrainRot &&
+        this.grainParams.mappingMode === 'canvas-locked'
+    );
+    const grainTexScale = this.grainInvScale * SURFACE_TEXELS_PER_PX;
+    const grainInverted = this.grainParams.inverted;
+    const grainBrightnessAdd = this.grainParams.brightness !== 0 ? this.grainParams.brightness / 100.0 : 0;
+    const grainHasContrast = this.grainParams.contrast !== 0;
+    const grainContrastFactor = this.grainParams.contrastFactor ?? 1.0;
+
     const effectiveDry = Math.max(dryBrush, grainDepth * 0.68);
     const softnessInv = 1.0 / Math.max(0.06, 0.14 + (1.0 - effectiveDry) * 0.22);
     const bristleRelief = this.impasto.enabled ? this.impasto.bristleRelief : 0.4;
@@ -512,6 +603,7 @@ export class NaturalPaintStrokeSession {
     const halfEdgeSoft = edgeSoft * 0.5;
     const invEdgeSoft = 1.0 / edgeSoft;
     const halfBrushW = Math.max(2, (this.settings.size || 24) * 0.5);
+    const selfPassWindow = Math.max(14, halfBrushW * 0.9);
     const pigmentStrength = this.engine.config.naturalPaint.pigmentMixingStrength;
     const usePigmentBlend = pigmentStrength > 0.005;
     const mixScratch: PigmentRgb = { r: 0, g: 0, b: 0 };
@@ -551,12 +643,13 @@ export class NaturalPaintStrokeSession {
       const bristleIdx = data[base + 23] | 0;
       const isUnderBed = bristleIdx < 0;
 
-      const maxRad = Math.max(rad0, rad1, 0.75);
+      const maxRad = rad0 > rad1 ? (rad0 > 0.75 ? rad0 : 0.75) : rad1 > 0.75 ? rad1 : 0.75;
+      const maxRBound = maxRad + 0.85;
       const pad = Math.ceil(maxRad + 1.5);
-      const bx0 = Math.floor(Math.min(x0, x1) - pad);
-      const by0 = Math.floor(Math.min(y0, y1) - pad);
-      const bx1 = Math.ceil(Math.max(x0, x1) + pad);
-      const by1 = Math.ceil(Math.max(y0, y1) + pad);
+      const bx0 = Math.floor((x0 < x1 ? x0 : x1) - pad);
+      const by0 = Math.floor((y0 < y1 ? y0 : y1) - pad);
+      const bx1 = Math.ceil((x0 > x1 ? x0 : x1) + pad);
+      const by1 = Math.ceil((y0 > y1 ? y0 : y1) + pad);
 
       if (bx0 < dMinX) dMinX = bx0;
       if (by0 < dMinY) dMinY = by0;
@@ -570,147 +663,189 @@ export class NaturalPaintStrokeSession {
       const invLenSq = lenSq > 1e-6 ? 1.0 / lenSq : 0;
       const segCos = segLen > 1e-4 ? sdx / segLen : 1;
       const segSin = segLen > 1e-4 ? sdy / segLen : 0;
-      const selfPassWindow = Math.max(14, halfBrushW * 0.9);
+      const canTightenScanline = (sdy > 0.5 || sdy < -0.5) && segLen > maxRBound;
+      const invSdy = canTightenScanline ? 1.0 / sdy : 0;
+
       const curvedP = hasGrainOrDry
         ? penCurve
           ? evaluateFastSpline(pressure, penCurve)
-          : Math.max(0, Math.min(1, pressure))
+          : pressure <= 0
+          ? 0
+          : pressure >= 1
+          ? 1
+          : pressure
         : 0;
-      const tiltReduction = 1.0 - Math.max(0, Math.min(1, tiltMag)) * 0.45;
+      const tiltReduction = 1.0 - (tiltMag <= 0 ? 0 : tiltMag >= 1 ? 1 : tiltMag) * 0.45;
+      const dRad = rad1 - rad0;
+      const dA = a1 - a0;
+      const dLoad = load1 - load0;
+      const dH = h1 - h0;
+      const dArcU = arcU1 - arcU0;
+      const dR = r1 - r0;
+      const dG = g1 - g0;
+      const dB = b1 - b0;
 
       for (let py = by0; py <= by1; py++) {
         const cy = py >> CHUNK_SHIFT;
         const lyOff = (py & CHUNK_MASK) << CHUNK_SHIFT;
-        const dy0 = py + 0.5 - y0;
+        const yCenter = py + 0.5;
+        const dy0 = yCenter - y0;
+        let rowMinX = bx0;
+        let rowMaxX = bx1;
+        if (canTightenScanline) {
+          let tA = (yCenter - maxRBound - y0) * invSdy;
+          let tB = (yCenter + maxRBound - y0) * invSdy;
+          if (tA > tB) {
+            const tmp = tA;
+            tA = tB;
+            tB = tmp;
+          }
+          if (tA < 0) tA = 0;
+          else if (tA > 1) tA = 1;
+          if (tB < 0) tB = 0;
+          else if (tB > 1) tB = 1;
+          const xA = x0 + sdx * tA;
+          const xB = x0 + sdx * tB;
+          const xLo = Math.floor((xA < xB ? xA : xB) - maxRBound);
+          const xHi = Math.ceil((xA > xB ? xA : xB) + maxRBound);
+          if (xLo > rowMinX) rowMinX = xLo;
+          if (xHi < rowMaxX) rowMaxX = xHi;
+          if (rowMinX > rowMaxX) continue;
+        }
+
         let cachedCx = -999999;
         let cachedCh: PaintChunk | null = null;
+        const hty = canInlineCanvasLockedGrain ? yCenter * grainTexScale : 0;
+        const afy = canInlineCanvasLockedGrain ? Math.floor(hty) : 0;
+        const av = hty - afy;
+        const rA0 = (afy & SURFACE_TEX_MASK) * SURFACE_TEXTURE_SIZE;
+        const rA1 = ((afy + 1) & SURFACE_TEX_MASK) * SURFACE_TEXTURE_SIZE;
+        const dtDx = sdx * invLenSq;
+        let tRaw = lenSq > 1e-6 ? ((rowMinX + 0.5 - x0) * sdx + dy0 * sdy) * invLenSq : 0;
 
-        for (let px = bx0; px <= bx1; px++) {
-          const dx0 = px + 0.5 - x0;
-          let t = lenSq > 1e-6 ? (dx0 * sdx + dy0 * sdy) * invLenSq : 0;
-          if (t < 0) t = 0;
-          else if (t > 1) t = 1;
+        if (isUnderBed) {
+          for (let px = rowMinX; px <= rowMaxX; px++, tRaw += dtDx) {
+            const t = tRaw <= 0 ? 0 : tRaw >= 1 ? 1 : tRaw;
+            const xCenter = px + 0.5;
+            const ddX = xCenter - (x0 + sdx * t);
+            const ddY = yCenter - (y0 + sdy * t);
+            const rad = rad0 + dRad * t;
+            const maxR = rad + 0.85;
+            const distSq = ddX * ddX + ddY * ddY;
+            if (distSq >= maxR * maxR) continue;
 
-          const ddX = px + 0.5 - (x0 + sdx * t);
-          const ddY = py + 0.5 - (y0 + sdy * t);
-          const rad = rad0 + (rad1 - rad0) * t;
-          const maxR = rad + 0.85;
-          const distSq = ddX * ddX + ddY * ddY;
-          if (distSq >= maxR * maxR) continue;
-          const dist = Math.sqrt(distSq);
-
-          const normD = dist / (rad > 0.5 ? rad : 0.5);
-          const load = load0 + (load1 - load0) * t;
-          const arcU = arcU0 + (arcU1 - arcU0) * t;
-
-          let baseAlpha: number;
-          let grooveCrown: number;
-          let troughCarve = 0;
-          let effLoadForTooth = load;
-
-          if (isUnderBed) {
-            // Cohesive creamy paint cushion: opaque inside core (normD < 0.68), feathered softly across linen flanks
-            const flankRaw = (normD - 0.62) * (1.0 / 0.38);
-            const flankT = flankRaw <= 0 ? 0 : flankRaw >= 1 ? 1 : flankRaw;
-            const coreEnv = 1.0 - flankT * flankT * (3.0 - 2.0 * flankT);
-            baseAlpha = (a0 + (a1 - a0) * t) * coreEnv;
-            grooveCrown = 0.55 + 0.45 * coreEnv;
-            effLoadForTooth = load * (0.28 + 0.72 * coreEnv);
-          } else {
-            // Sculpted rounded cylindrical bristle ridge + recessed outer furrow carving!
-            const aaRaw = (dist - (rad - halfEdgeSoft)) * invEdgeSoft;
-            const aaEdge = 1.0 - (aaRaw <= 0 ? 0 : aaRaw >= 1 ? 1 : aaRaw);
-            const uCrown = 1.0 - normD * normD;
-            grooveCrown = uCrown > 0 ? Math.sqrt(uCrown) * (0.35 + 0.65 * uCrown) : 0;
-            // Outer shoulder of a bristle (0.62 < normD < 0.98) gently carves a 3D furrow into the wet paint bed
-            if (normD > 0.6 && normD < 0.98) {
-              const tt = (normD - 0.6) * (1.0 / 0.38);
-              troughCarve = Math.sin(tt * Math.PI) * bristleRelief * 0.42;
+            const cx = px >> CHUNK_SHIFT;
+            if (cx !== cachedCx) {
+              cachedCh = this.getOrCreateChunk(cx, cy);
+              cachedCx = cx;
             }
-            baseAlpha = (a0 + (a1 - a0) * t) * aaEdge;
-          }
-          if (baseAlpha <= 0.002) continue;
+            const ch = cachedCh!;
+            const idx = lyOff + (px & CHUNK_MASK);
 
-          const cx = px >> CHUNK_SHIFT;
-          if (cx !== cachedCx) {
-            cachedCh = this.getOrCreateChunk(cx, cy);
-            cachedCx = cx;
-          }
-          const ch = cachedCh!;
-          const idx = lyOff + (px & CHUNK_MASK);
+            const arcU = arcU0 + dArcU * t;
+            const prevArc = ch.lastArcU[idx];
+            const prevBr = ch.lastBristle[idx];
+            const isSamePass = prevArc > -9000 && Math.abs(arcU - prevArc) < selfPassWindow;
+            const dstA = ch.a[idx];
 
-          // Sample spatial canvas tooth height H_canvas(x, y) — reuse cached static height across bristle overlaps!
-          let hCanvas = hasStaticGrain ? ch.tooth[idx] : -1;
-          if (hCanvas < 0) {
-            hCanvas = evaluateMappedSurfaceHeight(
-              this.grainParams,
-              px + 0.5,
-              py + 0.5,
-              arcU,
-              acrossV,
-              halfBrushW,
-              segCos,
-              segSin
-            );
-            ch.tooth[idx] = hCanvas;
-          }
+            const load = load0 + dLoad * t;
+            let baseAlpha: number;
+            let grooveCrown: number;
+            let effLoadForTooth = load;
 
-          let toothContact = 1.0;
-          if (hasGrainOrDry) {
-            const cLoad = effLoadForTooth <= 0 ? 0 : effLoadForTooth >= 1 ? 1 : effLoadForTooth;
-            const penRaw = (curvedP * 0.5 + cLoad * 0.5) * (0.38 + 0.62 * cLoad) * tiltReduction;
-            const penetration = penRaw <= 0 ? 0 : penRaw >= 1 ? 1 : penRaw;
-            const cutoff = effectiveDry * (1.0 - penetration * 0.84) * 0.76;
-            const ctRaw = (hCanvas - cutoff) * softnessInv;
-            const ct = ctRaw <= 0 ? 0 : ctRaw >= 1 ? 1 : ctRaw;
-            const smooth = ct * ct * (3.0 - 2.0 * ct);
-            const msRaw = grainDepth * (1.0 - penetration * 0.92) + dryBrush * (1.0 - cLoad * 0.94);
-            const maskStrength = msRaw <= 0 ? 0 : msRaw >= 1 ? 1 : msRaw;
-            toothContact = 1.0 - maskStrength + maskStrength * smooth;
-          }
+            const effR = rad > 0.5 ? rad : 0.5;
+            const coreR = effR * 0.62;
+            if (distSq <= coreR * coreR) {
+              baseAlpha = a0 + dA * t;
+              grooveCrown = 1.0;
+            } else {
+              const normD = Math.sqrt(distSq) / effR;
+              const flankRaw = (normD - 0.62) * (1.0 / 0.38);
+              const flankT = flankRaw <= 0 ? 0 : flankRaw >= 1 ? 1 : flankRaw;
+              const coreEnv = 1.0 - flankT * flankT * (3.0 - 2.0 * flankT);
+              baseAlpha = (a0 + dA * t) * coreEnv;
+              grooveCrown = 0.55 + 0.45 * coreEnv;
+              effLoadForTooth = load * (0.28 + 0.72 * coreEnv);
+            }
+            if (baseAlpha <= 0.002) continue;
 
-          const srcA = baseAlpha * toothContact;
-          if (srcA <= 0.002) continue;
+            const rawH = h0 + dH * t;
+            // Tight conservative same-pass early-out BEFORE sampling canvas tooth!
+            if (isSamePass && dstA >= baseAlpha && ch.height[idx] >= rawH * grooveCrown) {
+              ch.lastArcU[idx] = arcU;
+              continue;
+            }
 
-          const sr = r0 + (r1 - r0) * t;
-          const sg = g0 + (g1 - g0) * t;
-          const sb = b0 + (b1 - b0) * t;
+            const rawToothByte = hasStaticGrain ? ch.tooth[idx] : 0;
+            let hCanvas = rawToothByte > 0 ? (rawToothByte - 1) * (1.0 / 254.0) : -1;
+            if (hCanvas < 0) {
+              if (canInlineCanvasLockedGrain && surfaceField) {
+                const htx = xCenter * grainTexScale;
+                const afx = Math.floor(htx);
+                const au = htx - afx;
+                const ax0 = afx & SURFACE_TEX_MASK;
+                const ax1 = (afx + 1) & SURFACE_TEX_MASK;
+                const a00 = surfaceField[rA0 + ax0];
+                const a10 = surfaceField[rA0 + ax1];
+                const a01 = surfaceField[rA1 + ax0];
+                const a11 = surfaceField[rA1 + ax1];
+                const top = a00 + (a10 - a00) * au;
+                const bot = a01 + (a11 - a01) * au;
+                let gVal = (top + (bot - top) * av) * (1.0 / 255.0);
+                if (grainInverted) gVal = 1.0 - gVal;
+                if (grainBrightnessAdd !== 0) gVal += grainBrightnessAdd;
+                if (grainHasContrast) gVal = (gVal - 0.5) * grainContrastFactor + 0.5;
+                hCanvas = gVal <= 0 ? 0 : gVal >= 1 ? 1 : gVal;
+              } else {
+                hCanvas = evaluateMappedSurfaceHeight(
+                  this.grainParams,
+                  xCenter,
+                  yCenter,
+                  arcU,
+                  acrossV,
+                  halfBrushW,
+                  segCos,
+                  segSin
+                );
+              }
+              ch.tooth[idx] = 1 + ((hCanvas * 254.0 + 0.5) | 0);
+            }
 
-          const prevArc = ch.lastArcU[idx];
-          const prevBr = ch.lastBristle[idx];
-          const isSamePass = prevArc > -9000 && Math.abs(arcU - prevArc) < selfPassWindow;
-          const isSameBristle = isSamePass && prevBr === bristleIdx;
+            let toothContact = 1.0;
+            if (hasGrainOrDry) {
+              const cLoad = effLoadForTooth <= 0 ? 0 : effLoadForTooth >= 1 ? 1 : effLoadForTooth;
+              const penRaw = (curvedP * 0.5 + cLoad * 0.5) * (0.38 + 0.62 * cLoad) * tiltReduction;
+              const penetration = penRaw <= 0 ? 0 : penRaw >= 1 ? 1 : penRaw;
+              const cutoff = effectiveDry * (1.0 - penetration * 0.84) * 0.76;
+              const ctRaw = (hCanvas - cutoff) * softnessInv;
+              const ct = ctRaw <= 0 ? 0 : ctRaw >= 1 ? 1 : ctRaw;
+              const smooth = ct * ct * (3.0 - 2.0 * ct);
+              const msRaw = grainDepth * (1.0 - penetration * 0.92) + dryBrush * (1.0 - cLoad * 0.94);
+              const maskStrength = msRaw <= 0 ? 0 : msRaw >= 1 ? 1 : msRaw;
+              toothContact = 1.0 - maskStrength + maskStrength * smooth;
+            }
 
-          // Continuous strand height: under-bed lays flat cushion; bristles pile thick sculpted crests on top!
-          const rawH = h0 + (h1 - h0) * t;
-          const strandH = isUnderBed
-            ? rawH * grooveCrown * (0.45 + 0.55 * toothContact)
-            : rawH * (0.12 + 1.05 * grooveCrown * (0.42 + 0.58 * bristleRelief)) * (0.35 + 0.65 * toothContact);
+            const srcA = baseAlpha * toothContact;
+            if (srcA <= 0.002) continue;
 
-          const dstA = ch.a[idx];
-          if (isUnderBed) {
+            const strandH = rawH * grooveCrown * (0.45 + 0.55 * toothContact);
             if (isSamePass) {
-              // Under-bed never overwrites individual bristle colors or tall sculpted ridges on the same pass!
               if (srcA > dstA) {
-                const fillW = (srcA - dstA) / Math.max(0.001, srcA);
+                const sr = r0 + dR * t;
+                const sg = g0 + dG * t;
+                const sb = b0 + dB * t;
                 if (prevBr < 0) {
                   ch.r[idx] = sr;
                   ch.g[idx] = sg;
                   ch.b[idx] = sb;
                 } else {
+                  const fillW = (srcA - dstA) / Math.max(0.001, srcA);
                   const dr = ch.r[idx];
                   const dg = ch.g[idx];
                   const db = ch.b[idx];
-                  if (usePigmentBlend && (sr - dr) * (sr - dr) + (sg - dg) * (sg - dg) + (sb - db) * (sb - db) > 16) {
-                    pigmentMixRgbOut(dr, dg, db, sr, sg, sb, fillW, pigmentStrength, mixScratch);
-                    ch.r[idx] = mixScratch.r;
-                    ch.g[idx] = mixScratch.g;
-                    ch.b[idx] = mixScratch.b;
-                  } else {
-                    ch.r[idx] = dr + (sr - dr) * fillW;
-                    ch.g[idx] = dg + (sg - dg) * fillW;
-                    ch.b[idx] = db + (sb - db) * fillW;
-                  }
+                  ch.r[idx] = dr + (sr - dr) * fillW;
+                  ch.g[idx] = dg + (sg - dg) * fillW;
+                  ch.b[idx] = db + (sb - db) * fillW;
                 }
                 ch.a[idx] = srcA;
               }
@@ -718,8 +853,10 @@ export class NaturalPaintStrokeSession {
                 ch.height[idx] = strandH;
               }
             } else {
-              // Fresh pass under-bed lays down a fresh wet paint cushion over any older stroke
-              const depositA = Math.min(1.0, srcA * 0.94);
+              const sr = r0 + dR * t;
+              const sg = g0 + dG * t;
+              const sb = b0 + dB * t;
+              const depositA = srcA * 0.94 >= 1.0 ? 1.0 : srcA * 0.94;
               const outA = depositA + dstA * (1.0 - depositA);
               if (outA > 0.0005) {
                 const dr = ch.r[idx];
@@ -728,7 +865,7 @@ export class NaturalPaintStrokeSession {
                 if (
                   usePigmentBlend &&
                   dstA > 0.002 &&
-                  (sr - dr) * (sr - dr) + (sg - dg) * (sg - dg) + (sb - db) * (sb - db) > 16
+                  (sr - dr) * (sr - dr) + (sg - dg) * (sg - dg) + (sb - db) * (sb - db) > 2500
                 ) {
                   pigmentMixRgbOut(dr, dg, db, sr, sg, sb, depositA / outA, pigmentStrength, mixScratch);
                   ch.r[idx] = mixScratch.r;
@@ -746,92 +883,209 @@ export class NaturalPaintStrokeSession {
               ch.height[idx] = ch.height[idx] * (1.0 - depositA * 0.72) + strandH * (0.28 + depositA * 0.72);
               ch.lastBristle[idx] = -1;
             }
-          } else if (isSameBristle) {
-            // Same bristle continuing across consecutive slice joint -> strictly max envelope (zero dots!)
-            if (srcA > dstA) {
-              ch.r[idx] = sr;
-              ch.g[idx] = sg;
-              ch.b[idx] = sb;
-              ch.a[idx] = srcA;
-            }
-            if (strandH > ch.height[idx]) {
-              ch.height[idx] = strandH;
-            }
-          } else if (isSamePass) {
-            // Individual bristle writing over the under-bed (prevBr === -1) or neighboring tuft in same sweep!
-            const overBed = prevBr < 0;
-            const targetA = Math.min(1.0, Math.max(dstA, srcA) + Math.min(dstA, srcA) * (overBed ? 0.35 : 0.25));
-            if (targetA > 0.0005) {
-              // Bristle's spatially-picked-up color dominates cleanly over the generic under-bed average!
-              const blendW = overBed
-                ? Math.min(0.92, srcA * 1.15)
-                : srcA / Math.max(0.001, srcA + dstA);
-              const dr = ch.r[idx];
-              const dg = ch.g[idx];
-              const db = ch.b[idx];
-              if (
-                usePigmentBlend &&
-                dstA > 0.002 &&
-                (sr - dr) * (sr - dr) + (sg - dg) * (sg - dg) + (sb - db) * (sb - db) > 16
-              ) {
-                pigmentMixRgbOut(dr, dg, db, sr, sg, sb, blendW, pigmentStrength, mixScratch);
-                ch.r[idx] = mixScratch.r;
-                ch.g[idx] = mixScratch.g;
-                ch.b[idx] = mixScratch.b;
-              } else {
-                ch.r[idx] = dr + (sr - dr) * blendW;
-                ch.g[idx] = dg + (sg - dg) * blendW;
-                ch.b[idx] = db + (sb - db) * blendW;
-              }
-              ch.a[idx] = targetA;
-            }
-            if (overBed) {
-              // Pile sculpted crest up above the cushion, OR carve a recessed furrow along the bristle's shoulder!
-              const sculptedH =
-                troughCarve > 0.01
-                  ? Math.max(ch.height[idx] * (1.0 - troughCarve), strandH)
-                  : Math.max(ch.height[idx], ch.height[idx] * 0.42 + strandH);
-              ch.height[idx] = sculptedH;
-              if (grooveCrown > 0.25) ch.lastBristle[idx] = bristleIdx;
-            } else {
-              if (troughCarve > 0.01 && strandH < ch.height[idx]) {
-                ch.height[idx] *= 1.0 - troughCarve * 0.35;
-              } else if (strandH > ch.height[idx]) {
-                ch.height[idx] = strandH;
-                ch.lastBristle[idx] = bristleIdx;
-              }
-            }
-          } else {
-            // Fresh brush pass crossing over an earlier stroke pass -> carve fresh 3D ridges on top!
-            const depositA = Math.min(1.0, srcA * 0.94);
-            const outA = depositA + dstA * (1.0 - depositA);
-            if (outA > 0.0005) {
-              const dr = ch.r[idx];
-              const dg = ch.g[idx];
-              const db = ch.b[idx];
-              if (
-                usePigmentBlend &&
-                dstA > 0.002 &&
-                (sr - dr) * (sr - dr) + (sg - dg) * (sg - dg) + (sb - db) * (sb - db) > 16
-              ) {
-                pigmentMixRgbOut(dr, dg, db, sr, sg, sb, depositA / outA, pigmentStrength, mixScratch);
-                ch.r[idx] = mixScratch.r;
-                ch.g[idx] = mixScratch.g;
-                ch.b[idx] = mixScratch.b;
-              } else {
-                const invOut = 1.0 / outA;
-                const dstW = dstA * (1.0 - depositA);
-                ch.r[idx] = (sr * depositA + dr * dstW) * invOut;
-                ch.g[idx] = (sg * depositA + dg * dstW) * invOut;
-                ch.b[idx] = (sb * depositA + db * dstW) * invOut;
-              }
-              ch.a[idx] = outA;
-            }
-            ch.height[idx] = ch.height[idx] * (1.0 - depositA * 0.78) + strandH * (0.22 + depositA * 0.85);
-            ch.lastBristle[idx] = bristleIdx;
+            ch.lastArcU[idx] = arcU;
           }
+        } else {
+          for (let px = rowMinX; px <= rowMaxX; px++, tRaw += dtDx) {
+            const t = tRaw <= 0 ? 0 : tRaw >= 1 ? 1 : tRaw;
+            const xCenter = px + 0.5;
+            const ddX = xCenter - (x0 + sdx * t);
+            const ddY = yCenter - (y0 + sdy * t);
+            const rad = rad0 + dRad * t;
+            const maxR = rad + 0.85;
+            const distSq = ddX * ddX + ddY * ddY;
+            if (distSq >= maxR * maxR) continue;
 
-          ch.lastArcU[idx] = arcU;
+            const cx = px >> CHUNK_SHIFT;
+            if (cx !== cachedCx) {
+              cachedCh = this.getOrCreateChunk(cx, cy);
+              cachedCx = cx;
+            }
+            const ch = cachedCh!;
+            const idx = lyOff + (px & CHUNK_MASK);
+
+            const arcU = arcU0 + dArcU * t;
+            const prevArc = ch.lastArcU[idx];
+            const prevBr = ch.lastBristle[idx];
+            const isSamePass = prevArc > -9000 && Math.abs(arcU - prevArc) < selfPassWindow;
+            const isSameBristle = isSamePass && prevBr === bristleIdx;
+
+            // Skip exact duplicate trailing endcap of the same continuous bristle
+            if (isSameBristle && t === 0) {
+              continue;
+            }
+
+            const dist = Math.sqrt(distSq);
+            const normD = dist / (rad > 0.5 ? rad : 0.5);
+            const aaRaw = (dist - (rad - halfEdgeSoft)) * invEdgeSoft;
+            const aaEdge = 1.0 - (aaRaw <= 0 ? 0 : aaRaw >= 1 ? 1 : aaRaw);
+            const baseAlpha = (a0 + dA * t) * aaEdge;
+            if (baseAlpha <= 0.002) continue;
+
+            const lutIdx = normD >= 1.0 ? LUT_STEPS : (normD * LUT_STEPS + 0.5) | 0;
+            const grooveCrown = GROOVE_CROWN_LUT[lutIdx];
+            const rawH = h0 + dH * t;
+            const maxLocalH = rawH * (0.12 + 1.05 * grooveCrown * (0.42 + 0.58 * bristleRelief));
+            const dstA = ch.a[idx];
+
+            // Tight per-pixel same-bristle early-out BEFORE tooth sampling & blending!
+            if (isSameBristle && dstA >= baseAlpha && ch.height[idx] >= maxLocalH) {
+              ch.lastArcU[idx] = arcU;
+              continue;
+            }
+
+            const troughCarve = TROUGH_CARVE_LUT[lutIdx] * bristleRelief;
+            const load = load0 + dLoad * t;
+
+            const rawToothByte = hasStaticGrain ? ch.tooth[idx] : 0;
+            let hCanvas = rawToothByte > 0 ? (rawToothByte - 1) * (1.0 / 254.0) : -1;
+            if (hCanvas < 0) {
+              if (canInlineCanvasLockedGrain && surfaceField) {
+                const htx = xCenter * grainTexScale;
+                const afx = Math.floor(htx);
+                const au = htx - afx;
+                const ax0 = afx & SURFACE_TEX_MASK;
+                const ax1 = (afx + 1) & SURFACE_TEX_MASK;
+                const a00 = surfaceField[rA0 + ax0];
+                const a10 = surfaceField[rA0 + ax1];
+                const a01 = surfaceField[rA1 + ax0];
+                const a11 = surfaceField[rA1 + ax1];
+                const top = a00 + (a10 - a00) * au;
+                const bot = a01 + (a11 - a01) * au;
+                let gVal = (top + (bot - top) * av) * (1.0 / 255.0);
+                if (grainInverted) gVal = 1.0 - gVal;
+                if (grainBrightnessAdd !== 0) gVal += grainBrightnessAdd;
+                if (grainHasContrast) gVal = (gVal - 0.5) * grainContrastFactor + 0.5;
+                hCanvas = gVal <= 0 ? 0 : gVal >= 1 ? 1 : gVal;
+              } else {
+                hCanvas = evaluateMappedSurfaceHeight(
+                  this.grainParams,
+                  xCenter,
+                  yCenter,
+                  arcU,
+                  acrossV,
+                  halfBrushW,
+                  segCos,
+                  segSin
+                );
+              }
+              ch.tooth[idx] = 1 + ((hCanvas * 254.0 + 0.5) | 0);
+            }
+
+            let toothContact = 1.0;
+            if (hasGrainOrDry) {
+              const cLoad = load <= 0 ? 0 : load >= 1 ? 1 : load;
+              const penRaw = (curvedP * 0.5 + cLoad * 0.5) * (0.38 + 0.62 * cLoad) * tiltReduction;
+              const penetration = penRaw <= 0 ? 0 : penRaw >= 1 ? 1 : penRaw;
+              const cutoff = effectiveDry * (1.0 - penetration * 0.84) * 0.76;
+              const ctRaw = (hCanvas - cutoff) * softnessInv;
+              const ct = ctRaw <= 0 ? 0 : ctRaw >= 1 ? 1 : ctRaw;
+              const smooth = ct * ct * (3.0 - 2.0 * ct);
+              const msRaw = grainDepth * (1.0 - penetration * 0.92) + dryBrush * (1.0 - cLoad * 0.94);
+              const maskStrength = msRaw <= 0 ? 0 : msRaw >= 1 ? 1 : msRaw;
+              toothContact = 1.0 - maskStrength + maskStrength * smooth;
+            }
+
+            const srcA = baseAlpha * toothContact;
+            if (srcA <= 0.002) continue;
+
+            const strandH = maxLocalH * (0.35 + 0.65 * toothContact);
+
+            if (isSameBristle) {
+              if (srcA > dstA) {
+                ch.r[idx] = r0 + dR * t;
+                ch.g[idx] = g0 + dG * t;
+                ch.b[idx] = b0 + dB * t;
+                ch.a[idx] = srcA;
+              }
+              if (strandH > ch.height[idx]) {
+                ch.height[idx] = strandH;
+              }
+            } else if (isSamePass) {
+              const sr = r0 + dR * t;
+              const sg = g0 + dG * t;
+              const sb = b0 + dB * t;
+              const overBed = prevBr < 0;
+              const maxA = dstA > srcA ? dstA : srcA;
+              const minA = dstA < srcA ? dstA : srcA;
+              const targetRaw = maxA + minA * (overBed ? 0.35 : 0.25);
+              const targetA = targetRaw >= 1.0 ? 1.0 : targetRaw;
+              if (targetA > 0.0005) {
+                const blendW = overBed
+                  ? srcA * 1.15 >= 0.92
+                    ? 0.92
+                    : srcA * 1.15
+                  : srcA / Math.max(0.001, srcA + dstA);
+                const dr = ch.r[idx];
+                const dg = ch.g[idx];
+                const db = ch.b[idx];
+                // Over-bed is already the local average of these exact Kubelka-Munk bristles; use
+                // full Kubelka-Munk only when distinct contrasting pigments genuinely overlap!
+                if (
+                  !overBed &&
+                  usePigmentBlend &&
+                  dstA > 0.002 &&
+                  (sr - dr) * (sr - dr) + (sg - dg) * (sg - dg) + (sb - db) * (sb - db) > 2500
+                ) {
+                  pigmentMixRgbOut(dr, dg, db, sr, sg, sb, blendW, pigmentStrength, mixScratch);
+                  ch.r[idx] = mixScratch.r;
+                  ch.g[idx] = mixScratch.g;
+                  ch.b[idx] = mixScratch.b;
+                } else {
+                  ch.r[idx] = dr + (sr - dr) * blendW;
+                  ch.g[idx] = dg + (sg - dg) * blendW;
+                  ch.b[idx] = db + (sb - db) * blendW;
+                }
+                ch.a[idx] = targetA;
+              }
+              if (overBed) {
+                const curH = ch.height[idx];
+                ch.height[idx] =
+                  troughCarve > 0.01
+                    ? Math.max(curH * (1.0 - troughCarve), strandH)
+                    : Math.max(curH, curH * 0.42 + strandH);
+                if (grooveCrown > 0.25) ch.lastBristle[idx] = bristleIdx;
+              } else {
+                if (troughCarve > 0.01 && strandH < ch.height[idx]) {
+                  ch.height[idx] *= 1.0 - troughCarve * 0.35;
+                } else if (strandH > ch.height[idx]) {
+                  ch.height[idx] = strandH;
+                  ch.lastBristle[idx] = bristleIdx;
+                }
+              }
+            } else {
+              const sr = r0 + dR * t;
+              const sg = g0 + dG * t;
+              const sb = b0 + dB * t;
+              const depositA = srcA * 0.94 >= 1.0 ? 1.0 : srcA * 0.94;
+              const outA = depositA + dstA * (1.0 - depositA);
+              if (outA > 0.0005) {
+                const dr = ch.r[idx];
+                const dg = ch.g[idx];
+                const db = ch.b[idx];
+                if (
+                  usePigmentBlend &&
+                  dstA > 0.002 &&
+                  (sr - dr) * (sr - dr) + (sg - dg) * (sg - dg) + (sb - db) * (sb - db) > 2500
+                ) {
+                  pigmentMixRgbOut(dr, dg, db, sr, sg, sb, depositA / outA, pigmentStrength, mixScratch);
+                  ch.r[idx] = mixScratch.r;
+                  ch.g[idx] = mixScratch.g;
+                  ch.b[idx] = mixScratch.b;
+                } else {
+                  const invOut = 1.0 / outA;
+                  const dstW = dstA * (1.0 - depositA);
+                  ch.r[idx] = (sr * depositA + dr * dstW) * invOut;
+                  ch.g[idx] = (sg * depositA + dg * dstW) * invOut;
+                  ch.b[idx] = (sb * depositA + db * dstW) * invOut;
+                }
+                ch.a[idx] = outA;
+              }
+              ch.height[idx] = ch.height[idx] * (1.0 - depositA * 0.78) + strandH * (0.22 + depositA * 0.85);
+              ch.lastBristle[idx] = bristleIdx;
+            }
+            ch.lastArcU[idx] = arcU;
+          }
         }
       }
     }
@@ -875,27 +1129,45 @@ export class NaturalPaintStrokeSession {
     const hx = lx;
     const hy = ly;
     const hz = lz + 1.0;
-    const hLen = Math.hypot(hx, hy, hz) || 1;
+    const hLen = Math.sqrt(hx * hx + hy * hy + hz * hz) || 1;
     const nhx = hx / hLen;
     const nhy = hy / hLen;
     const nhz = hz / hLen;
 
     const reliefScale = 4.6 + impDepth * 9.2;
     const toothReliefScale = (2.2 + grainDepth * 5.2) * (0.55 + impContrast * 0.65);
-    const satinExp = 10 + impGloss * 11;
-    const glossExp = 30 + impGloss * 46;
     const satinAmp = (0.12 + impGloss * 0.24) * (0.45 + impDepth * 0.6);
     const glossAmp = impGloss * (0.24 + impDepth * 0.44);
     const diffAmp = 0.36 + impContrast * 0.52;
+    const keyLiftBase = (0.20 + impGloss * 0.30) * (0.45 + impContrast * 0.55) * 110;
+    const satinScale = satinAmp * 124;
+    const glossScale = glossAmp * 195;
+    const castDarkenScale = 0.30 + impContrast * 0.26;
+    const aoScale = 1.0 + impContrast * 1.5;
+    const underShadowScale = 0.08 + impDepth * 0.14;
+    const shadowScale = 1.55 + impContrast * 1.45;
 
     // Horizontal directional light unit vector & calibrated raking ray slope for real 3D heightfield cast shadows!
-    const horizLen = Math.hypot(lx, ly) || 1;
+    const horizLen = Math.sqrt(lx * lx + ly * ly) || 1;
     const dlx = lx / horizLen;
     const dly = ly / horizLen;
-    // Lower raking ray slope lets 3D impasto ridges physically cast crisp 2-9px shadows into grooves & onto canvas!
     const raySlope = (lz / horizLen) * 0.088;
 
-    // Pre-build dual-frequency Float32 grids (gw x gh with 10px border for 8-tap directional cast shadow reach!)
+    // Use true 2x-DPI precomputed analytical surface gradients for built-in canvas-locked / random-per-stroke textures
+    const canUseAnalyticalToothGrad =
+      !this.grainParams.customTex &&
+      (this.grainParams.mappingMode === 'canvas-locked' ||
+        this.grainParams.mappingMode === 'random-per-stroke');
+    const needToothGrid = impastoOn && !canUseAnalyticalToothGrad && grainDepth > 0.01;
+    let gradField: SurfaceGradientField | null = null;
+    if (impastoOn && canUseAnalyticalToothGrad && grainDepth > 0.01) {
+      if (!this.surfaceGradField) {
+        this.surfaceGradField = getSurfaceTextureGradField(this.grainParams.surfaceId);
+      }
+      gradField = this.surfaceGradField;
+    }
+
+    // Pre-build dual-frequency Float32 grids (gw x gh with 10px border for 5-tap directional cast shadow reach!)
     const border = impastoOn ? 10 : 2;
     const gw = rw + border * 2;
     const gh = rh + border * 2;
@@ -905,24 +1177,50 @@ export class NaturalPaintStrokeSession {
     let maxPaintGx = -1;
     let minPaintGy = gh;
     let maxPaintGy = -1;
+
+    // Precomputed constant-offset 5-tap cast shadow raymarcher on the already-3x3-smoothed heightfield
+    // (5 loads instead of 20 bilinear loads, keeping all shadow params in CPU registers!)
+    const tapIdxX0 = Math.round(dlx * 1.2), tapIdxY0 = Math.round(dly * 1.2);
+    const tapIdxX1 = Math.round(dlx * 2.5), tapIdxY1 = Math.round(dly * 2.5);
+    const tapIdxX2 = Math.round(dlx * 4.0), tapIdxY2 = Math.round(dly * 4.0);
+    const tapIdxX3 = Math.round(dlx * 5.8), tapIdxY3 = Math.round(dly * 5.8);
+    const tapIdxX4 = Math.round(dlx * 7.8), tapIdxY4 = Math.round(dly * 7.8);
+    const off0 = tapIdxY0 * gw + tapIdxX0;
+    const off1 = tapIdxY1 * gw + tapIdxX1;
+    const off2 = tapIdxY2 * gw + tapIdxX2;
+    const off3 = tapIdxY3 * gw + tapIdxX3;
+    const off4 = tapIdxY4 * gw + tapIdxX4;
+    const sl0 = raySlope * 1.2, fd0 = (1.0 - 1.2 * 0.115) * (1.0 - 1.2 * 0.115) * 1.25;
+    const sl1 = raySlope * 2.5, fd1 = (1.0 - 2.5 * 0.115) * (1.0 - 2.5 * 0.115) * 1.25;
+    const sl2 = raySlope * 4.0, fd2 = (1.0 - 4.0 * 0.115) * (1.0 - 4.0 * 0.115) * 1.25;
+    const sl3 = raySlope * 5.8, fd3 = (1.0 - 5.8 * 0.115) * (1.0 - 5.8 * 0.115) * 1.25;
+    const sl4 = raySlope * 7.8, fd4 = (1.0 - 7.8 * 0.115) * (1.0 - 7.8 * 0.115) * 1.25;
+
     if (impastoOn) {
       const needed = gw * gh;
       if (this.hGridRaw.length < needed) {
         this.hGridRaw = new Float32Array(needed);
         this.hGridTmp = new Float32Array(needed);
         this.hGridSmooth = new Float32Array(needed);
+      }
+      if (needToothGrid && this.toothGrid.length < needed) {
         this.toothGrid = new Float32Array(needed);
       }
       if (this.rowPaintMinX.length < gh) {
         this.rowPaintMinX = new Int32Array(gh);
         this.rowPaintMaxX = new Int32Array(gh);
+        this.smoothRowMinX = new Int32Array(gh);
+        this.smoothRowMaxX = new Int32Array(gh);
+        this.castRowMinX = new Int32Array(gh);
+        this.castRowMaxX = new Int32Array(gh);
       }
       const rawH = this.hGridRaw;
       const tmpH = this.hGridTmp;
       smoothPaintH = this.hGridSmooth;
-      rawToothGrid = this.toothGrid;
+      rawToothGrid = needToothGrid ? this.toothGrid : null;
+      const depthScale = impDepth * 1.75;
 
-      // Stage 1: Single-lookup dual-channel extraction with scanline chunk caching
+      // Stage 1: Single-lookup height extraction with scanline chunk caching & empty-chunk skipping
       for (let gy = 0; gy < gh; gy++) {
         const wy = ry + gy - border;
         const cy = wy >> CHUNK_SHIFT;
@@ -932,7 +1230,8 @@ export class NaturalPaintStrokeSession {
         let cachedCh: PaintChunk | undefined = undefined;
         let rMin = gw;
         let rMax = -1;
-        for (let gx = 0; gx < gw; gx++) {
+        let gx = 0;
+        while (gx < gw) {
           const wx = rx + gx - border;
           const cx = wx >> CHUNK_SHIFT;
           if (cx !== cachedCx) {
@@ -940,22 +1239,46 @@ export class NaturalPaintStrokeSession {
             cachedCx = cx;
           }
           if (!cachedCh) {
-            rawH[rowOff + gx] = 0;
-            rawToothGrid[rowOff + gx] = 0.5;
+            const skipLen = CHUNK_SIZE - (wx & CHUNK_MASK);
+            const nextGx = gx + skipLen < gw ? gx + skipLen : gw;
+            rawH.fill(0, rowOff + gx, rowOff + nextGx);
+            if (rawToothGrid) rawToothGrid.fill(0.5, rowOff + gx, rowOff + nextGx);
+            gx = nextGx;
             continue;
           }
-          const idx = lyOff + (wx & CHUNK_MASK);
-          const a = cachedCh.a[idx];
-          const tVal = cachedCh.tooth[idx];
-          rawToothGrid[rowOff + gx] = tVal < 0 ? 0.5 : tVal;
-          if (a <= 0.002) {
-            rawH[rowOff + gx] = 0;
-            continue;
+          const localX = wx & CHUNK_MASK;
+          const chunkSpan = CHUNK_SIZE - localX;
+          const endGx = gx + chunkSpan < gw ? gx + chunkSpan : gw;
+          const chA = cachedCh.a;
+          const chH = cachedCh.height;
+          const chT = cachedCh.tooth;
+          let idx = lyOff + localX;
+          if (rawToothGrid) {
+            for (let k = gx; k < endGx; k++, idx++) {
+              const a = chA[idx];
+              const tByte = chT[idx];
+              rawToothGrid[rowOff + k] = tByte > 0 ? (tByte - 1) * (1.0 / 254.0) : 0.5;
+              if (a <= 0.002) {
+                rawH[rowOff + k] = 0;
+              } else {
+                rawH[rowOff + k] = chH[idx] * depthScale * (a * 1.45 >= 1.0 ? 1.0 : a * 1.45);
+                if (k < rMin) rMin = k;
+                if (k > rMax) rMax = k;
+              }
+            }
+          } else {
+            for (let k = gx; k < endGx; k++, idx++) {
+              const a = chA[idx];
+              if (a <= 0.002) {
+                rawH[rowOff + k] = 0;
+              } else {
+                rawH[rowOff + k] = chH[idx] * depthScale * (a * 1.45 >= 1.0 ? 1.0 : a * 1.45);
+                if (k < rMin) rMin = k;
+                if (k > rMax) rMax = k;
+              }
+            }
           }
-          // Pure volumetric paint height (thick oil ridges rise high, edges taper naturally to canvas)
-          rawH[rowOff + gx] = cachedCh.height[idx] * impDepth * 1.75 * (a * 1.45 >= 1.0 ? 1.0 : a * 1.45);
-          if (gx < rMin) rMin = gx;
-          if (gx > rMax) rMax = gx;
+          gx = endGx;
         }
         this.rowPaintMinX[gy] = rMin;
         this.rowPaintMaxX[gy] = rMax;
@@ -967,97 +1290,162 @@ export class NaturalPaintStrokeSession {
         }
       }
 
-      // Stage 2: 1 gentle separable pass [0.22, 0.56, 0.22] on PURE paint volume ONLY!
-      for (let gy = 0; gy < gh; gy++) {
+      // Fast exit when the entire dirty region has zero painted pixels
+      if (maxPaintGx < minPaintGx || maxPaintGy < minPaintGy) {
+        outRgba.fill(0, 0, rw * rh * 4);
+        return;
+      }
+
+      // Stage 2: 1 gentle separable pass [0.22, 0.56, 0.22] restricted strictly to painted rows/cols!
+      tmpH.fill(0, 0, needed);
+      smoothPaintH.fill(0, 0, needed);
+      for (let gy = minPaintGy; gy <= maxPaintGy; gy++) {
+        const rMin = this.rowPaintMinX[gy];
+        const rMax = this.rowPaintMaxX[gy];
+        if (rMax < rMin) continue;
         const row = gy * gw;
-        tmpH[row] = rawH[row];
-        tmpH[row + gw - 1] = rawH[row + gw - 1];
-        for (let gx = 1; gx < gw - 1; gx++) {
+        if (rMin === 0) tmpH[row] = rawH[row];
+        if (rMax === gw - 1) tmpH[row + gw - 1] = rawH[row + gw - 1];
+        const gx0 = rMin > 1 ? rMin - 1 : 1;
+        const gx1 = rMax < gw - 2 ? rMax + 1 : gw - 2;
+        for (let gx = gx0; gx <= gx1; gx++) {
           tmpH[row + gx] =
             rawH[row + gx - 1] * 0.22 + rawH[row + gx] * 0.56 + rawH[row + gx + 1] * 0.22;
         }
       }
-      for (let gx = 0; gx < gw; gx++) {
-        smoothPaintH[gx] = tmpH[gx];
-        smoothPaintH[(gh - 1) * gw + gx] = tmpH[(gh - 1) * gw + gx];
+      const vMinGy = minPaintGy > 1 ? minPaintGy - 1 : 1;
+      const vMaxGy = maxPaintGy < gh - 2 ? maxPaintGy + 1 : gh - 2;
+      if (minPaintGy === 0) {
+        const gx0 = minPaintGx > 0 ? minPaintGx - 1 : 0;
+        const gx1 = maxPaintGx < gw - 1 ? maxPaintGx + 1 : gw - 1;
+        for (let gx = gx0; gx <= gx1; gx++) smoothPaintH[gx] = tmpH[gx];
       }
-      for (let gy = 1; gy < gh - 1; gy++) {
+      if (maxPaintGy === gh - 1) {
+        const lastRow = (gh - 1) * gw;
+        const gx0 = minPaintGx > 0 ? minPaintGx - 1 : 0;
+        const gx1 = maxPaintGx < gw - 1 ? maxPaintGx + 1 : gw - 1;
+        for (let gx = gx0; gx <= gx1; gx++) smoothPaintH[lastRow + gx] = tmpH[lastRow + gx];
+      }
+      for (let gy = 0; gy < gh; gy++) {
+        let sMin = gw;
+        let sMax = -1;
+        const a0 = gy > 0 ? this.rowPaintMinX[gy - 1] : gw;
+        const b0 = gy > 0 ? this.rowPaintMaxX[gy - 1] : -1;
+        const a1 = this.rowPaintMinX[gy];
+        const b1 = this.rowPaintMaxX[gy];
+        const a2 = gy + 1 < gh ? this.rowPaintMinX[gy + 1] : gw;
+        const b2 = gy + 1 < gh ? this.rowPaintMaxX[gy + 1] : -1;
+        if (b0 >= a0) { if (a0 < sMin) sMin = a0; if (b0 > sMax) sMax = b0; }
+        if (b1 >= a1) { if (a1 < sMin) sMin = a1; if (b1 > sMax) sMax = b1; }
+        if (b2 >= a2) { if (a2 < sMin) sMin = a2; if (b2 > sMax) sMax = b2; }
+        if (sMax >= sMin) {
+          this.smoothRowMinX[gy] = sMin > 0 ? sMin - 1 : 0;
+          this.smoothRowMaxX[gy] = sMax + 1 < gw ? sMax + 1 : gw - 1;
+        } else {
+          this.smoothRowMinX[gy] = gw;
+          this.smoothRowMaxX[gy] = -1;
+        }
+      }
+      for (let gy = vMinGy; gy <= vMaxGy; gy++) {
+        const sMin = this.smoothRowMinX[gy];
+        const sMax = this.smoothRowMaxX[gy];
+        if (sMax < sMin) continue;
         const rowU = (gy - 1) * gw;
         const rowC = gy * gw;
         const rowD = (gy + 1) * gw;
-        for (let gx = 0; gx < gw; gx++) {
+        for (let gx = sMin; gx <= sMax; gx++) {
           smoothPaintH[rowC + gx] =
             tmpH[rowU + gx] * 0.22 + tmpH[rowC + gx] * 0.56 + tmpH[rowD + gx] * 0.22;
         }
       }
-    }
 
-    // 5 adaptive horizon-shadow taps marching toward the directional light source (1.2px .. 7.8px)
-    const shadowScale = 1.55 + impContrast * 1.45;
-    const marchCastShadow = (gxIdx: number, gyIdx: number, h0: number): number => {
-      if (!smoothPaintH) return 0;
-      let maxOcc = 0;
-      const gwM1 = gw - 1;
-      const ghM1 = gh - 1;
-      // Adaptive distances [1.2, 2.5, 4.0, 5.8, 7.8] preserve crisp contact hugs + soft penumbra with 38% fewer taps
-      for (let step = 0; step < 5; step++) {
-        const dist = step === 0 ? 1.2 : step === 1 ? 2.5 : step === 2 ? 4.0 : step === 3 ? 5.8 : 7.8;
-        const fx = gxIdx + dlx * dist;
-        const fy = gyIdx + dly * dist;
-        const ix = fx | 0;
-        const iy = fy | 0;
-        if (ix < 0 || iy < 0 || ix >= gwM1 || iy >= ghM1) continue;
-        const tx = fx - ix;
-        const ty = fy - iy;
-        const r0 = iy * gw + ix;
-        const r1 = r0 + gw;
-        const v00 = smoothPaintH[r0];
-        const v10 = smoothPaintH[r0 + 1];
-        const v01 = smoothPaintH[r1];
-        const v11 = smoothPaintH[r1 + 1];
-        const top = v00 + (v10 - v00) * tx;
-        const bot = v01 + (v11 - v01) * tx;
-        const hS = top + (bot - top) * ty;
-        const occ = hS - (h0 + raySlope * dist);
-        if (occ > 0) {
-          const distFade = 1.0 - dist * 0.115;
-          if (distFade > 0) {
-            const soft = occ * distFade * distFade * 1.25;
-            if (soft > maxOcc) maxOcc = soft;
+      // Compute exact tight per-row X bounds where bare canvas can receive a directional cast shadow
+      if (impDepth > 0.25) {
+        const sMinArr = this.smoothRowMinX;
+        const sMaxArr = this.smoothRowMaxX;
+        for (let gy = border; gy < border + rh; gy++) {
+          let cMin = gw;
+          let cMax = -1;
+          for (let k = 0; k < 5; k++) {
+            const dyK = k === 0 ? tapIdxY0 : k === 1 ? tapIdxY1 : k === 2 ? tapIdxY2 : k === 3 ? tapIdxY3 : tapIdxY4;
+            const dxK = k === 0 ? tapIdxX0 : k === 1 ? tapIdxX1 : k === 2 ? tapIdxX2 : k === 3 ? tapIdxX3 : tapIdxX4;
+            const sy = gy + dyK;
+            const lo = sMinArr[sy];
+            const hi = sMaxArr[sy];
+            if (hi >= lo) {
+              const a = lo - dxK;
+              const b = hi - dxK;
+              if (a < cMin) cMin = a;
+              if (b > cMax) cMax = b;
+            }
           }
+          this.castRowMinX[gy] = cMin;
+          this.castRowMaxX[gy] = cMax;
         }
       }
-      const res = maxOcc * shadowScale;
-      return res >= 1.0 ? 1.0 : res;
-    };
+    }
 
-    // Use true 2x-DPI analytical surface gradients for built-in canvas-locked / random-per-stroke textures
-    const canUseAnalyticalToothGrad =
-      !this.grainParams.customTex &&
-      (this.grainParams.mappingMode === 'canvas-locked' ||
-        this.grainParams.mappingMode === 'random-per-stroke');
-    const gradScratch = { gx: 0, gy: 0 };
-    const hasPaintedBBox = maxPaintGx >= minPaintGx && maxPaintGy >= minPaintGy;
+    const canCastOnCanvas = impastoOn && impDepth > 0.25;
+    const satinLut = this.satinSpecLut;
+    const glossLut = this.glossSpecLut;
+    const gradGxTable = gradField ? gradField.gx : null;
+    const gradGyTable = gradField ? gradField.gy : null;
+    const gradUnitScale = gradField ? gradField.scaleToUnit * 2.2 * (this.grainParams.inverted ? -1 : 1) : 0;
+    const gradInvScale = SURFACE_TEXELS_PER_PX * this.grainInvScale;
+    const isRandomPerStroke = this.grainParams.mappingMode === 'random-per-stroke';
+    const hasGrainRot = this.hasGrainRot;
+    const grainRotCos = this.grainRotCos;
+    const grainRotSin = this.grainRotSin;
+    const strokeCos = this.grainParams.strokeCos;
+    const strokeSin = this.grainParams.strokeSin;
+    const strokeOffX = this.grainParams.strokeOffsetX;
+    const strokeOffY = this.grainParams.strokeOffsetY;
 
     for (let y = 0; y < rh; y++) {
       const wy = ry + y;
       const cy = wy >> CHUNK_SHIFT;
-      const lyOff = (wy & CHUNK_MASK) << CHUNK_SHIFT;
+      const localY = wy & CHUNK_MASK;
+      const lyOff = localY << CHUNK_SHIFT;
       const rowOut = y * rw * 4;
       const gyIdx = y + border;
       const gRowU = (gyIdx - 1) * gw;
       const gRowC = gyIdx * gw;
       const gRowD = (gyIdx + 1) * gw;
-      const canRowReceiveCast =
-        impastoOn &&
-        impDepth > 0.25 &&
-        hasPaintedBBox &&
-        gyIdx >= minPaintGy - 9 &&
-        gyIdx <= maxPaintGy + 9;
+
+      let xStart = 0;
+      let xEnd = rw - 1;
+      let rowCastMinGx = gw;
+      let rowCastMaxGx = -1;
+      if (impastoOn) {
+        const pMin = this.rowPaintMinX[gyIdx];
+        const pMax = this.rowPaintMaxX[gyIdx];
+        if (canCastOnCanvas) {
+          rowCastMinGx = this.castRowMinX[gyIdx];
+          rowCastMaxGx = this.castRowMaxX[gyIdx];
+        }
+        const combMinGx = pMin < rowCastMinGx ? pMin : rowCastMinGx;
+        const combMaxGx = pMax > rowCastMaxGx ? pMax : rowCastMaxGx;
+        xStart = combMinGx - border;
+        if (xStart < 0) xStart = 0;
+        xEnd = combMaxGx - border;
+        if (xEnd >= rw) xEnd = rw - 1;
+        if (xEnd < xStart) {
+          outRgba.fill(0, rowOut, rowOut + rw * 4);
+          continue;
+        }
+        if (xStart > 0) {
+          outRgba.fill(0, rowOut, rowOut + xStart * 4);
+        }
+        if (xEnd < rw - 1) {
+          outRgba.fill(0, rowOut + (xEnd + 1) * 4, rowOut + rw * 4);
+        }
+      }
+
+      const canFastWetY = wetEdgeStrength > 0.01 && localY >= 2 && localY <= CHUNK_MASK - 2;
       let cachedCx = -999999;
       let cachedCh: PaintChunk | undefined = undefined;
 
-      for (let x = 0; x < rw; x++) {
+      for (let x = xStart; x <= xEnd; x++) {
         const wx = rx + x;
         const cx = wx >> CHUNK_SHIFT;
         if (cx !== cachedCx) {
@@ -1068,24 +1456,38 @@ export class NaturalPaintStrokeSession {
         const outIdx = rowOut + x * 4;
         const gxIdx = x + border;
 
-        const idx = ch ? lyOff + (wx & CHUNK_MASK) : -1;
+        const localX = wx & CHUNK_MASK;
+        const idx = ch ? lyOff + localX : -1;
         let alpha = ch ? ch.a[idx] : 0;
 
         // Bare canvas / lower-layer pixel: check if a genuinely thick impasto ridge casts a subtle shadow
         if (alpha <= 0.003) {
           if (
-            canRowReceiveCast &&
+            canCastOnCanvas &&
             smoothPaintH &&
-            gxIdx >= minPaintGx - 9 &&
-            gxIdx <= maxPaintGx + 9
+            gxIdx >= rowCastMinGx &&
+            gxIdx <= rowCastMaxGx
           ) {
-            const castS = marchCastShadow(gxIdx, gyIdx, 0);
+            const cIdx = gRowC + gxIdx;
+            let maxOcc = 0;
+            let occ = smoothPaintH[cIdx + off0] - sl0;
+            if (occ > 0) { const s0 = occ * fd0; if (s0 > maxOcc) maxOcc = s0; }
+            occ = smoothPaintH[cIdx + off1] - sl1;
+            if (occ > 0) { const s1 = occ * fd1; if (s1 > maxOcc) maxOcc = s1; }
+            occ = smoothPaintH[cIdx + off2] - sl2;
+            if (occ > 0) { const s2 = occ * fd2; if (s2 > maxOcc) maxOcc = s2; }
+            occ = smoothPaintH[cIdx + off3] - sl3;
+            if (occ > 0) { const s3 = occ * fd3; if (s3 > maxOcc) maxOcc = s3; }
+            occ = smoothPaintH[cIdx + off4] - sl4;
+            if (occ > 0) { const s4 = occ * fd4; if (s4 > maxOcc) maxOcc = s4; }
+            const castS = maxOcc * shadowScale >= 1.0 ? 1.0 : maxOcc * shadowScale;
             if (castS > 0.08) {
-              const shadowAlpha = Math.min(0.18, Math.pow(castS, 1.35) * (0.08 + impDepth * 0.14));
+              const cPow = POW_135_LUT[(castS * LUT_STEPS + 0.5) | 0];
+              const shadowAlpha = cPow * underShadowScale > 0.18 ? 0.18 : cPow * underShadowScale;
               outRgba[outIdx] = 26;
               outRgba[outIdx + 1] = 22;
               outRgba[outIdx + 2] = 34;
-              outRgba[outIdx + 3] = Math.round(shadowAlpha * 255);
+              outRgba[outIdx + 3] = (shadowAlpha * 255 + 0.5) | 0;
               continue;
             }
           }
@@ -1099,8 +1501,8 @@ export class NaturalPaintStrokeSession {
         let r = ch!.r[idx];
         let g = ch!.g[idx];
         let b = ch!.b[idx];
-        const rawTooth = ch!.tooth[idx];
-        const tooth = rawTooth < 0 ? 0.5 : rawTooth;
+        const rawToothByte = ch!.tooth[idx];
+        const tooth = rawToothByte > 0 ? (rawToothByte - 1) * (1.0 / 254.0) : 0.5;
         const hp = ch!.height[idx];
 
         // Watercolor granulation: pigment particles settle into recessed paper valleys
@@ -1110,34 +1512,47 @@ export class NaturalPaintStrokeSession {
           r *= granDark;
           g *= granDark;
           b *= granDark;
-          alpha = Math.min(1.0, alpha * (0.82 + valley * granStrength * 0.42));
+          const ga = alpha * (0.82 + valley * granStrength * 0.42);
+          alpha = ga > 1.0 ? 1.0 : ga;
         }
 
-        // Watercolor wet-edge rim pooling at paint-alpha transition boundaries
+        // Watercolor wet-edge rim pooling at paint-alpha transition boundaries (zero-alloc in-chunk fast path!)
         if (wetEdgeStrength > 0.01) {
-          const aL = this.sampleAccumHeight(wx - 2, wy).alpha;
-          const aR = this.sampleAccumHeight(wx + 2, wy).alpha;
-          const aU = this.sampleAccumHeight(wx, wy - 2).alpha;
-          const aD = this.sampleAccumHeight(wx, wy + 2).alpha;
+          let aL: number, aR: number, aU: number, aD: number;
+          if (canFastWetY && localX >= 2 && localX <= CHUNK_MASK - 2) {
+            const chA = ch!.a;
+            aL = chA[idx - 2];
+            aR = chA[idx + 2];
+            aU = chA[idx - WET_EDGE_Y_STRIDE];
+            aD = chA[idx + WET_EDGE_Y_STRIDE];
+          } else {
+            aL = this.sampleAccumAlpha(wx - 2, wy);
+            aR = this.sampleAccumAlpha(wx + 2, wy);
+            aU = this.sampleAccumAlpha(wx, wy - 2);
+            aD = this.sampleAccumAlpha(wx, wy + 2);
+          }
           const avgNeighbor = (aL + aR + aU + aD) * 0.25;
-          const rim = Math.max(0, alpha - avgNeighbor) * 2.5;
+          const rim = (alpha - avgNeighbor) * 2.5;
           if (rim > 0.02) {
-            const rimDark = Math.max(0.45, 1.0 - rim * wetEdgeStrength * 0.42);
+            const rimDarkRaw = 1.0 - rim * wetEdgeStrength * 0.42;
+            const rimDark = rimDarkRaw < 0.45 ? 0.45 : rimDarkRaw;
             r *= rimDark;
             g *= rimDark;
             b *= rimDark;
-            alpha = Math.min(1.0, alpha * (1.0 + rim * wetEdgeStrength * 0.55));
+            const wa = alpha * (1.0 + rim * wetEdgeStrength * 0.55);
+            alpha = wa > 1.0 ? 1.0 : wa;
           }
         }
 
-        // 3D Sculptural Impasto Relief + 2x-DPI Analytical Canvas Weave Normals + Real 8-Tap Directional Cast Shadows!
-        if (impastoOn && smoothPaintH && rawToothGrid) {
+        // 3D Sculptural Impasto Relief + 2x-DPI Analytical Canvas Weave Normals + Unrolled 5-Tap Cast Shadows!
+        if (impastoOn && smoothPaintH) {
+          const cIdx = gRowC + gxIdx;
           const hTL = smoothPaintH[gRowU + gxIdx - 1];
           const hT  = smoothPaintH[gRowU + gxIdx];
           const hTR = smoothPaintH[gRowU + gxIdx + 1];
-          const hL  = smoothPaintH[gRowC + gxIdx - 1];
-          const hC  = smoothPaintH[gRowC + gxIdx];
-          const hR  = smoothPaintH[gRowC + gxIdx + 1];
+          const hL  = smoothPaintH[cIdx - 1];
+          const hC  = smoothPaintH[cIdx];
+          const hR  = smoothPaintH[cIdx + 1];
           const hBL = smoothPaintH[gRowD + gxIdx - 1];
           const hB  = smoothPaintH[gRowD + gxIdx];
           const hBR = smoothPaintH[gRowD + gxIdx + 1];
@@ -1146,37 +1561,48 @@ export class NaturalPaintStrokeSession {
           const gxPaint = (hTR + 2 * hR + hBR) - (hTL + 2 * hL + hBL);
           const gyPaint = (hBL + 2 * hB + hBR) - (hTL + 2 * hT + hTR);
 
-          // True 2x-DPI analytical surface weave micro-normals (silky & crisp even at 300% zoom!)
-          const paintCover = Math.min(1.0, hp * 1.22);
-          const weaveWeight = (Math.pow(1.0 - paintCover, 1.45) * 0.85 + 0.14) * grainDepth;
+          // True 2x-DPI analytical surface weave micro-normals (precomputed Int8 gradient table!)
+          const paintCover = hp * 1.22 >= 1.0 ? 1.0 : hp * 1.22;
+          const weaveWeight = (POW_145_INV_LUT[(paintCover * LUT_STEPS + 0.5) | 0] * 0.85 + 0.14) * grainDepth;
           let gxTooth = 0;
           let gyTooth = 0;
           if (weaveWeight > 0.01) {
-            if (canUseAnalyticalToothGrad) {
+            if (gradGxTable && gradGyTable) {
               let sx = wx + 0.5;
               let sy = wy + 0.5;
-              if (this.grainParams.mappingMode === 'random-per-stroke') {
-                const rxp = sx * this.grainParams.strokeCos - sy * this.grainParams.strokeSin + this.grainParams.strokeOffsetX;
-                const ryp = sx * this.grainParams.strokeSin + sy * this.grainParams.strokeCos + this.grainParams.strokeOffsetY;
+              if (isRandomPerStroke) {
+                const rxp = sx * strokeCos - sy * strokeSin + strokeOffX;
+                const ryp = sx * strokeSin + sy * strokeCos + strokeOffY;
                 sx = rxp;
                 sy = ryp;
               }
-              sampleSurfaceTextureGrad(
-                this.grainParams.surfaceId,
-                sx,
-                sy,
-                this.grainParams.scale,
-                this.grainParams.rotateRad,
-                gradScratch
-              );
-              const invSign = this.grainParams.inverted ? -1 : 1;
-              gxTooth = gradScratch.gx * weaveWeight * invSign * 2.2;
-              gyTooth = gradScratch.gy * weaveWeight * invSign * 2.2;
-            } else {
+              let px = sx * gradInvScale;
+              let py = sy * gradInvScale;
+              if (hasGrainRot) {
+                const rpx = px * grainRotCos - py * grainRotSin;
+                const rpy = px * grainRotSin + py * grainRotCos;
+                px = rpx;
+                py = rpy;
+              }
+              const gxIdx2x = Math.floor(px + 0.5) & SURFACE_TEX_MASK;
+              const gyIdx2x = Math.floor(py + 0.5) & SURFACE_TEX_MASK;
+              const gIdx = gyIdx2x * SURFACE_TEXTURE_SIZE + gxIdx2x;
+              const dU = gradGxTable[gIdx];
+              const dV = gradGyTable[gIdx];
+
+              const mult = weaveWeight * gradUnitScale;
+              if (hasGrainRot) {
+                gxTooth = (dU * grainRotCos + dV * grainRotSin) * mult;
+                gyTooth = (-dU * grainRotSin + dV * grainRotCos) * mult;
+              } else {
+                gxTooth = dU * mult;
+                gyTooth = dV * mult;
+              }
+            } else if (rawToothGrid) {
               const rawH = this.hGridRaw;
-              const tC = rawToothGrid[gRowC + gxIdx];
-              const tL = rawH[gRowC + gxIdx - 1] > 0.0001 ? rawToothGrid[gRowC + gxIdx - 1] : tC;
-              const tR = rawH[gRowC + gxIdx + 1] > 0.0001 ? rawToothGrid[gRowC + gxIdx + 1] : tC;
+              const tC = rawToothGrid[cIdx];
+              const tL = rawH[cIdx - 1] > 0.0001 ? rawToothGrid[cIdx - 1] : tC;
+              const tR = rawH[cIdx + 1] > 0.0001 ? rawToothGrid[cIdx + 1] : tC;
               const tU = rawH[gRowU + gxIdx] > 0.0001 ? rawToothGrid[gRowU + gxIdx] : tC;
               const tD = rawH[gRowD + gxIdx] > 0.0001 ? rawToothGrid[gRowD + gxIdx] : tC;
               gxTooth = (tR - tL) * weaveWeight;
@@ -1186,68 +1612,97 @@ export class NaturalPaintStrokeSession {
 
           const nx = -(gxPaint * reliefScale + gxTooth * toothReliefScale);
           const ny = -(gyPaint * reliefScale + gyTooth * toothReliefScale);
-          const nz = 1.0;
-          const nLen = Math.hypot(nx, ny, nz) || 1;
-          const nnx = nx / nLen;
-          const nny = ny / nLen;
-          const nnz = nz / nLen;
+          const invNLen = 1.0 / Math.sqrt(nx * nx + ny * ny + 1.0);
+          const nnx = nx * invNLen;
+          const nny = ny * invNLen;
+          const nnz = invNLen;
 
-          const gradMag = Math.hypot(gxPaint, gyPaint) + Math.hypot(gxTooth, gyTooth) * 0.45;
-          const slopeMask = Math.min(1.0, gradMag * 2.8);
+          const gradMag =
+            Math.sqrt(gxPaint * gxPaint + gyPaint * gyPaint) +
+            (gxTooth !== 0 || gyTooth !== 0 ? Math.sqrt(gxTooth * gxTooth + gyTooth * gyTooth) * 0.45 : 0);
+          const slopeMask = gradMag * 2.8 >= 1.0 ? 1.0 : gradMag * 2.8;
 
           // Centered directional diffuse: flat paint (0,0,1) produces delta=0 (preserves true pigment hue!)
           const nDotL = nnx * lx + nny * ly + nnz * lz;
           const rawDiff = nDotL - lz;
           const diffuseDelta = rawDiff * diffAmp;
 
-          // Real directional 3D cast self-shadow from neighboring taller bristle ridges!
-          const castShadow = marchCastShadow(gxIdx, gyIdx, hC);
-          const castDarken = castShadow * (0.30 + impContrast * 0.26);
+          // Real directional 3D cast self-shadow from neighboring taller bristle ridges (5-load unrolled)!
+          let maxOcc = 0;
+          let occ = smoothPaintH[cIdx + off0] - (hC + sl0);
+          if (occ > 0) { const s0 = occ * fd0; if (s0 > maxOcc) maxOcc = s0; }
+          occ = smoothPaintH[cIdx + off1] - (hC + sl1);
+          if (occ > 0) { const s1 = occ * fd1; if (s1 > maxOcc) maxOcc = s1; }
+          occ = smoothPaintH[cIdx + off2] - (hC + sl2);
+          if (occ > 0) { const s2 = occ * fd2; if (s2 > maxOcc) maxOcc = s2; }
+          occ = smoothPaintH[cIdx + off3] - (hC + sl3);
+          if (occ > 0) { const s3 = occ * fd3; if (s3 > maxOcc) maxOcc = s3; }
+          occ = smoothPaintH[cIdx + off4] - (hC + sl4);
+          if (occ > 0) { const s4 = occ * fd4; if (s4 > maxOcc) maxOcc = s4; }
+          const castShadow = maxOcc * shadowScale >= 1.0 ? 1.0 : maxOcc * shadowScale;
+          const castDarken = castShadow * castDarkenScale;
 
           // Deep bristle-valley micro-AO + crisp micro-interstice weave AO
-          const avgH = (hT + hB + hL + hR + (hTL + hTR + hBL + hBR) * 0.5) / 6.0;
-          const concavity = Math.max(0, avgH - hC);
+          const avgH = (hT + hB + hL + hR + (hTL + hTR + hBL + hBR) * 0.5) * (1.0 / 6.0);
+          const concavity = avgH > hC ? avgH - hC : 0;
           const weaveCreviceAO = (1.0 - tooth) * weaveWeight * 0.14;
-          const baseLum = (r * 0.299 + g * 0.587 + b * 0.114) / 255.0;
+          const baseLum = (r * 0.299 + g * 0.587 + b * 0.114) * (1.0 / 255.0);
           // Physical oil subsurface scattering: light translucent pigments hold rich luminous shadows!
           const sssFloor = 0.44 + baseLum * 0.18;
-          const ao = Math.min(0.28, concavity * (1.0 + impContrast * 1.5)) + weaveCreviceAO;
+          const concAo = concavity * aoScale;
+          const ao = (concAo > 0.28 ? 0.28 : concAo) + weaveCreviceAO;
 
-          const shadeMult = Math.max(sssFloor, Math.min(1.28, 1.0 + diffuseDelta - ao - castDarken));
+          const shadeRaw = 1.0 + diffuseDelta - ao - castDarken;
+          const shadeMult = shadeRaw < sssFloor ? sssFloor : shadeRaw > 1.28 ? 1.28 : shadeRaw;
 
           // Chromatic richness in shadows: real oil crevices & cast shadows deepen in chroma instead of muddying!
-          const shadowAmt = Math.max(0, 1.0 - shadeMult);
+          const shadowAmt = 1.0 - shadeMult;
           if (shadowAmt > 0.02) {
             const lum = r * 0.299 + g * 0.587 + b * 0.114;
             const satBoost = 1.0 + shadowAmt * 0.50;
-            r = Math.max(0, Math.min(255, lum + (r - lum) * satBoost));
-            g = Math.max(0, Math.min(255, lum + (g - lum) * satBoost));
-            b = Math.max(0, Math.min(255, lum + (b - lum) * satBoost));
+            const nr = lum + (r - lum) * satBoost;
+            const ng = lum + (g - lum) * satBoost;
+            const nb = lum + (b - lum) * satBoost;
+            r = nr <= 0 ? 0 : nr >= 255 ? 255 : nr;
+            g = ng <= 0 ? 0 : ng >= 255 ? 255 : ng;
+            b = nb <= 0 ? 0 : nb >= 255 ? 255 : nb;
           }
 
           // Physically suppress specular reflections inside real directional cast shadows!
-          const specVis = Math.max(0.06, 1.0 - castShadow * 0.88);
-          const oilThicknessMask = Math.min(1.0, 0.24 + hp * 1.15) * specVis;
+          const specVisRaw = 1.0 - castShadow * 0.88;
+          const specVis = specVisRaw < 0.06 ? 0.06 : specVisRaw;
+          const oilThickRaw = 0.24 + hp * 1.15;
+          const oilThicknessMask = (oilThickRaw > 1.0 ? 1.0 : oilThickRaw) * specVis;
 
           // Adaptive sheen: dark/black oil gets crisp sculptural studio sheen; bright oil gets soft creamy luster!
           const darkSheenBoost = 1.55 - baseLum * 0.94;
-          const litSlope = Math.max(0, rawDiff) * slopeMask * oilThicknessMask;
-          const keyLift = litSlope * (0.20 + impGloss * 0.30) * (0.45 + impContrast * 0.55) * 110 * darkSheenBoost;
+          const specFactor = slopeMask * oilThicknessMask * darkSheenBoost;
+          const keyLift = rawDiff > 0 ? rawDiff * specFactor * keyLiftBase : 0;
 
-          // Two-lobe oil sheen (broad satin wrap + crisp glossy crest catchlights)
-          const nDotH = Math.max(0, nnx * nhx + nny * nhy + nnz * nhz);
-          const satinSpec = Math.pow(nDotH, satinExp) * satinAmp * slopeMask * oilThicknessMask * 124 * darkSheenBoost;
-          const crispSpec = Math.pow(nDotH, glossExp) * glossAmp * slopeMask * oilThicknessMask * 195 * darkSheenBoost;
-          const totalSpec = keyLift + satinSpec + crispSpec;
+          // Two-lobe oil sheen (broad satin wrap + crisp glossy crest catchlights) via precomputed LUTs!
+          const nDotH = nnx * nhx + nny * nhy + nnz * nhz;
+          let totalSpec = keyLift;
+          if (nDotH > 0 && satinLut && glossLut) {
+            const nhPos = nDotH >= 1.0 ? LUT_STEPS : nDotH * LUT_STEPS;
+            const nhI = nhPos | 0;
+            const nhF = nhPos - nhI;
+            const sPow = nhI >= LUT_STEPS ? satinLut[LUT_STEPS] : satinLut[nhI] + (satinLut[nhI + 1] - satinLut[nhI]) * nhF;
+            const gPow = nhI >= LUT_STEPS ? glossLut[LUT_STEPS] : glossLut[nhI] + (glossLut[nhI + 1] - glossLut[nhI]) * nhF;
+            totalSpec += (sPow * satinScale + gPow * glossScale) * specFactor;
+          }
 
           // Warm studio light tint on highlights (#fffbf2) + rich sculpted shadows
-          r = Math.max(0, Math.min(255, r * shadeMult + totalSpec * 1.0));
-          g = Math.max(0, Math.min(255, g * shadeMult + totalSpec * 0.985));
-          b = Math.max(0, Math.min(255, b * shadeMult + totalSpec * 0.955));
+          const fr = r * shadeMult + totalSpec;
+          const fg = g * shadeMult + totalSpec * 0.985;
+          const fb = b * shadeMult + totalSpec * 0.955;
+          r = fr <= 0 ? 0 : fr >= 255 ? 255 : fr;
+          g = fg <= 0 ? 0 : fg >= 255 ? 255 : fg;
+          b = fb <= 0 ? 0 : fb >= 255 ? 255 : fb;
 
           // Subtle under-edge cast shadow only on thick impasto ridges (never darkens thin blended edges)
           if (alpha < 0.98 && impDepth > 0.25 && castShadow > 0.08) {
-            const underShadowA = Math.min(0.18, Math.pow(castShadow, 1.35) * (0.08 + impDepth * 0.14));
+            const cPow = POW_135_LUT[(castShadow * LUT_STEPS + 0.5) | 0];
+            const underShadowA = cPow * underShadowScale > 0.18 ? 0.18 : cPow * underShadowScale;
             const outA = alpha + underShadowA * (1.0 - alpha);
             if (outA > 0.001) {
               const invOut = 1.0 / outA;
@@ -1260,10 +1715,10 @@ export class NaturalPaintStrokeSession {
           }
         }
 
-        outRgba[outIdx] = Math.round(r);
-        outRgba[outIdx + 1] = Math.round(g);
-        outRgba[outIdx + 2] = Math.round(b);
-        outRgba[outIdx + 3] = Math.round(Math.max(0, Math.min(1, alpha)) * 255);
+        outRgba[outIdx] = r <= 0 ? 0 : r >= 255 ? 255 : (r + 0.5) | 0;
+        outRgba[outIdx + 1] = g <= 0 ? 0 : g >= 255 ? 255 : (g + 0.5) | 0;
+        outRgba[outIdx + 2] = b <= 0 ? 0 : b >= 255 ? 255 : (b + 0.5) | 0;
+        outRgba[outIdx + 3] = alpha <= 0 ? 0 : alpha >= 1 ? 255 : (alpha * 255 + 0.5) | 0;
       }
     }
   }
@@ -1290,20 +1745,34 @@ export class NaturalPaintStrokeSession {
     if (rw <= 0 || rh <= 0) return;
 
     if (typeof document === 'undefined') return;
-    if (!this.scratchCanvas) {
-      this.scratchCanvas = document.createElement('canvas');
-      this.scratchCtx = this.scratchCanvas.getContext('2d');
+    if (!pooledScratchCanvas || pooledScratchDoc !== document) {
+      pooledScratchDoc = document;
+      pooledScratchCanvas = document.createElement('canvas');
+      pooledScratchCanvas.width = 512;
+      pooledScratchCanvas.height = 512;
+      pooledScratchCtx = pooledScratchCanvas.getContext('2d');
     }
-    if (!this.scratchCanvas || !this.scratchCtx) return;
+    if (!pooledScratchCanvas || !pooledScratchCtx) return;
 
-    if (this.scratchCanvas.width < rw || this.scratchCanvas.height < rh) {
-      this.scratchCanvas.width = Math.max(this.scratchCanvas.width, rw);
-      this.scratchCanvas.height = Math.max(this.scratchCanvas.height, rh);
+    if (pooledScratchCanvas.width < rw || pooledScratchCanvas.height < rh) {
+      const nextW = Math.max(pooledScratchCanvas.width, Math.ceil(rw / 256) * 256);
+      const nextH = Math.max(pooledScratchCanvas.height, Math.ceil(rh / 256) * 256);
+      pooledScratchCanvas.width = nextW;
+      pooledScratchCanvas.height = nextH;
     }
 
-    const imgData = this.scratchCtx.createImageData(rw, rh);
+    const byteLen = rw * rh * 4;
+    let imgData: ImageData;
+    if (typeof ImageData === 'function') {
+      if (pooledRgbaBuf.length < byteLen) {
+        pooledRgbaBuf = new Uint8ClampedArray(Math.max(byteLen, pooledRgbaBuf.length * 2, 512 * 512 * 4));
+      }
+      imgData = new ImageData(pooledRgbaBuf.subarray(0, byteLen), rw, rh);
+    } else {
+      imgData = pooledScratchCtx.createImageData(rw, rh);
+    }
     this.shadeRectToBuffer(rx, ry, rw, rh, imgData.data);
-    this.scratchCtx.putImageData(imgData, 0, 0);
+    pooledScratchCtx.putImageData(imgData, 0, 0);
 
     ctx.save();
     if (replaceRegion) {
@@ -1311,7 +1780,7 @@ export class NaturalPaintStrokeSession {
     }
     ctx.globalCompositeOperation = compositeOp;
     ctx.globalAlpha = Math.max(0, Math.min(1, opacity));
-    ctx.drawImage(this.scratchCanvas, 0, 0, rw, rh, rx, ry, rw, rh);
+    ctx.drawImage(pooledScratchCanvas, 0, 0, rw, rh, rx, ry, rw, rh);
     ctx.restore();
   }
 

@@ -1,4 +1,45 @@
-import React from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
+import {
+  ScrubSlider,
+  SectionDisclosure,
+  SegmentedControl,
+  ToggleSwitch,
+  formatNumericValue,
+  type ScrubSliderVariant,
+} from '../ui';
+
+export interface StudioSectionProps {
+  title: string;
+  summary?: React.ReactNode;
+  summaryTone?: 'default' | 'accent' | 'success' | 'muted';
+  defaultOpen?: boolean;
+  divider?: boolean;
+  children: React.ReactNode;
+}
+
+export const StudioSection: React.FC<StudioSectionProps> = ({
+  title,
+  summary,
+  summaryTone = 'muted',
+  defaultOpen = true,
+  divider = true,
+  children,
+}) => {
+  const [open, setOpen] = useState(defaultOpen);
+  return (
+    <SectionDisclosure
+      title={title}
+      open={open}
+      onToggle={() => setOpen((prev) => !prev)}
+      summary={summary}
+      summaryTone={summaryTone}
+      divider={divider}
+      bodyClassName="space-y-2.5"
+    >
+      {children}
+    </SectionDisclosure>
+  );
+};
 
 export interface StudioSliderProps {
   label: string;
@@ -6,35 +47,77 @@ export interface StudioSliderProps {
   min: number;
   max: number;
   step?: number;
+  defaultValue?: number;
+  unit?: string;
+  variant?: ScrubSliderVariant;
+  logarithmic?: boolean;
   valueLabel?: string;
   onChange: (value: number) => void;
+  onCommit?: (value: number) => void;
 }
 
-export const StudioSlider: React.FC<StudioSliderProps> = ({
-  label,
-  value,
-  min,
-  max,
-  step = 1,
-  valueLabel,
-  onChange,
-}) => (
-  <div className="space-y-1">
-    <div className="flex items-center justify-between text-[11px]">
-      <span className="text-[#a3a3a3]">{label}</span>
-      <span className="font-mono text-[10px] text-[#e5e5e5]">{valueLabel ?? String(value)}</span>
-    </div>
-    <input
-      type="range"
-      min={min}
-      max={max}
-      step={step}
-      value={value}
-      onChange={(e) => onChange(Number(e.target.value))}
-      className="w-full accent-[var(--accent)]"
-    />
-  </div>
+function inferUnitFromLabel(valueLabel?: string): string {
+  if (!valueLabel) return '';
+  const match = valueLabel.trim().match(/(%|px|°|deg|mm| LPI|x)$/i);
+  return match ? match[1] : '';
+}
+
+function inferVariantFromLabel(label: string): ScrubSliderVariant {
+  const lower = label.toLowerCase();
+  if (lower.includes('opacity')) return 'opacity';
+  if (lower.includes('size') && !lower.includes('jitter') && !lower.includes('min')) {
+    return 'size';
+  }
+  return 'default';
+}
+
+export const StudioSlider: React.FC<StudioSliderProps> = React.memo(
+  ({
+    label,
+    value,
+    min,
+    max,
+    step = 1,
+    defaultValue,
+    unit,
+    variant,
+    logarithmic,
+    valueLabel,
+    onChange,
+    onCommit,
+  }) => {
+    const resolvedUnit = unit ?? inferUnitFromLabel(valueLabel);
+    const resolvedVariant = variant ?? inferVariantFromLabel(label);
+
+    const formatValue = useCallback(
+      (v: number) => {
+        if (valueLabel !== undefined && Math.abs(v - value) < 1e-6) {
+          return valueLabel;
+        }
+        return formatNumericValue(v, step, resolvedUnit);
+      },
+      [resolvedUnit, step, value, valueLabel]
+    );
+
+    return (
+      <ScrubSlider
+        label={label}
+        value={value}
+        min={min}
+        max={max}
+        step={step}
+        defaultValue={defaultValue}
+        unit={resolvedUnit}
+        variant={resolvedVariant}
+        logarithmic={logarithmic}
+        formatValue={valueLabel !== undefined ? formatValue : undefined}
+        onChange={onChange}
+        onCommit={onCommit}
+      />
+    );
+  }
 );
+StudioSlider.displayName = 'StudioSlider';
 
 export interface StudioToggleProps {
   label: string;
@@ -43,25 +126,18 @@ export interface StudioToggleProps {
   onChange: (checked: boolean) => void;
 }
 
-export const StudioToggle: React.FC<StudioToggleProps> = ({
-  label,
-  description,
-  checked,
-  onChange,
-}) => (
-  <label className="flex items-center justify-between gap-2 py-1 cursor-pointer select-none">
-    <div className="min-w-0">
-      <div className="text-[11px] text-[#e5e5e5]">{label}</div>
-      {description && <div className="text-[10px] text-[#737373] truncate">{description}</div>}
-    </div>
-    <input
-      type="checkbox"
+export const StudioToggle: React.FC<StudioToggleProps> = React.memo(
+  ({ label, description, checked, onChange }) => (
+    <ToggleSwitch
+      label={label}
+      description={description}
       checked={checked}
-      onChange={(e) => onChange(e.target.checked)}
-      className="accent-[var(--accent)] shrink-0"
+      onChange={onChange}
+      size="sm"
     />
-  </label>
+  )
 );
+StudioToggle.displayName = 'StudioToggle';
 
 export interface StudioSegmentedProps<T extends string> {
   label: string;
@@ -76,25 +152,23 @@ export function StudioSegmented<T extends string>({
   options,
   onChange,
 }: StudioSegmentedProps<T>) {
+  const mappedOptions = useMemo(
+    () => options.map((opt) => ({ value: opt.id, label: opt.label })),
+    [options]
+  );
+
   return (
     <div className="space-y-1">
-      <div className="text-[11px] text-[#a3a3a3]">{label}</div>
-      <div className="flex flex-wrap gap-1 bg-[#141414] p-1 rounded border border-white/[0.06]">
-        {options.map((opt) => (
-          <button
-            key={opt.id}
-            type="button"
-            onClick={() => onChange(opt.id)}
-            className={`flex-1 min-w-[60px] px-2 py-1 rounded text-[10px] transition-colors cursor-pointer ${
-              value === opt.id
-                ? 'bg-[#2c2c2c] text-[#f5f5f5] font-medium border border-white/10'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-white/[0.04]'
-            }`}
-          >
-            {opt.label}
-          </button>
-        ))}
-      </div>
+      <div className="text-[10.5px] text-ui-secondary leading-tight">{label}</div>
+      <SegmentedControl<T>
+        aria-label={label}
+        value={value}
+        options={mappedOptions}
+        onChange={onChange}
+        fullWidth
+        wrap={options.length > 4}
+        size="sm"
+      />
     </div>
   );
 }

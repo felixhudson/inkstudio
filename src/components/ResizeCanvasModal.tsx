@@ -193,18 +193,18 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="resize-canvas-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] w-full max-w-[600px] flex flex-col overflow-hidden text-xs text-[#e5e5e5]"
+        className="bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover w-full max-w-[600px] flex flex-col overflow-hidden text-xs text-ui-primary"
       >
         {/* Header */}
-        <div className="h-10 px-4 bg-[#161616] border-b border-[#2c2c2c] flex items-center justify-between shrink-0">
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2">
-            <Maximize2 className="w-3.5 h-3.5 text-[var(--accent)]" />
-            <h2 id="resize-canvas-modal-title" className="text-xs font-medium text-[#e5e5e5] tracking-wide">
+            <Maximize2 className="w-3.5 h-3.5 text-ui-accent" />
+            <h2 id="resize-canvas-modal-title" className="text-xs font-medium text-ui-primary tracking-wide">
               Resize Canvas
             </h2>
           </div>
@@ -213,7 +213,7 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
             onClick={onClose}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -222,41 +222,41 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
         {/* Body */}
         <div className="p-4 space-y-3.5 max-h-[82vh] overflow-y-auto">
           {/* Current Canvas Status Bar */}
-          <div className="bg-[#161616] border border-[#2c2c2c] rounded-md px-3.5 py-2 flex items-center justify-between">
-            <span className="text-[#8a8a8a] text-[11px]">Current Dimensions</span>
-            <div className="flex items-center gap-2 font-mono text-xs">
-              <span className="text-[#e5e5e5] font-medium">
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md px-3.5 py-2 flex items-center justify-between">
+            <span className="text-ui-muted text-[11px]">Current Dimensions</span>
+            <div className="flex items-center gap-2 font-ui-mono tabular-nums text-xs">
+              <span className="text-ui-primary font-medium">
                 {currentDimensions.width} × {currentDimensions.height} px
               </span>
-              <span className="text-[#4a4a4a]">|</span>
-              <span className="text-[var(--accent)]">{currentDimensions.dpi || 300} DPI</span>
+              <span className="text-ui-disabled">|</span>
+              <span className="text-ui-accent">{currentDimensions.dpi || 300} DPI</span>
             </div>
           </div>
 
           {/* New Dimensions & Keep Aspect Ratio */}
-          <div className="bg-[#161616] border border-[#2c2c2c] rounded-md p-3.5 space-y-3">
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3.5 space-y-3">
             <div className="flex items-center justify-between">
-              <span className="text-[10px] font-medium text-[#8a8a8a] uppercase tracking-wider">
+              <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider">
                 New Dimensions
               </span>
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
                   onClick={() => setLockRatio(!lockRatio)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded text-[11px] transition-colors border cursor-pointer ${
+                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-ui-sm text-[11px] transition-colors border cursor-pointer ${
                     lockRatio
-                      ? 'bg-[var(--accent-subtle)] border-[var(--accent-border)] text-[var(--accent)] font-medium'
-                      : 'bg-[#202020] border-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                      ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-accent font-medium'
+                      : 'bg-ui-control border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
                   title={lockRatio ? 'Keep aspect ratio: editing width updates height' : 'Aspect ratio unlocked'}
                 >
-                  {lockRatio ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3 text-[#6e6e6e]" />}
+                  {lockRatio ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3 text-ui-icon-muted" />}
                   <span>{lockRatio ? 'Keep Aspect Ratio' : 'Ratio Free'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleSwapDimensions}
-                  className="p-1 rounded bg-[#202020] hover:bg-[#2c2c2c] border border-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+                  className="p-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-muted hover:text-ui-primary transition-colors cursor-pointer"
                   title="Swap Width and Height (Landscape ⇄ Portrait)"
                 >
                   <ArrowLeftRight className="w-3.5 h-3.5" />
@@ -267,10 +267,10 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <label htmlFor={widthInputId} className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor={widthInputId} className="text-[11px] text-ui-muted">
                     Width (px)
                   </label>
-                  <span className="text-[10px] font-mono text-[#6e6e6e]">{percentW}%</span>
+                  <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">{percentW}%</span>
                 </div>
                 <input
                   id={widthInputId}
@@ -279,16 +279,16 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                   max="16384"
                   value={width}
                   onChange={(e) => handleWidthChange(Number(e.target.value))}
-                  className="w-full bg-[#202020] border border-[#2c2c2c] rounded px-3 py-1.5 font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                  className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-3 py-1.5 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                 />
               </div>
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <label htmlFor={heightInputId} className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor={heightInputId} className="text-[11px] text-ui-muted">
                     Height (px)
                   </label>
-                  <span className="text-[10px] font-mono text-[#6e6e6e]">{percentH}%</span>
+                  <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">{percentH}%</span>
                 </div>
                 <input
                   id={heightInputId}
@@ -297,14 +297,14 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                   max="16384"
                   value={height}
                   onChange={(e) => handleHeightChange(Number(e.target.value))}
-                  className="w-full bg-[#202020] border border-[#2c2c2c] rounded px-3 py-1.5 font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                  className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-3 py-1.5 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                 />
               </div>
             </div>
 
             {/* Quick Ratio Presets */}
             <div className="flex items-center gap-2 pt-0.5">
-              <span className="text-[11px] text-[#8a8a8a] whitespace-nowrap">Ratio Presets:</span>
+              <span className="text-[11px] text-ui-muted whitespace-nowrap">Ratio Presets:</span>
               <div className="flex flex-wrap gap-1.5">
                 {RATIO_PRESETS.map((r) => {
                   const isActive = Math.abs(width / height - r.x / r.y) < 0.01;
@@ -313,10 +313,10 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                       key={r.label}
                       type="button"
                       onClick={() => handleApplyRatioPreset(r.x, r.y)}
-                      className={`px-2 py-0.5 rounded text-[11px] font-mono transition-colors border cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-ui-sm text-[11px] font-ui-mono tabular-nums transition-colors border cursor-pointer ${
                         isActive
-                          ? 'bg-[var(--accent)] border-transparent text-[var(--accent-contrast)] font-medium'
-                          : 'bg-[#202020] border-[#2c2c2c] text-[#8a8a8a] hover:bg-[#2c2c2c] hover:text-[#e5e5e5]'
+                          ? 'bg-ui-accent border-transparent text-ui-accent-contrast font-medium'
+                          : 'bg-ui-input border-ui-subtle text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
                       }`}
                     >
                       {r.label}
@@ -328,15 +328,15 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
           </div>
 
           {/* Resolution (DPI) */}
-          <div className="bg-[#161616] border border-[#2c2c2c] rounded-md p-3.5 space-y-2.5">
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-1.5">
-                <Printer className="w-3.5 h-3.5 text-[#8a8a8a]" />
-                <span className="text-[10px] font-medium text-[#8a8a8a] uppercase tracking-wider">
+                <Printer className="w-3.5 h-3.5 text-ui-icon-muted" />
+                <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider">
                   Resolution (DPI / PPI)
                 </span>
               </div>
-              <span className="font-mono text-[11px] text-[var(--accent)]">
+              <span className="font-ui-mono tabular-nums text-[11px] text-ui-accent">
                 Print: {printDimensionsCm.w} × {printDimensionsCm.h} cm
               </span>
             </div>
@@ -349,22 +349,22 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                     key={p.dpi}
                     type="button"
                     onClick={() => setDpi(p.dpi)}
-                    className={`flex flex-col items-center justify-center py-1.5 px-1 rounded border transition-colors cursor-pointer ${
+                    className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-ui-sm border transition-colors cursor-pointer ${
                       isSelected
-                        ? 'bg-[var(--accent)] border-transparent text-[var(--accent-contrast)] font-medium'
-                        : 'bg-[#202020] border-[#2c2c2c] text-[#b5b5b5] hover:bg-[#2c2c2c] hover:text-[#e5e5e5]'
+                        ? 'bg-ui-accent border-transparent text-ui-accent-contrast font-medium'
+                        : 'bg-ui-input border-ui-subtle text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
                     }`}
                   >
-                    <span className="font-mono text-xs font-semibold">{p.dpi}</span>
+                    <span className="font-ui-mono tabular-nums text-xs font-semibold">{p.dpi}</span>
                     <span className="text-[9px] opacity-75">{p.desc}</span>
                   </button>
                 );
               })}
             </div>
 
-            <div className="pt-2 border-t border-[#262626] flex items-center justify-between">
+            <div className="pt-2 border-t border-ui-subtle flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <label htmlFor={dpiInputId} className="text-[11px] text-[#8a8a8a]">
+                <label htmlFor={dpiInputId} className="text-[11px] text-ui-muted">
                   Manual DPI:
                 </label>
                 <input
@@ -374,16 +374,16 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                   max="4800"
                   value={dpi}
                   onChange={(e) => setDpi(Math.max(1, Math.min(4800, Number(e.target.value) || 1)))}
-                  className="w-20 bg-[#202020] border border-[#2c2c2c] rounded px-2.5 py-1 text-center font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                  className="w-20 bg-ui-input border border-ui-default rounded-ui-sm px-2.5 py-1 text-center font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                 />
               </div>
-              <span className="text-[11px] text-[#8a8a8a] font-mono">Total Pixels: {megapixels} MP</span>
+              <span className="text-[11px] text-ui-muted font-ui-mono tabular-nums">Total Pixels: {megapixels} MP</span>
             </div>
           </div>
 
           {/* Mode & Anchor Grid */}
-          <div className="bg-[#161616] border border-[#2c2c2c] rounded-md p-3.5 space-y-3">
-            <span className="text-[10px] font-medium text-[#8a8a8a] uppercase tracking-wider block">
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3.5 space-y-3">
+            <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider block">
               Resize Behavior &amp; Anchor
             </span>
 
@@ -392,14 +392,14 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
               <button
                 type="button"
                 onClick={() => setScaleContent(false)}
-                className={`p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
+                className={`p-2.5 rounded-ui-md border text-left transition-colors cursor-pointer ${
                   !scaleContent
-                    ? 'bg-[var(--accent-subtle)] border-[var(--accent-border)] text-[#e5e5e5]'
-                    : 'bg-[#202020] border-[#2c2c2c] text-[#8a8a8a] hover:bg-[#262626] hover:text-[#e5e5e5]'
+                    ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-primary'
+                    : 'bg-ui-panel border-ui-subtle text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
                 }`}
               >
-                <div className="font-medium text-xs text-[#e5e5e5] mb-0.5">Canvas Bounds (Anchor)</div>
-                <p className="text-[10px] text-[#8a8a8a] leading-snug">
+                <div className="font-medium text-xs text-ui-primary mb-0.5">Canvas Bounds (Anchor)</div>
+                <p className="text-[10px] text-ui-muted leading-snug">
                   Expands or crops canvas area around artwork without distorting pixels.
                 </p>
               </button>
@@ -407,14 +407,14 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
               <button
                 type="button"
                 onClick={() => setScaleContent(true)}
-                className={`p-2.5 rounded-md border text-left transition-colors cursor-pointer ${
+                className={`p-2.5 rounded-ui-md border text-left transition-colors cursor-pointer ${
                   scaleContent
-                    ? 'bg-[var(--accent-subtle)] border-[var(--accent-border)] text-[#e5e5e5]'
-                    : 'bg-[#202020] border-[#2c2c2c] text-[#8a8a8a] hover:bg-[#262626] hover:text-[#e5e5e5]'
+                    ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-primary'
+                    : 'bg-ui-panel border-ui-subtle text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
                 }`}
               >
-                <div className="font-medium text-xs text-[#e5e5e5] mb-0.5">Scale Content (Resample)</div>
-                <p className="text-[10px] text-[#8a8a8a] leading-snug">
+                <div className="font-medium text-xs text-ui-primary mb-0.5">Scale Content (Resample)</div>
+                <p className="text-[10px] text-ui-muted leading-snug">
                   Stretches and scales all layer artwork to match the new dimensions.
                 </p>
               </button>
@@ -422,13 +422,13 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
 
             {/* 3x3 Anchor Grid when Canvas Bounds is active */}
             {!scaleContent && (
-              <div className="pt-2.5 border-t border-[#262626] flex items-center justify-between">
+              <div className="pt-2.5 border-t border-ui-subtle flex items-center justify-between">
                 <div>
-                  <span className="text-xs text-[#e5e5e5] font-medium block">Anchor Position</span>
-                  <span className="text-[11px] text-[#8a8a8a]">Choose where existing artwork remains</span>
+                  <span className="text-xs text-ui-primary font-medium block">Anchor Position</span>
+                  <span className="text-[11px] text-ui-muted">Choose where existing artwork remains</span>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1 bg-[#202020] p-1.5 rounded-md border border-[#2c2c2c]">
+                <div className="grid grid-cols-3 gap-1 bg-ui-panel p-1.5 rounded-ui-md border border-ui-subtle">
                   {ANCHOR_GRID.map((item) => {
                     const isSelected = anchor === item.id;
                     return (
@@ -436,10 +436,10 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                         key={item.id}
                         type="button"
                         onClick={() => setAnchor(item.id)}
-                        className={`w-7 h-7 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                        className={`w-7 h-7 rounded-ui-xs flex items-center justify-center transition-colors cursor-pointer ${
                           isSelected
-                            ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                            : 'bg-[#161616] text-[#8a8a8a] hover:bg-[#2c2c2c] hover:text-[#e5e5e5]'
+                            ? 'bg-ui-accent text-ui-accent-contrast'
+                            : 'bg-ui-input text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
                         }`}
                         title={item.label}
                       >
@@ -454,23 +454,23 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-between shrink-0">
-          <span className="text-[11px] text-[#8a8a8a] hidden sm:block">
-            Ratio: <span className="font-mono text-[#e5e5e5]">{simplifiedRatio}</span>
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between shrink-0">
+          <span className="text-[11px] text-ui-muted hidden sm:block">
+            Ratio: <span className="font-ui-mono tabular-nums text-ui-primary">{simplifiedRatio}</span>
           </span>
 
           <div className="flex items-center gap-2 ml-auto">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] text-xs font-medium text-[#e5e5e5] transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-xs font-medium text-ui-primary transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleApplyResize}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Resize Canvas</span>

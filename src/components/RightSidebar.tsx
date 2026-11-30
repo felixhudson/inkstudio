@@ -38,7 +38,16 @@ import {
 import { HalftoneDotShape } from '../utils/screentoneEngine';
 import { BLEND_MODES } from '../utils/canvasUtils';
 import { ColorPanel } from './ColorPanel';
-import { useToolStore, toolStoreActions } from '../stores';
+import { useToolStore, toolStoreActions, useUiStore } from '../stores';
+import type { LayerThumbSize } from '../types/appearance';
+import {
+  HairlineTabs,
+  IconButton,
+  ScrubSlider,
+  SectionDisclosure,
+  SegmentedControl,
+  ToggleSwitch,
+} from './ui';
 
 interface RightSidebarColorSectionProps {
   colorMode: CanvasColorMode;
@@ -79,8 +88,8 @@ export const RightSidebarColorSection: React.FC<RightSidebarColorSectionProps> =
       <section
         className={
           fullHeight
-            ? 'h-full w-full overflow-hidden bg-[#202020]'
-            : 'h-[28%] max-h-[30%] shrink-0 overflow-hidden bg-[#202020]'
+            ? 'h-full w-full overflow-hidden bg-ui-panel'
+            : 'h-[28%] max-h-[30%] shrink-0 overflow-hidden bg-ui-panel'
         }
       >
         <ColorPanel
@@ -200,6 +209,25 @@ const ClipToLayerIcon: React.FC<{ className?: string }> = ({ className = 'w-3 h-
   </svg>
 );
 
+const ClipConnectorIcon: React.FC<{ className?: string }> = ({ className = 'w-3 h-3' }) => (
+  <svg viewBox="0 0 12 12" fill="none" className={className} aria-hidden="true">
+    <path
+      d="M2.5 1.5V7.5H9.5M7.5 5.5L9.5 7.5L7.5 9.5"
+      stroke="currentColor"
+      strokeWidth="1.25"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
+  </svg>
+);
+
+const LayerMaskIcon: React.FC<{ className?: string }> = ({ className = 'w-3 h-3' }) => (
+  <svg viewBox="0 0 16 16" fill="none" className={className} aria-hidden="true">
+    <rect x="2" y="2.5" width="12" height="11" rx="1.75" stroke="currentColor" strokeWidth="1.35" />
+    <circle cx="8" cy="8" r="2.75" fill="currentColor" />
+  </svg>
+);
+
 const AlphaLockIcon: React.FC<{ className?: string }> = ({ className = 'w-3 h-3' }) => (
   <svg viewBox="0 0 16 16" className={className} fill="none">
     <rect x="1.5" y="1.5" width="13" height="13" rx="1.5" stroke="currentColor" strokeWidth="1.2" />
@@ -209,6 +237,47 @@ const AlphaLockIcon: React.FC<{ className?: string }> = ({ className = 'w-3 h-3'
     <path d="M6.5 7.5V6a1.5 1.5 0 0 1 3 0v1.5" stroke="currentColor" strokeWidth="1.2" />
   </svg>
 );
+
+const BLEND_MODE_LABELS = new Map<BlendMode, string>(
+  BLEND_MODES.map((m) => [m.value, m.label])
+);
+
+const LAYER_THUMB_METRICS: Record<
+  LayerThumbSize,
+  {
+    thumbPx: number;
+    maskPx: number;
+    rowPadClass: string;
+    folderRowPadClass: string;
+    iconClass: string;
+    alwaysShowSubMeta: boolean;
+  }
+> = {
+  compact: {
+    thumbPx: 24,
+    maskPx: 20,
+    rowPadClass: 'py-0.5 px-1.5 gap-1.5',
+    folderRowPadClass: 'py-1 px-1.5 gap-1.5',
+    iconClass: 'w-3 h-3',
+    alwaysShowSubMeta: false,
+  },
+  standard: {
+    thumbPx: 34,
+    maskPx: 26,
+    rowPadClass: 'py-1 px-1.5 gap-1.5',
+    folderRowPadClass: 'py-1.5 px-1.5 gap-1.5',
+    iconClass: 'w-3.5 h-3.5',
+    alwaysShowSubMeta: false,
+  },
+  large: {
+    thumbPx: 46,
+    maskPx: 34,
+    rowPadClass: 'py-1.5 px-2 gap-2',
+    folderRowPadClass: 'py-2 px-2 gap-2',
+    iconClass: 'w-4 h-4',
+    alwaysShowSubMeta: true,
+  },
+};
 
 export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   primaryColor,
@@ -344,7 +413,41 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
     };
   }, [isResizing, onWidthChange]);
 
+  const layerThumbSize = useUiStore(
+    (s) => s.appSettings.appearance.layerThumbSize ?? 'standard'
+  );
+  const density = useUiStore((s) => s.appSettings.appearance.density ?? 'balanced');
+  const thumbMetrics = LAYER_THUMB_METRICS[layerThumbSize] ?? LAYER_THUMB_METRICS.standard;
+
   const activeLayer = hasOpenDocument ? layers.find((l) => l.id === activeLayerId) || layers[0] : undefined;
+  const activeLayerHasMask = Boolean(
+    activeLayer &&
+      (activeLayer.maskCanvas ||
+        activeLayer.maskEnabled !== undefined ||
+        activeLayer.maskThumbnailUrl)
+  );
+  const activeLayerCanHaveMask = Boolean(activeLayer && !isFolderLikeLayer(activeLayer));
+  const activeLayerCanHaveStyles = Boolean(
+    activeLayer && !isFolderLikeLayer(activeLayer) && activeLayer.type !== 'adjustment'
+  );
+
+  // Build ancestor depth + collapsed visibility map for nested folder trees
+  const layerMapById = new Map(layers.map((l) => [l.id, l]));
+  const getLayerTreeInfo = (layer: LayerItem): { depth: number; hiddenByAncestor: boolean } => {
+    let depth = 0;
+    let hiddenByAncestor = false;
+    let curParentId = layer.parentId;
+    const seen = new Set<string>([layer.id]);
+    while (curParentId && !seen.has(curParentId)) {
+      seen.add(curParentId);
+      const parent = layerMapById.get(curParentId);
+      if (!parent) break;
+      depth += 1;
+      if (parent.collapsed) hiddenByAncestor = true;
+      curParentId = parent.parentId;
+    }
+    return { depth, hiddenByAncestor };
+  };
 
   const startRename = (layer: LayerItem) => {
     setEditingLayerId(layer.id);
@@ -520,8 +623,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
       style={isDockedSingle ? undefined : { width }}
       className={
         isDockedSingle
-          ? 'relative w-full h-full bg-[#202020] flex flex-col text-[#e5e5e5] text-xs select-none overflow-hidden min-h-0'
-          : 'relative bg-[#161616] flex flex-col gap-px text-[#e5e5e5] text-xs select-none z-10 shrink-0 overflow-hidden'
+          ? 'relative w-full h-full bg-ui-panel flex flex-col text-ui-primary text-xs select-none overflow-hidden min-h-0'
+          : 'relative bg-ui-void flex flex-col gap-px text-ui-primary text-xs select-none z-10 shrink-0 overflow-hidden'
       }
     >
       {/* Left Resize Seam */}
@@ -534,7 +637,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
             startWidthRef.current = width;
           }}
           title="Resize sidebar"
-          className="absolute left-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-[var(--accent)]/40 transition-colors z-30"
+          className="absolute left-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-ui-accent/40 transition-colors z-30"
         />
       )}
 
@@ -556,111 +659,54 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
 
       {/* 2. Spacious Layers / History Panel */}
       <section
+        data-testid="layers-panel-section"
+        data-layer-thumb-size={layerThumbSize}
+        data-density={density}
         data-drop-zone={effectiveTab === 'layers' && hasOpenDocument ? 'layers' : undefined}
-        className={`relative flex-1 ${isDockedSingle ? 'min-h-0' : 'min-h-[70%]'} flex flex-col bg-[#202020] overflow-hidden`}
+        className={`relative flex-1 ${isDockedSingle ? 'min-h-0' : 'min-h-[70%]'} flex flex-col bg-ui-panel overflow-hidden`}
       >
-        {/* Header Bar: Layers / History Switch + Quick Layer Actions */}
-        <div className="h-7 px-1.5 flex items-center justify-between shrink-0">
+        {/* Header Bar: Layers / History Switch + Count Readout */}
+        <div className="h-7 px-1.5 flex items-center justify-between shrink-0 border-b border-ui-subtle bg-ui-header">
           {isDockedSingle ? (
-            <span className="text-[10px] uppercase tracking-wider text-[#8a8a8a] font-medium px-1">
+            <span className="text-[10px] uppercase tracking-[0.06em] text-ui-muted font-medium tabular-nums px-1">
               {effectiveTab === 'layers' ? `${layers.length} Layers` : `${historyList.length} Steps`}
             </span>
           ) : (
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => setBottomTab('layers')}
-                className={`px-1.5 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                  effectiveTab === 'layers'
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-                }`}
-              >
-                Layers
-              </button>
-              <button
-                type="button"
-                onClick={() => setBottomTab('history')}
-                className={`px-1.5 py-0.5 rounded text-[11px] transition-colors cursor-pointer ${
-                  effectiveTab === 'history'
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-                }`}
-              >
-                History
-              </button>
-            </div>
+            <HairlineTabs<'layers' | 'history'>
+              size="xs"
+              bordered={false}
+              aria-label="Layers and History"
+              value={effectiveTab}
+              onChange={setBottomTab}
+              tabs={[
+                { value: 'layers', label: 'Layers' },
+                { value: 'history', label: 'History' },
+              ]}
+            />
           )}
 
-          {effectiveTab === 'layers' && hasOpenDocument && (
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => onAddLayer('raster')}
-                title="New Layer (Ctrl+Shift+N)"
-                className="w-5 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
-              >
-                <Plus className="w-3.5 h-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (onGroupSelectedLayers && selectedLayerIds && selectedLayerIds.length > 1) {
-                    onGroupSelectedLayers();
-                  } else {
-                    onAddLayer('folder');
-                  }
-                }}
-                title="New Folder / Group (Ctrl+G)"
-                className="w-5 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
-              >
-                <FolderPlus className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  if (onDeleteSelectedLayers && selectedLayerIds && selectedLayerIds.length > 1) {
-                    onDeleteSelectedLayers();
-                  } else {
-                    onDeleteLayer(activeLayerId);
-                  }
-                }}
-                title="Delete Layer"
-                className="w-5 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-red-400 hover:bg-[#2c2c2c] cursor-pointer"
-              >
-                <Trash2 className="w-3 h-3" />
-              </button>
-            </div>
+          {effectiveTab === 'layers' && hasOpenDocument && !isDockedSingle && (
+            <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted px-1">
+              {layers.length}
+            </span>
           )}
 
           {effectiveTab === 'history' && (
             <div className="flex items-center gap-0.5">
-              <button
-                type="button"
+              <IconButton
+                size="xs"
                 onClick={onUndo}
                 disabled={!hasOpenDocument || !canUndo}
                 title="Undo"
-                className={`w-5 h-5 rounded flex items-center justify-center ${
-                  hasOpenDocument && canUndo
-                    ? 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer'
-                    : 'text-[#8a8a8a]/25 cursor-not-allowed'
-                }`}
-              >
-                <Undo2 className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
+                icon={<Undo2 className="w-3 h-3" />}
+              />
+              <IconButton
+                size="xs"
                 onClick={onRedo}
                 disabled={!hasOpenDocument || !canRedo}
                 title="Redo"
-                className={`w-5 h-5 rounded flex items-center justify-center ${
-                  hasOpenDocument && canRedo
-                    ? 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer'
-                    : 'text-[#8a8a8a]/25 cursor-not-allowed'
-                }`}
-              >
-                <Redo2 className="w-3 h-3" />
-              </button>
+                icon={<Redo2 className="w-3 h-3" />}
+              />
             </div>
           )}
         </div>
@@ -669,14 +715,14 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         {effectiveTab === 'layers' ? (
           <div className="flex-1 flex flex-col overflow-hidden min-h-0">
             {!hasOpenDocument ? (
-              <div className="flex-1 flex flex-col items-center justify-center p-4 text-center text-[#8a8a8a]">
+              <div className="flex-1 flex flex-col items-center justify-center p-4 text-center text-ui-muted">
                 <p className="text-[11px] mb-2">No canvas open</p>
                 <div className="flex items-center gap-1.5">
                   {onNewCanvas && (
                     <button
                       type="button"
                       onClick={onNewCanvas}
-                      className="px-2.5 py-1 rounded bg-[#2c2c2c] text-[11px] text-[#e5e5e5] cursor-pointer"
+                      className="px-2.5 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[11px] text-ui-primary transition-colors cursor-pointer"
                     >
                       New
                     </button>
@@ -685,7 +731,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                     <button
                       type="button"
                       onClick={onOpenFile}
-                      className="px-2.5 py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+                      className="px-2.5 py-1 rounded-ui-sm bg-ui-input hover:bg-ui-control-hover border border-ui-subtle text-[11px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
                     >
                       Open
                     </button>
@@ -694,153 +740,135 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               </div>
             ) : (
               <>
+                {/* Sticky Layer Properties Header: Blend Mode + Opacity + Quick Flags Strip */}
                 {activeLayer && (
-                  <div className="px-2 pb-1.5 space-y-1.5 shrink-0">
-                    {/* Quick Access: Blend Mode & Layer Opacity */}
+                  <div
+                    data-testid="layers-sticky-header"
+                    className="px-2 py-1.5 space-y-1.5 shrink-0 bg-ui-panel border-b border-ui-subtle"
+                  >
+                    {/* Row 1: Blend Mode dropdown + tactile Opacity ScrubSlider */}
                     <div className="flex items-center gap-1.5">
                       <select
                         value={activeLayer.blendMode}
                         onChange={(e) => onSetBlendMode(activeLayer.id, e.target.value as BlendMode)}
-                        className="w-[46%] min-w-0 h-6 bg-[#161616] text-[#e5e5e5] text-[11px] px-1.5 rounded cursor-pointer truncate"
+                        aria-label="Blend Mode"
+                        className="w-[46%] min-w-0 h-[var(--ui-control-height)] bg-ui-input text-ui-primary border border-ui-subtle hover:border-ui-default text-[11px] px-1.5 rounded-ui-sm cursor-pointer truncate transition-colors"
                         title="Blend Mode"
                       >
                         {BLEND_MODES.map((mode) => (
-                          <option key={mode.value} value={mode.value} className="bg-[#202020] text-[#e5e5e5]">
+                          <option key={mode.value} value={mode.value} className="bg-ui-elevated text-ui-primary">
                             {mode.label}
                           </option>
                         ))}
                       </select>
 
-                      <div className="flex-1 min-w-0 flex items-center gap-1 bg-[#161616] rounded px-1.5 h-6">
-                        <input
-                          type="range"
-                          min="0"
-                          max="1"
-                          step="0.01"
-                          value={activeLayer.opacity}
-                          onChange={(e) => onSetOpacity(activeLayer.id, parseFloat(e.target.value))}
-                          className="flex-1 min-w-0"
-                          title={`Layer Opacity: ${Math.round(activeLayer.opacity * 100)}%`}
-                        />
-                        <span className="text-[10px] font-mono text-[#8a8a8a] w-7 text-right shrink-0">
-                          {Math.round(activeLayer.opacity * 100)}%
-                        </span>
-                      </div>
+                      <ScrubSlider
+                        aria-label="Layer Opacity"
+                        variant="opacity"
+                        size="sm"
+                        hideLabel
+                        min={0}
+                        max={100}
+                        step={1}
+                        defaultValue={100}
+                        unit="%"
+                        value={Math.round(activeLayer.opacity * 100)}
+                        onChange={(v) => onSetOpacity(activeLayer.id, v / 100)}
+                        title={`Layer Opacity: ${Math.round(activeLayer.opacity * 100)}%`}
+                        className="flex-1 min-w-0"
+                      />
                     </div>
 
-                    {/* Quick Layer Property Flags */}
-                    <div className="flex items-center justify-between gap-0.5">
+                    {/* Row 2: Lock / Clip / Alpha-Lock / Mask / Reference Quick Strip */}
+                    <div className="flex items-center justify-between gap-1 pt-0.5">
                       <div className="flex items-center gap-0.5">
-                        {activeLayer.type !== 'folder' && (
-                          <button
-                            type="button"
-                            onClick={() => onToggleAlphaLock?.(activeLayer.id)}
-                            title="Lock Transparent Pixels (Alpha Lock)"
-                            className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                              activeLayer.alphaLocked
-                                ? 'bg-[#2c2c2c] text-[var(--accent)]'
-                                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
-                            }`}
-                          >
-                            <AlphaLockIcon />
-                          </button>
-                        )}
-                        {activeLayer.id !== 'layer-bg' && (
-                          <button
-                            type="button"
-                            onClick={() => onToggleClipping?.(activeLayer.id)}
-                            title="Clip to Layer Below"
-                            className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                              activeLayer.clipped
-                                ? 'bg-[#2c2c2c] text-[var(--accent)]'
-                                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
-                            }`}
-                          >
-                            <ClipToLayerIcon />
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => onToggleReferenceLayer?.(activeLayer.id)}
-                          title="Reference Layer"
-                          className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                            activeLayer.isReference
-                              ? 'bg-[#2c2c2c] text-[var(--accent)]'
-                              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
-                          }`}
-                        >
-                          <Compass className="w-3 h-3" />
-                        </button>
-                        <button
-                          type="button"
+                        <IconButton
+                          size="xs"
+                          active={Boolean(activeLayer.locked)}
                           onClick={() => onToggleLock(activeLayer.id)}
                           title={activeLayer.locked ? 'Unlock Layer' : 'Lock Layer'}
-                          className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                            activeLayer.locked
-                              ? 'bg-[#2c2c2c] text-[var(--accent)]'
-                              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
-                          }`}
-                        >
-                          {activeLayer.locked ? (
-                            <Lock className="w-3 h-3" />
-                          ) : (
-                            <Unlock className="w-3 h-3" />
-                          )}
-                        </button>
+                          icon={
+                            activeLayer.locked ? (
+                              <Lock className="w-3 h-3" />
+                            ) : (
+                              <Unlock className="w-3 h-3" />
+                            )
+                          }
+                        />
+                        {activeLayer.id !== 'layer-bg' && (
+                          <IconButton
+                            size="xs"
+                            active={Boolean(activeLayer.clipped)}
+                            onClick={() => onToggleClipping?.(activeLayer.id)}
+                            title="Clip to Layer Below"
+                            icon={<ClipToLayerIcon />}
+                          />
+                        )}
+                        {activeLayerCanHaveMask && (
+                          <IconButton
+                            size="xs"
+                            active={Boolean(activeLayer.alphaLocked)}
+                            onClick={() => onToggleAlphaLock?.(activeLayer.id)}
+                            title="Lock Transparent Pixels (Alpha Lock)"
+                            icon={<AlphaLockIcon />}
+                          />
+                        )}
+                        {activeLayerCanHaveMask && (onAddLayerMask || onToggleLayerMask) && (
+                          <IconButton
+                            size="xs"
+                            active={activeLayerHasMask && activeLayer.maskEnabled !== false}
+                            onClick={() => {
+                              if (activeLayerHasMask) {
+                                onToggleLayerMask?.(activeLayer.id);
+                              } else {
+                                onAddLayerMask?.(activeLayer.id);
+                              }
+                            }}
+                            title={
+                              activeLayerHasMask
+                                ? activeLayer.maskEnabled === false
+                                  ? 'Enable Layer Mask'
+                                  : 'Disable Layer Mask'
+                                : 'Add Layer Mask'
+                            }
+                            icon={<LayerMaskIcon className="w-3 h-3" />}
+                          />
+                        )}
+                        <IconButton
+                          size="xs"
+                          active={Boolean(activeLayer.isReference)}
+                          onClick={() => onToggleReferenceLayer?.(activeLayer.id)}
+                          title="Reference Layer"
+                          icon={<Compass className="w-3 h-3" />}
+                        />
                         {isCollabActive && onToggleOwnerLock && activeLayer.id !== 'layer-bg' && (
-                          <button
-                            type="button"
+                          <IconButton
+                            size="xs"
+                            variant="warning"
+                            active={Boolean(activeLayer.reservedByPeerId)}
                             onClick={() => onToggleOwnerLock(activeLayer.id)}
                             title={
                               activeLayer.reservedByPeerId
                                 ? `Owner-Locked by ${activeLayer.reservedByPeerName || 'Owner'} (click to unlock)`
                                 : 'Lock Layer to Owner (prevents edits by other peers)'
                             }
-                            className={`w-5 h-5 rounded flex items-center justify-center transition-colors cursor-pointer ${
-                              activeLayer.reservedByPeerId
-                                ? 'bg-amber-500/20 text-amber-300'
-                                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
-                            }`}
-                          >
-                            <Shield className="w-3 h-3" />
-                          </button>
+                            icon={<Shield className="w-3 h-3" />}
+                          />
                         )}
                       </div>
 
                       <div className="flex items-center gap-0.5">
-                        <button
-                          type="button"
-                          onClick={() => onDuplicateLayer(activeLayer.id)}
-                          title="Duplicate Layer (Ctrl+J)"
-                          className="w-5 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
-                        >
-                          <Copy className="w-3 h-3" />
-                        </button>
                         {onOpen3DLayer && (
-                          <button
-                            type="button"
+                          <IconButton
+                            size="xs"
                             onClick={onOpen3DLayer}
                             title="3D Reference Layer"
-                            className="w-5 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
-                          >
-                            <Box className="w-3 h-3" />
-                          </button>
+                            icon={<Box className="w-3 h-3" />}
+                          />
                         )}
-                        {onOpenLayerStylesModal &&
-                          activeLayer.type !== 'folder' &&
-                          activeLayer.type !== 'adjustment' && (
-                            <button
-                              type="button"
-                              onClick={() => onOpenLayerStylesModal(activeLayer.id)}
-                              title="Layer Styles (fx)"
-                              className="h-5 px-1 rounded text-[10px] font-mono text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
-                            >
-                              fx
-                            </button>
-                          )}
                         {isFolderLikeLayer(activeLayer) && onMergeFolder && (
-                          <button
-                            type="button"
+                          <IconButton
+                            size="xs"
                             disabled={activeLayer.locked}
                             onClick={() => onMergeFolder(activeLayer.id)}
                             title={
@@ -848,18 +876,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                 ? 'Unlock folder to merge'
                                 : 'Merge Folder into Single Layer'
                             }
-                            className={`w-5 h-5 rounded flex items-center justify-center transition-colors ${
-                              activeLayer.locked
-                                ? 'text-[#8a8a8a]/30 cursor-not-allowed'
-                                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer'
-                            }`}
-                          >
-                            <Layers className="w-3 h-3" />
-                          </button>
+                            icon={<Layers className="w-3 h-3" />}
+                          />
                         )}
                         {isFolderLikeLayer(activeLayer) && onTransformLayer && (
-                          <button
-                            type="button"
+                          <IconButton
+                            size="xs"
                             disabled={activeLayer.locked}
                             onClick={() => onTransformLayer()}
                             title={
@@ -867,14 +889,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                 ? 'Unlock folder to transform'
                                 : 'Transform Folder (Ctrl+T)'
                             }
-                            className={`w-5 h-5 rounded flex items-center justify-center transition-colors ${
-                              activeLayer.locked
-                                ? 'text-[#8a8a8a]/30 cursor-not-allowed'
-                                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer'
-                            }`}
-                          >
-                            <Scaling className="w-3 h-3" />
-                          </button>
+                            icon={<Scaling className="w-3 h-3" />}
+                          />
                         )}
                       </div>
                     </div>
@@ -884,19 +900,17 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                 {/* Spacious Scrollable Layer Stack */}
                 <div
                   ref={layerListContainerRef}
-                  className="flex-1 overflow-y-auto px-1.5 py-0.5 space-y-0.5 min-h-0"
+                  data-testid="layers-scroll-stack"
+                  className="flex-1 overflow-y-auto px-1.5 py-1 space-y-0.5 min-h-0"
                 >
                   {layers.map((layer) => {
-                    if (layer.parentId) {
-                      const parentFolder = layers.find((l) => l.id === layer.parentId);
-                      if (parentFolder?.collapsed) return null;
-                    }
+                    const { depth, hiddenByAncestor } = getLayerTreeInfo(layer);
+                    if (hiddenByAncestor) return null;
 
                     const isActive = layer.id === activeLayerId;
                     const isSelected = selectedLayerIds ? selectedLayerIds.includes(layer.id) : isActive;
                     const isFolder = isFolderLikeLayer(layer);
                     const isFrameFolder = layer.type === 'frame-folder';
-                    const isInsideFolder = Boolean(layer.parentId);
                     const isTarget = dropIndicator?.id === layer.id;
                     const isExternalTarget =
                       Boolean(externalFileDropIndicator?.active) &&
@@ -921,12 +935,32 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         (layer.styles?.dropShadow?.enabled && layer.styles.dropShadow.opacity > 0) ||
                         (layer.styles?.outerGlow?.enabled && layer.styles.outerGlow.opacity > 0)
                     );
+                    const blendLabel = BLEND_MODE_LABELS.get(layer.blendMode) ?? layer.blendMode;
+                    const isDefaultBlend = isFolder
+                      ? layer.blendMode === 'pass-through' || layer.blendMode === 'normal'
+                      : layer.blendMode === 'normal';
+                    const opacityPct = Math.round(layer.opacity * 100);
+                    const showSubMeta =
+                      !isFolder &&
+                      (thumbMetrics.alwaysShowSubMeta ||
+                        (layerThumbSize === 'standard' && (!isDefaultBlend || opacityPct < 100)));
+
+                    const thumbBoxStyle: React.CSSProperties = {
+                      width: `${thumbMetrics.thumbPx}px`,
+                      height: `${thumbMetrics.thumbPx}px`,
+                    };
+                    const maskBoxStyle: React.CSSProperties = {
+                      width: `${thumbMetrics.maskPx}px`,
+                      height: `${thumbMetrics.maskPx}px`,
+                    };
 
                     return (
                       <div
                         key={layer.id}
                         data-layer-id={layer.id}
                         data-layer-folder={isFolder ? 'true' : 'false'}
+                        data-layer-depth={depth}
+                        data-layer-active={isActive ? 'true' : 'false'}
                         onPointerDown={(e) => handleLayerPointerDown(e, layer.id)}
                         onClick={(e) => {
                           if (justDraggedRef.current) return;
@@ -958,39 +992,36 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           }
                           setContextMenu({ layerId: layer.id, x: e.clientX, y: e.clientY });
                         }}
-                        className={`group relative flex items-center gap-1.5 px-1.5 py-1 rounded transition-colors select-none ${
-                          isInsideFolder ? 'ml-3' : ''
-                        } ${layer.clipped ? 'ml-2.5' : ''} ${
+                        className={`group relative flex items-center rounded-ui-xs border transition-colors select-none ${
+                          isFolder ? thumbMetrics.folderRowPadClass : thumbMetrics.rowPadClass
+                        } ${
                           isDropInside
-                            ? 'bg-[#2c2c2c] ring-1 ring-[var(--accent)]'
+                            ? 'bg-ui-accent-subtle border-ui-accent ring-1 ring-ui-accent'
                             : isSelected
-                            ? isActive
-                              ? 'bg-[#2c2c2c] text-[#e5e5e5]'
-                              : 'bg-[#2c2c2c]/65 text-[#e5e5e5]'
-                            : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/45'
+                              ? isActive
+                                ? 'bg-ui-accent-subtle text-ui-primary border-ui-accent-border/40'
+                                : 'bg-ui-accent-subtle/55 text-ui-primary border-transparent'
+                              : 'border-transparent text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                         } ${isBeingDragged ? 'opacity-40 cursor-grabbing' : 'cursor-grab'}`}
                       >
-                        {isActive && (
+                        {/* Crisp 2px Leading Accent Bar on Selected Rows */}
+                        {isSelected && (
                           <span
-                            className="absolute left-0 top-1 bottom-1 w-[2px] rounded-full"
-                            style={{ backgroundColor: 'var(--accent)' }}
+                            aria-hidden="true"
+                            className={`pointer-events-none absolute left-0 top-1 bottom-1 w-[2px] rounded-full ${
+                              isActive ? 'bg-ui-accent' : 'bg-ui-accent/45'
+                            }`}
                           />
                         )}
 
                         {isDropAbove && (
-                          <div
-                            className="absolute -top-0.5 left-0 right-0 h-[2px] rounded-full z-30 pointer-events-none"
-                            style={{ backgroundColor: 'var(--accent)' }}
-                          />
+                          <div className="absolute -top-0.5 left-0 right-0 h-[2px] rounded-full z-30 pointer-events-none bg-ui-accent" />
                         )}
                         {isDropBelow && (
-                          <div
-                            className="absolute -bottom-0.5 left-0 right-0 h-[2px] rounded-full z-30 pointer-events-none"
-                            style={{ backgroundColor: 'var(--accent)' }}
-                          />
+                          <div className="absolute -bottom-0.5 left-0 right-0 h-[2px] rounded-full z-30 pointer-events-none bg-ui-accent" />
                         )}
 
-                        {/* Visibility Toggle */}
+                        {/* Fixed Left-Aligned Visibility Eye Rail */}
                         <button
                           type="button"
                           onClick={(e) => {
@@ -998,16 +1029,43 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                             onToggleVisibility(layer.id);
                           }}
                           title={layer.visible ? 'Hide Layer' : 'Show Layer'}
-                          className={`p-0.5 rounded transition-colors shrink-0 cursor-pointer ${
+                          className={`p-0.5 rounded-ui-xs transition-colors shrink-0 cursor-pointer ${
                             layer.visible
-                              ? 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-                              : 'text-[#8a8a8a]/30 hover:text-[#8a8a8a]'
+                              ? 'text-ui-icon-muted hover:text-ui-primary'
+                              : 'text-ui-disabled hover:text-ui-muted'
                           }`}
                         >
                           {layer.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                         </button>
 
-                        {/* Folder Controls or Thumbnail */}
+                        {/* Nested Folder Vertical Tree Guide Hairlines */}
+                        {depth > 0 && (
+                          <div
+                            aria-hidden="true"
+                            className="flex items-stretch self-stretch shrink-0 -my-1"
+                          >
+                            {Array.from({ length: depth }).map((_, levelIdx) => (
+                              <span
+                                key={levelIdx}
+                                className="w-3 relative flex justify-center shrink-0"
+                              >
+                                <span className="w-px h-full bg-ui-default/70" />
+                              </span>
+                            ))}
+                          </div>
+                        )}
+
+                        {/* Clipped Layer Angled Hairline Connector (↳) */}
+                        {layer.clipped && (
+                          <span
+                            title="Clipped to layer below"
+                            className="text-ui-accent/85 shrink-0 flex items-center justify-center -ml-0.5"
+                          >
+                            <ClipConnectorIcon className="w-3 h-3" />
+                          </span>
+                        )}
+
+                        {/* Folder Controls or Scaled Thumbnail */}
                         {isFolder ? (
                           <button
                             type="button"
@@ -1015,7 +1073,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                               e.stopPropagation();
                               onToggleCollapse(layer.id);
                             }}
-                            className="flex items-center gap-0.5 text-[#8a8a8a] hover:text-[#e5e5e5] shrink-0 cursor-pointer"
+                            className="flex items-center gap-1 text-ui-icon-muted hover:text-ui-primary shrink-0 cursor-pointer"
                           >
                             {layer.collapsed ? (
                               <ChevronRight className="w-3 h-3" />
@@ -1023,28 +1081,36 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                               <ChevronDown className="w-3 h-3" />
                             )}
                             {isFrameFolder ? (
-                              <Frame className="w-3.5 h-3.5 text-cyan-400" />
+                              <Frame className={`${thumbMetrics.iconClass} text-ui-accent`} />
                             ) : layer.collapsed ? (
-                              <Folder className="w-3.5 h-3.5" />
+                              <Folder className={thumbMetrics.iconClass} />
                             ) : (
-                              <FolderOpen className="w-3.5 h-3.5" />
+                              <FolderOpen className={thumbMetrics.iconClass} />
                             )}
                           </button>
                         ) : (
                           <div className="flex items-center gap-1 shrink-0">
                             {layer.type === 'adjustment' ? (
                               <div
+                                style={thumbBoxStyle}
+                                data-testid={`layer-thumb-${layer.id}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSelectLayer(layer.id);
                                   onSelectEditTarget?.('layer');
                                 }}
-                                className="w-6 h-5 rounded-xs bg-[#161616] flex items-center justify-center shrink-0"
+                                className={`rounded-ui-xs bg-ui-input flex items-center justify-center shrink-0 ${
+                                  isActive && activeEditTarget !== 'mask'
+                                    ? 'ring-1 ring-ui-accent'
+                                    : 'ring-1 ring-ui-subtle'
+                                }`}
                               >
-                                <SlidersHorizontal className="w-3 h-3 text-[var(--accent)]" />
+                                <SlidersHorizontal className={`${thumbMetrics.iconClass} text-ui-accent`} />
                               </div>
                             ) : layer.type === 'text' ? (
                               <div
+                                style={thumbBoxStyle}
+                                data-testid={`layer-thumb-${layer.id}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSelectLayer(layer.id);
@@ -1055,12 +1121,18 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                   onEditVectorLayer?.(layer);
                                 }}
                                 title="Non-destructive Text Layer (Double-click to edit)"
-                                className="w-6 h-5 rounded-xs bg-[#161616] border border-cyan-500/30 flex items-center justify-center shrink-0"
+                                className={`rounded-ui-xs bg-ui-input flex items-center justify-center shrink-0 ${
+                                  isActive && activeEditTarget !== 'mask'
+                                    ? 'ring-1 ring-ui-accent'
+                                    : 'ring-1 ring-ui-accent-border'
+                                }`}
                               >
-                                <Type className="w-3 h-3 text-cyan-300" />
+                                <Type className={`${thumbMetrics.iconClass} text-ui-accent`} />
                               </div>
                             ) : layer.type === 'balloon' ? (
                               <div
+                                style={thumbBoxStyle}
+                                data-testid={`layer-thumb-${layer.id}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSelectLayer(layer.id);
@@ -1071,30 +1143,30 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                   onEditVectorLayer?.(layer);
                                 }}
                                 title="Non-destructive Speech Balloon (Double-click to edit)"
-                                className="w-6 h-5 rounded-xs bg-[#161616] border border-amber-500/30 flex items-center justify-center shrink-0"
+                                className={`rounded-ui-xs bg-ui-input flex items-center justify-center shrink-0 ${
+                                  isActive && activeEditTarget !== 'mask'
+                                    ? 'ring-1 ring-ui-accent'
+                                    : 'ring-1 ring-ui-warning/40'
+                                }`}
                               >
-                                <MessageSquare className="w-3 h-3 text-amber-300" />
+                                <MessageSquare className={`${thumbMetrics.iconClass} text-ui-warning`} />
                               </div>
                             ) : (
                               <div
+                                style={thumbBoxStyle}
+                                data-testid={`layer-thumb-${layer.id}`}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSelectLayer(layer.id);
                                   onSelectEditTarget?.('layer');
                                 }}
-                                className={`w-6 h-5 rounded-xs overflow-hidden shrink-0 relative ${
+                                className={`rounded-ui-xs overflow-hidden shrink-0 relative ${
+                                  layer.id === 'layer-bg' ? 'bg-white' : 'ui-layer-thumb-checker'
+                                } ${
                                   isActive && activeEditTarget !== 'mask'
-                                    ? 'shadow-[0_0_0_1px_var(--accent)]'
-                                    : ''
+                                    ? 'ring-1 ring-ui-accent'
+                                    : 'ring-1 ring-ui-default/75'
                                 }`}
-                                style={{
-                                  backgroundColor: '#161616',
-                                  backgroundImage:
-                                    layer.id === 'layer-bg'
-                                      ? 'none'
-                                      : 'conic-gradient(#262626 90deg, #1a1a1a 90deg 180deg, #262626 180deg 270deg, #1a1a1a 270deg)',
-                                  backgroundSize: '6px 6px',
-                                }}
                               >
                                 {layer.thumbnailUrl ? (
                                   <img
@@ -1117,15 +1189,16 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                               layer.maskEnabled !== undefined ||
                               layer.maskThumbnailUrl) && (
                               <div
+                                style={maskBoxStyle}
                                 onClick={(e) => {
                                   e.stopPropagation();
                                   onSelectLayer(layer.id);
                                   onSelectEditTarget?.('mask');
                                 }}
-                                className={`w-5 h-5 rounded-xs overflow-hidden shrink-0 relative bg-black ${
+                                className={`rounded-ui-xs overflow-hidden shrink-0 relative bg-black ${
                                   isActive && activeEditTarget === 'mask'
-                                    ? 'shadow-[0_0_0_1.5px_var(--accent)]'
-                                    : ''
+                                    ? 'ring-[1.5px] ring-ui-accent'
+                                    : 'ring-1 ring-ui-default'
                                 }`}
                                 title="Layer Mask"
                               >
@@ -1140,7 +1213,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                 )}
                                 {layer.maskEnabled === false && (
                                   <div className="absolute inset-0 flex items-center justify-center">
-                                    <div className="w-[140%] h-[1.5px] bg-red-500 rotate-45" />
+                                    <div className="w-[140%] h-[1.5px] bg-ui-danger rotate-45" />
                                   </div>
                                 )}
                               </div>
@@ -1148,8 +1221,8 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           </div>
                         )}
 
-                        {/* Layer Name */}
-                        <div className="flex-1 min-w-0 flex items-center gap-1">
+                        {/* Layer Name + Optional Large/Modified Metadata Subtitle */}
+                        <div className="flex-1 min-w-0 flex flex-col justify-center">
                           {editingLayerId === layer.id ? (
                             <input
                               type="text"
@@ -1173,37 +1246,53 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                 }
                               }}
                               onClick={(e) => e.stopPropagation()}
-                              className="bg-[#161616] rounded px-1 py-0.5 text-[11px] text-[#e5e5e5] w-full touch-none select-text"
+                              className="bg-ui-input border border-ui-focus rounded-ui-xs px-1 py-0.5 text-[11px] text-ui-primary w-full touch-none select-text"
                             />
                           ) : (
-                            <span
-                              onDoubleClick={(e) => {
-                                e.stopPropagation();
-                                startRename(layer);
-                              }}
-                              title={layer.name}
-                              className={`text-[11px] truncate ${
-                                isActive ? 'text-[#e5e5e5] font-medium' : ''
-                              }`}
-                            >
-                              {layer.name}
-                            </span>
+                            <>
+                              <span
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  startRename(layer);
+                                }}
+                                title={layer.name}
+                                className={`text-[11px] leading-tight truncate ${
+                                  isActive ? 'text-ui-primary font-medium' : ''
+                                } ${!layer.visible ? 'opacity-55' : ''}`}
+                              >
+                                {layer.name}
+                              </span>
+                              {showSubMeta && (
+                                <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted truncate leading-tight mt-0.5">
+                                  {blendLabel} · {opacityPct}%
+                                </span>
+                              )}
+                            </>
                           )}
                         </div>
 
                         {/* Compact Metadata Badges */}
-                        <div className="flex items-center gap-1 shrink-0 text-[9px] font-mono text-[#8a8a8a]">
-                          {layer.clipped && <ClipToLayerIcon className="w-2.5 h-2.5 text-[var(--accent)]" />}
+                        <div className="flex items-center gap-1 shrink-0 text-[9px] font-ui-mono tabular-nums text-ui-muted">
+                          {layer.alphaLocked && (
+                            <span title="Alpha Locked" className="text-ui-accent/85 flex items-center">
+                              <AlphaLockIcon className="w-2.5 h-2.5" />
+                            </span>
+                          )}
+                          {layer.isReference && (
+                            <span title="Reference Layer" className="text-ui-accent/85 flex items-center">
+                              <Compass className="w-2.5 h-2.5" />
+                            </span>
+                          )}
                           {layer.expressionColor && layer.expressionColor !== 'color' && (
                             <span>{layer.expressionColor === 'monochrome' ? '1b' : 'Gr'}</span>
                           )}
                           {layer.toneEnabled && <span>{layer.toneFrequency ?? 60}L</span>}
                           {hasStyles && <span>fx</span>}
-                          {layer.opacity < 0.99 && <span>{Math.round(layer.opacity * 100)}%</span>}
+                          {!showSubMeta && layer.opacity < 0.99 && <span>{opacityPct}%</span>}
                           {layer.reservedByPeerId && (
                             <span
                               title={`Locked by ${layer.reservedByPeerName || 'owner'}`}
-                              className="text-amber-400 flex items-center"
+                              className="text-ui-warning flex items-center"
                             >
                               <Shield className="w-2.5 h-2.5" />
                             </span>
@@ -1217,298 +1306,337 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
 
                 {/* Tucked Collapsible Accordions for Advanced Layer Settings */}
                 {activeLayer && activeLayer.type !== 'folder' && (
-                  <div className="shrink-0 bg-[#161616] pt-px space-y-px max-h-[45%] overflow-y-auto">
+                  <div className="shrink-0 border-t border-ui-subtle bg-ui-panel max-h-[45%] overflow-y-auto">
                     {/* Accordion 1: Monochrome Expression Color & Color Threshold */}
-                    <div className="bg-[#202020]">
-                      <button
-                        type="button"
-                        onClick={() => setIsExpressionAccordionOpen((p) => !p)}
-                        className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60 transition-colors cursor-pointer"
-                      >
-                        <span>Expression Color</span>
-                        <div className="flex items-center gap-1">
-                          <span className="text-[10px] font-mono capitalize text-[#e5e5e5]">
-                            {activeLayer.expressionColor === 'monochrome'
-                              ? 'Mono'
-                              : activeLayer.expressionColor || 'Color'}
-                          </span>
-                          {isExpressionAccordionOpen ? (
-                            <ChevronDown className="w-3 h-3" />
-                          ) : (
-                            <ChevronRight className="w-3 h-3" />
-                          )}
-                        </div>
-                      </button>
+                    <SectionDisclosure
+                      title="Expression Color"
+                      dense
+                      open={isExpressionAccordionOpen}
+                      onToggle={() => setIsExpressionAccordionOpen((p) => !p)}
+                      summary={
+                        activeLayer.expressionColor === 'monochrome'
+                          ? 'Mono'
+                          : activeLayer.expressionColor === 'gray'
+                            ? 'Gray'
+                            : 'Color'
+                      }
+                    >
+                      <SegmentedControl<ExpressionColor>
+                        size="xs"
+                        fullWidth
+                        aria-label="Expression Color"
+                        value={activeLayer.expressionColor || 'color'}
+                        onChange={(mode) => onSetLayerExpressionColor?.(activeLayer.id, mode)}
+                        options={[
+                          { value: 'color', label: 'Color' },
+                          { value: 'gray', label: 'Gray' },
+                          { value: 'monochrome', label: 'Mono' },
+                        ]}
+                      />
 
-                      {isExpressionAccordionOpen && (
-                        <div className="px-2.5 pb-2.5 pt-1 space-y-2">
-                          <div className="grid grid-cols-3 gap-0.5 bg-[#161616] p-0.5 rounded">
-                            {(
-                              [
-                                { id: 'color', label: 'Color' },
-                                { id: 'gray', label: 'Gray' },
-                                { id: 'monochrome', label: 'Mono' },
-                              ] as const
-                            ).map((m) => {
-                              const selected = (activeLayer.expressionColor || 'color') === m.id;
-                              return (
-                                <button
-                                  key={m.id}
-                                  type="button"
-                                  onClick={() => onSetLayerExpressionColor?.(activeLayer.id, m.id)}
-                                  className={`py-0.5 rounded text-[10px] cursor-pointer transition-colors ${
-                                    selected
-                                      ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-                                  }`}
-                                >
-                                  {m.label}
-                                </button>
-                              );
-                            })}
-                          </div>
+                      {(activeLayer.expressionColor || 'color') === 'monochrome' && (
+                        <div className="space-y-2">
+                          <ScrubSlider
+                            label="Threshold"
+                            size="xs"
+                            min={1}
+                            max={255}
+                            step={1}
+                            defaultValue={128}
+                            value={activeLayer.monoThreshold ?? 128}
+                            onChange={(v) => onSetLayerMonoThreshold?.(activeLayer.id, Math.round(v))}
+                          />
 
-                          {(activeLayer.expressionColor || 'color') === 'monochrome' && (
-                            <div className="space-y-2">
-                              <div className="space-y-1">
-                                <div className="flex items-center justify-between text-[11px]">
-                                  <span className="text-[#8a8a8a]">Color Threshold</span>
-                                  <span className="font-mono text-[10px] text-[#e5e5e5]">
-                                    {activeLayer.monoThreshold ?? 128}
-                                  </span>
-                                </div>
-                                <input
-                                  type="range"
-                                  min="1"
-                                  max="255"
-                                  value={activeLayer.monoThreshold ?? 128}
-                                  onChange={(e) =>
-                                    onSetLayerMonoThreshold?.(activeLayer.id, parseInt(e.target.value, 10))
-                                  }
-                                  className="w-full"
-                                />
-                              </div>
-
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-[#8a8a8a]">Express</span>
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onSetLayerMonoExpressMode?.(
-                                        activeLayer.id,
-                                        !(activeLayer.monoExpressBlack ?? true),
-                                        activeLayer.monoExpressWhite ?? true
-                                      )
-                                    }
-                                    className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                                      (activeLayer.monoExpressBlack ?? true)
-                                        ? 'bg-[#2c2c2c] text-[#e5e5e5]'
-                                        : 'bg-[#161616] text-[#8a8a8a]'
-                                    }`}
-                                  >
-                                    Black
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      onSetLayerMonoExpressMode?.(
-                                        activeLayer.id,
-                                        activeLayer.monoExpressBlack ?? true,
-                                        !(activeLayer.monoExpressWhite ?? true)
-                                      )
-                                    }
-                                    className={`px-1.5 py-0.5 rounded cursor-pointer ${
-                                      (activeLayer.monoExpressWhite ?? true)
-                                        ? 'bg-[#2c2c2c] text-[#e5e5e5]'
-                                        : 'bg-[#161616] text-[#8a8a8a]'
-                                    }`}
-                                  >
-                                    White
-                                  </button>
-                                </div>
-                              </div>
-                            </div>
-                          )}
-
-                          {(activeLayer.expressionColor || 'color') !== 'color' && (
-                            <button
-                              type="button"
-                              onClick={() => onApplyExpressionColor?.(activeLayer.id)}
-                              className="w-full py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[10px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
-                            >
-                              Apply Expression Color
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Accordion 2: Screentone & Layer Tint */}
-                    <div className="bg-[#202020]">
-                      <button
-                        type="button"
-                        onClick={() => setIsEffectsAccordionOpen((p) => !p)}
-                        className="w-full px-2.5 py-1.5 flex items-center justify-between text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60 transition-colors cursor-pointer"
-                      >
-                        <span>Tone & Tint</span>
-                        {isEffectsAccordionOpen ? (
-                          <ChevronDown className="w-3 h-3" />
-                        ) : (
-                          <ChevronRight className="w-3 h-3" />
-                        )}
-                      </button>
-
-                      {isEffectsAccordionOpen && (
-                        <div className="px-2.5 pb-2.5 pt-1 space-y-2.5">
-                          <label className="flex items-center justify-between text-[11px] text-[#8a8a8a] cursor-pointer">
-                            <span>Screentone</span>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(activeLayer.toneEnabled)}
-                              onChange={() => onToggleTone?.(activeLayer.id)}
-                            />
-                          </label>
-                          {onCreateToneLayer && (
-                            <button
-                              type="button"
-                              onClick={onCreateToneLayer}
-                              className="w-full h-6 px-2 rounded bg-[#2a2a2a] hover:bg-[#333333] text-[10px] text-[#d4d4d4] border border-white/[0.06] transition-colors cursor-pointer"
-                            >
-                              New Screentone Layer...
-                            </button>
-                          )}
-
-                          {activeLayer.toneEnabled && (() => {
-                            const isToneLayer = isDedicatedToneLayer(activeLayer);
-                            return (
-                              <div className="space-y-2">
-                                {isToneLayer ? (
-                                  <div className="space-y-1">
-                                    <div className="flex justify-between text-[10px]">
-                                      <span className="text-[#8a8a8a]">Density</span>
-                                      <span className="font-mono text-[#e5e5e5]">
-                                        {activeLayer.toneDensity ?? 40}%
-                                      </span>
-                                    </div>
-                                    <input
-                                      type="range"
-                                      min="1"
-                                      max="100"
-                                      value={activeLayer.toneDensity ?? 40}
-                                      onChange={(e) =>
-                                        onSetToneDensity?.(activeLayer.id, parseInt(e.target.value, 10))
-                                      }
-                                      className="w-full"
-                                    />
-                                  </div>
-                                ) : (
-                                  <div className="flex items-center justify-between text-[10px] text-[#8a8a8a]">
-                                    <span>Density</span>
-                                    <span className="font-mono text-[#a3a3a3]">Layer tones</span>
-                                  </div>
-                                )}
-
-                                <div className="space-y-1">
-                                  <div className="flex justify-between text-[10px]">
-                                    <span className="text-[#8a8a8a]">Frequency</span>
-                                    <span className="font-mono text-[#e5e5e5]">
-                                      {activeLayer.toneFrequency ?? 60} LPI
-                                    </span>
-                                  </div>
-                                  <input
-                                    type="range"
-                                    min="20"
-                                    max="85"
-                                    value={activeLayer.toneFrequency ?? 60}
-                                    onChange={(e) =>
-                                      onSetToneFrequency?.(activeLayer.id, parseInt(e.target.value, 10))
-                                    }
-                                    className="w-full"
-                                  />
-                                </div>
-
-                                <div className="space-y-1">
-                                  <div className="flex justify-between text-[10px]">
-                                    <span className="text-[#8a8a8a]">Angle</span>
-                                    <span className="font-mono text-[#e5e5e5]">
-                                      {activeLayer.toneAngle ?? 45}°
-                                    </span>
-                                  </div>
-                                  <input
-                                    type="range"
-                                    min="0"
-                                    max="90"
-                                    value={activeLayer.toneAngle ?? 45}
-                                    onChange={(e) =>
-                                      onSetToneAngle?.(activeLayer.id, parseInt(e.target.value, 10))
-                                    }
-                                    className="w-full"
-                                  />
-                                </div>
-
-                                <select
-                                  value={activeLayer.toneDotShape ?? 'circle'}
-                                  onChange={(e) =>
-                                    onSetToneDotShape?.(
-                                      activeLayer.id,
-                                      e.target.value as HalftoneDotShape
-                                    )
-                                  }
-                                  className="w-full h-6 px-1.5 text-[10px]"
-                                >
-                                  <option value="circle">Circle Dot</option>
-                                  <option value="euclidean">Euclidean Dot</option>
-                                  <option value="line">Line (Hatching)</option>
-                                  <option value="diamond">Diamond</option>
-                                </select>
-                              </div>
-                            );
-                          })()}
-
-                          <label className="flex items-center justify-between text-[11px] text-[#8a8a8a] cursor-pointer">
-                            <span>Layer Tint</span>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(activeLayer.layerColorEnabled)}
-                              onChange={() => onToggleLayerColor?.(activeLayer.id)}
-                            />
-                          </label>
-
-                          {activeLayer.layerColorEnabled && (
-                            <div className="space-y-1.5">
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-[#8a8a8a]">Main</span>
-                                <input
-                                  type="color"
-                                  value={activeLayer.layerColor || '#1c73c2'}
-                                  onChange={(e) => onSetLayerColor?.(activeLayer.id, e.target.value)}
-                                  className="w-5 h-4 bg-transparent cursor-pointer"
-                                />
-                              </div>
-                              <div className="flex items-center justify-between text-[10px]">
-                                <span className="text-[#8a8a8a]">Sub</span>
-                                <input
-                                  type="color"
-                                  value={activeLayer.layerSubColor || '#ffffff'}
-                                  onChange={(e) => onSetLayerSubColor?.(activeLayer.id, e.target.value)}
-                                  className="w-5 h-4 bg-transparent cursor-pointer"
-                                />
-                              </div>
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-ui-muted">Express</span>
+                            <div className="flex items-center gap-1">
                               <button
                                 type="button"
-                                onClick={() => onApplyLayerColor?.(activeLayer.id)}
-                                className="w-full py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[10px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+                                onClick={() =>
+                                  onSetLayerMonoExpressMode?.(
+                                    activeLayer.id,
+                                    !(activeLayer.monoExpressBlack ?? true),
+                                    activeLayer.monoExpressWhite ?? true
+                                  )
+                                }
+                                className={`px-1.5 py-0.5 rounded-ui-xs border cursor-pointer transition-colors ${
+                                  (activeLayer.monoExpressBlack ?? true)
+                                    ? 'bg-ui-control-active text-ui-primary border-ui-default'
+                                    : 'bg-ui-input text-ui-muted border-ui-subtle hover:text-ui-primary'
+                                }`}
                               >
-                                Apply Tint
+                                Black
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onSetLayerMonoExpressMode?.(
+                                    activeLayer.id,
+                                    activeLayer.monoExpressBlack ?? true,
+                                    !(activeLayer.monoExpressWhite ?? true)
+                                  )
+                                }
+                                className={`px-1.5 py-0.5 rounded-ui-xs border cursor-pointer transition-colors ${
+                                  (activeLayer.monoExpressWhite ?? true)
+                                    ? 'bg-ui-control-active text-ui-primary border-ui-default'
+                                    : 'bg-ui-input text-ui-muted border-ui-subtle hover:text-ui-primary'
+                                }`}
+                              >
+                                White
                               </button>
                             </div>
-                          )}
+                          </div>
                         </div>
                       )}
-                    </div>
+
+                      {(activeLayer.expressionColor || 'color') !== 'color' && (
+                        <button
+                          type="button"
+                          onClick={() => onApplyExpressionColor?.(activeLayer.id)}
+                          className="w-full py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
+                        >
+                          Apply Expression Color
+                        </button>
+                      )}
+                    </SectionDisclosure>
+
+                    {/* Accordion 2: Screentone & Layer Tint */}
+                    <SectionDisclosure
+                      title="Tone & Tint"
+                      dense
+                      open={isEffectsAccordionOpen}
+                      onToggle={() => setIsEffectsAccordionOpen((p) => !p)}
+                      summary={
+                        activeLayer.toneEnabled
+                          ? `${activeLayer.toneFrequency ?? 60}L`
+                          : activeLayer.layerColorEnabled
+                            ? 'Tint'
+                            : undefined
+                      }
+                      summaryTone={
+                        activeLayer.toneEnabled || activeLayer.layerColorEnabled
+                          ? 'accent'
+                          : 'muted'
+                      }
+                    >
+                      <ToggleSwitch
+                        size="xs"
+                        label="Screentone"
+                        checked={Boolean(activeLayer.toneEnabled)}
+                        onChange={() => onToggleTone?.(activeLayer.id)}
+                      />
+                      {onCreateToneLayer && (
+                        <button
+                          type="button"
+                          onClick={onCreateToneLayer}
+                          className="w-full h-6 px-2 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover text-[10px] text-ui-primary border border-ui-subtle transition-colors cursor-pointer"
+                        >
+                          New Screentone Layer...
+                        </button>
+                      )}
+
+                      {activeLayer.toneEnabled && (() => {
+                        const isToneLayer = isDedicatedToneLayer(activeLayer);
+                        return (
+                          <div className="space-y-2">
+                            {isToneLayer ? (
+                              <ScrubSlider
+                                label="Density"
+                                size="xs"
+                                min={1}
+                                max={100}
+                                step={1}
+                                defaultValue={40}
+                                unit="%"
+                                value={activeLayer.toneDensity ?? 40}
+                                onChange={(v) =>
+                                  onSetToneDensity?.(activeLayer.id, Math.round(v))
+                                }
+                              />
+                            ) : (
+                              <div className="flex items-center justify-between text-[10px] text-ui-muted">
+                                <span>Density</span>
+                                <span className="font-ui-mono text-ui-secondary">Layer tones</span>
+                              </div>
+                            )}
+
+                            <ScrubSlider
+                              label="Frequency"
+                              size="xs"
+                              min={20}
+                              max={85}
+                              step={1}
+                              defaultValue={60}
+                              unit=" LPI"
+                              value={activeLayer.toneFrequency ?? 60}
+                              onChange={(v) =>
+                                onSetToneFrequency?.(activeLayer.id, Math.round(v))
+                              }
+                            />
+
+                            <ScrubSlider
+                              label="Angle"
+                              size="xs"
+                              min={0}
+                              max={90}
+                              step={1}
+                              defaultValue={45}
+                              unit="°"
+                              value={activeLayer.toneAngle ?? 45}
+                              onChange={(v) => onSetToneAngle?.(activeLayer.id, Math.round(v))}
+                            />
+
+                            <select
+                              value={activeLayer.toneDotShape ?? 'circle'}
+                              onChange={(e) =>
+                                onSetToneDotShape?.(
+                                  activeLayer.id,
+                                  e.target.value as HalftoneDotShape
+                                )
+                              }
+                              className="w-full h-6 px-1.5 text-[10px] bg-ui-input border border-ui-subtle rounded-ui-xs text-ui-primary"
+                            >
+                              <option value="circle" className="bg-ui-elevated text-ui-primary">Circle Dot</option>
+                              <option value="euclidean" className="bg-ui-elevated text-ui-primary">Euclidean Dot</option>
+                              <option value="line" className="bg-ui-elevated text-ui-primary">Line (Hatching)</option>
+                              <option value="diamond" className="bg-ui-elevated text-ui-primary">Diamond</option>
+                            </select>
+                          </div>
+                        );
+                      })()}
+
+                      <ToggleSwitch
+                        size="xs"
+                        label="Layer Tint"
+                        checked={Boolean(activeLayer.layerColorEnabled)}
+                        onChange={() => onToggleLayerColor?.(activeLayer.id)}
+                      />
+
+                      {activeLayer.layerColorEnabled && (
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-ui-muted">Main</span>
+                            <input
+                              type="color"
+                              value={activeLayer.layerColor || '#1c73c2'}
+                              onChange={(e) => onSetLayerColor?.(activeLayer.id, e.target.value)}
+                              className="w-5 h-4 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                          <div className="flex items-center justify-between text-[10px]">
+                            <span className="text-ui-muted">Sub</span>
+                            <input
+                              type="color"
+                              value={activeLayer.layerSubColor || '#ffffff'}
+                              onChange={(e) => onSetLayerSubColor?.(activeLayer.id, e.target.value)}
+                              className="w-5 h-4 bg-transparent cursor-pointer"
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => onApplyLayerColor?.(activeLayer.id)}
+                            className="w-full py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
+                          >
+                            Apply Tint
+                          </button>
+                        </div>
+                      )}
+                    </SectionDisclosure>
                   </div>
                 )}
+
+                {/* Crisp Bottom Action Bar: Add Layer, Add Folder, Mask, Adjustments, Layer Styles, Delete */}
+                <div
+                  data-testid="layers-bottom-action-bar"
+                  className="shrink-0 px-1.5 py-1 border-t border-ui-subtle bg-ui-header flex items-center justify-between gap-1"
+                >
+                  <div className="flex items-center gap-0.5">
+                    <IconButton
+                      size="xs"
+                      onClick={() => onAddLayer('raster')}
+                      title="New Layer (Ctrl+Shift+N)"
+                      icon={<Plus className="w-3.5 h-3.5" />}
+                    />
+                    <IconButton
+                      size="xs"
+                      onClick={() => {
+                        if (onGroupSelectedLayers && selectedLayerIds && selectedLayerIds.length > 1) {
+                          onGroupSelectedLayers();
+                        } else {
+                          onAddLayer('folder');
+                        }
+                      }}
+                      title="New Folder / Group (Ctrl+G)"
+                      icon={<FolderPlus className="w-3 h-3" />}
+                    />
+                    {(onAddLayerMask || onToggleLayerMask) && (
+                      <IconButton
+                        size="xs"
+                        disabled={!activeLayerCanHaveMask}
+                        active={Boolean(activeLayerHasMask && activeLayer?.maskEnabled !== false)}
+                        onClick={() => {
+                          if (!activeLayer) return;
+                          if (activeLayerHasMask) {
+                            onToggleLayerMask?.(activeLayer.id);
+                          } else {
+                            onAddLayerMask?.(activeLayer.id);
+                          }
+                        }}
+                        title={
+                          activeLayerHasMask
+                            ? activeLayer?.maskEnabled === false
+                              ? 'Enable Layer Mask'
+                              : 'Toggle Layer Mask'
+                            : 'Add Layer Mask'
+                        }
+                        icon={<LayerMaskIcon className="w-3 h-3" />}
+                      />
+                    )}
+                    {onOpenAdjustmentModal && (
+                      <IconButton
+                        size="xs"
+                        onClick={() => onOpenAdjustmentModal(undefined, 'curves')}
+                        title="New Adjustment Layer"
+                        icon={<SlidersHorizontal className="w-3 h-3" />}
+                      />
+                    )}
+                    {onOpenLayerStylesModal && (
+                      <IconButton
+                        size="xs"
+                        disabled={!activeLayerCanHaveStyles}
+                        onClick={() => activeLayer && onOpenLayerStylesModal(activeLayer.id)}
+                        title="Layer Styles (fx)"
+                        label="fx"
+                        className="px-1 font-ui-mono"
+                      />
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-0.5">
+                    {activeLayer && (
+                      <IconButton
+                        size="xs"
+                        onClick={() => onDuplicateLayer(activeLayer.id)}
+                        title="Duplicate Layer (Ctrl+J)"
+                        icon={<Copy className="w-3 h-3" />}
+                      />
+                    )}
+                    <IconButton
+                      size="xs"
+                      variant="danger"
+                      disabled={!activeLayer}
+                      onClick={() => {
+                        if (onDeleteSelectedLayers && selectedLayerIds && selectedLayerIds.length > 1) {
+                          onDeleteSelectedLayers();
+                        } else if (activeLayerId) {
+                          onDeleteLayer(activeLayerId);
+                        }
+                      }}
+                      title="Delete Layer"
+                      icon={<Trash2 className="w-3 h-3" />}
+                    />
+                  </div>
+                </div>
               </>
             )}
           </div>
@@ -1516,7 +1644,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
           /* History Tab */
           <div className="flex-1 overflow-y-auto px-1.5 py-1 space-y-0.5 min-h-0">
             {!hasOpenDocument || historyList.length === 0 ? (
-              <div className="p-4 text-center text-[11px] text-[#8a8a8a]">No history</div>
+              <div className="p-4 text-center text-[11px] text-ui-muted">No history</div>
             ) : (
               historyList.map((item, idx) => {
                 const isActive = idx === historyIndex;
@@ -1526,16 +1654,22 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                     key={item.id}
                     type="button"
                     onClick={() => onJumpToHistory(idx)}
-                    className={`w-full flex items-center justify-between gap-2 px-2 py-1 rounded text-left text-[11px] transition-colors cursor-pointer ${
+                    className={`relative w-full flex items-center justify-between gap-2 px-2 py-1 rounded-ui-xs text-left text-[11px] transition-colors cursor-pointer ${
                       isActive
-                        ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
+                        ? 'bg-ui-accent-subtle text-ui-primary font-medium'
                         : isFuture
-                        ? 'opacity-40 hover:opacity-80 text-[#8a8a8a]'
-                        : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/50'
+                          ? 'opacity-45 hover:opacity-80 text-ui-muted'
+                          : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                     }`}
                   >
+                    {isActive && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute left-0 top-1 bottom-1 w-[2px] rounded-full bg-ui-accent"
+                      />
+                    )}
                     <span className="truncate">{item.label}</span>
-                    <span className="text-[9px] font-mono text-[#8a8a8a] shrink-0">
+                    <span className="text-[9px] font-ui-mono tabular-nums text-ui-muted shrink-0">
                       {item.timeFormatted}
                     </span>
                   </button>
@@ -1548,9 +1682,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         {effectiveTab === 'layers' && hasOpenDocument && externalFileDropIndicator?.active && (
           <div
             data-testid="layers-file-drop-overlay"
-            className="pointer-events-none absolute inset-0 z-40 rounded-xs border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/8 flex items-end justify-center p-2"
+            className="pointer-events-none absolute inset-0 z-40 rounded-ui-xs border-2 border-dashed border-ui-accent bg-ui-accent-subtle flex items-end justify-center p-2"
           >
-            <span className="px-2 py-0.5 rounded bg-[#161616]/95 border border-[var(--accent)]/60 text-[10px] font-medium text-[#f5f5f5] shadow-md">
+            <span className="px-2 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-accent-border text-[10px] font-medium text-ui-primary shadow-ui-floating">
               Drop image to import layer
             </span>
           </div>
@@ -1572,7 +1706,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
           return (
             <div
               ref={contextMenuRef}
-              className="fixed z-50 min-w-44 bg-[#202020] rounded-md shadow-[0_12px_32px_rgba(0,0,0,0.7)] p-1 text-[11px] text-[#e5e5e5] select-none"
+              className="fixed z-50 min-w-44 bg-ui-elevated border border-ui-default rounded-ui-md shadow-ui-popover p-1 text-[11px] text-ui-primary select-none"
               style={{
                 left: Math.max(10, Math.min(contextMenu.x, window.innerWidth - 190)),
                 top: Math.max(10, Math.min(contextMenu.y, window.innerHeight - 320)),
@@ -1580,10 +1714,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               onClick={(e) => e.stopPropagation()}
               onContextMenu={(e) => e.preventDefault()}
             >
-              <div className="px-2.5 py-1 text-[10px] text-[#8a8a8a] truncate">
+              <div className="px-2.5 py-1 text-[10px] text-ui-muted truncate">
                 {targetLayer.name}
               </div>
-              <div className="my-0.5 h-px bg-[#2c2c2c]" />
+              <div className="my-0.5 border-t border-ui-subtle" />
 
               {targetLayer.type !== 'folder' && (
                 <>
@@ -1594,7 +1728,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         onAddLayerMask?.(targetLayer.id);
                         setContextMenu(null);
                       }}
-                      className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                      className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                     >
                       Add Layer Mask
                     </button>
@@ -1606,7 +1740,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           onToggleLayerMask?.(targetLayer.id);
                           setContextMenu(null);
                         }}
-                        className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                        className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                       >
                         {targetLayer.maskEnabled === false ? 'Enable Mask' : 'Disable Mask'}
                       </button>
@@ -1616,10 +1750,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           onToggleMaskLinked?.(targetLayer.id);
                           setContextMenu(null);
                         }}
-                        className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] flex items-center justify-between cursor-pointer"
+                        className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover flex items-center justify-between cursor-pointer"
                       >
                         <span>{targetLayer.maskLinked === false ? 'Link Mask' : 'Unlink Mask'}</span>
-                        <Link2 className="w-3 h-3 text-[#8a8a8a]" />
+                        <Link2 className="w-3 h-3 text-ui-icon-muted" />
                       </button>
                       <button
                         type="button"
@@ -1627,13 +1761,13 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           onRemoveLayerMask?.(targetLayer.id);
                           setContextMenu(null);
                         }}
-                        className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] text-red-400 cursor-pointer"
+                        className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-danger/15 text-ui-danger cursor-pointer"
                       >
                         Delete Mask
                       </button>
                     </>
                   )}
-                  <div className="my-0.5 h-px bg-[#2c2c2c]" />
+                  <div className="my-0.5 border-t border-ui-subtle" />
                 </>
               )}
 
@@ -1644,7 +1778,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                     onOpenAdjustmentModal?.(targetLayer.id, targetLayer.adjustmentData?.type);
                     setContextMenu(null);
                   }}
-                  className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                  className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                 >
                   Edit Adjustment...
                 </button>
@@ -1658,11 +1792,11 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                       onCreateToneLayer();
                       setContextMenu(null);
                     }}
-                    className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                    className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                   >
                     New Screentone Layer...
                   </button>
-                  <div className="my-0.5 h-px bg-[#2c2c2c]" />
+                  <div className="my-0.5 border-t border-ui-subtle" />
                 </>
               )}
 
@@ -1676,12 +1810,12 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         onOpenAdjustmentModal(undefined, adjType);
                         setContextMenu(null);
                       }}
-                      className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] capitalize cursor-pointer"
+                      className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover capitalize cursor-pointer"
                     >
                       New {adjType.replace('-', ' ')}...
                     </button>
                   ))}
-                  <div className="my-0.5 h-px bg-[#2c2c2c]" />
+                  <div className="my-0.5 border-t border-ui-subtle" />
                 </>
               )}
 
@@ -1692,7 +1826,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                     onEditVectorLayer(targetLayer);
                     setContextMenu(null);
                   }}
-                  className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] text-cyan-300 cursor-pointer"
+                  className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover text-ui-accent cursor-pointer"
                 >
                   {targetLayer.type === 'text' ? 'Edit Text...' : 'Edit Speech Balloon...'}
                 </button>
@@ -1708,7 +1842,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                       onRasterizeLayer(targetLayer.id);
                       setContextMenu(null);
                     }}
-                    className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                    className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                   >
                     Rasterize Layer
                   </button>
@@ -1723,7 +1857,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                       onOpenLayerStylesModal(targetLayer.id);
                       setContextMenu(null);
                     }}
-                    className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                    className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                   >
                     Layer Styles...
                   </button>
@@ -1739,10 +1873,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         onMergeFolder(targetLayer.id);
                         setContextMenu(null);
                       }}
-                      className={`w-full text-left px-2.5 py-1 rounded ${
+                      className={`w-full text-left px-2.5 py-1 rounded-ui-xs ${
                         targetLayer.locked
-                          ? 'text-[#8a8a8a]/40 cursor-not-allowed'
-                          : 'hover:bg-[#2c2c2c] cursor-pointer'
+                          ? 'text-ui-disabled cursor-not-allowed'
+                          : 'hover:bg-ui-control-hover cursor-pointer'
                       }`}
                     >
                       Merge Folder
@@ -1756,16 +1890,16 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         onTransformLayer();
                         setContextMenu(null);
                       }}
-                      className={`w-full text-left px-2.5 py-1 rounded ${
+                      className={`w-full text-left px-2.5 py-1 rounded-ui-xs ${
                         targetLayer.locked
-                          ? 'text-[#8a8a8a]/40 cursor-not-allowed'
-                          : 'hover:bg-[#2c2c2c] cursor-pointer'
+                          ? 'text-ui-disabled cursor-not-allowed'
+                          : 'hover:bg-ui-control-hover cursor-pointer'
                       }`}
                     >
                       Transform Folder (Ctrl+T)
                     </button>
                   )}
-                  <div className="my-0.5 h-px bg-[#2c2c2c]" />
+                  <div className="my-0.5 border-t border-ui-subtle" />
                 </>
               )}
 
@@ -1776,7 +1910,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                     onGroupSelectedLayers();
                     setContextMenu(null);
                   }}
-                  className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                  className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
                 >
                   Group (Ctrl+G)
                 </button>
@@ -1788,7 +1922,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   onDuplicateLayer(targetLayer.id);
                   setContextMenu(null);
                 }}
-                className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
               >
                 Duplicate
               </button>
@@ -1799,7 +1933,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   startRename(targetLayer);
                   setContextMenu(null);
                 }}
-                className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] cursor-pointer"
+                className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover cursor-pointer"
               >
                 Rename
               </button>
@@ -1815,7 +1949,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                     }
                     setContextMenu(null);
                   }}
-                  className="w-full text-left px-2.5 py-1 rounded hover:bg-[#2c2c2c] text-red-400 cursor-pointer"
+                  className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-danger/15 text-ui-danger cursor-pointer"
                 >
                   Delete
                 </button>

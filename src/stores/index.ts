@@ -1,7 +1,13 @@
 export { createStore, shallowEqual } from './createStore';
 export type { StoreApi, UseBoundStore, StoreListener, StateUpdater, EqualityFn } from './createStore';
 
-export { useToolStore, toolStoreActions, interactiveToolBridge } from './useToolStore';
+export {
+  useToolStore,
+  toolStoreActions,
+  interactiveToolBridge,
+  COLOR_HISTORY_STORAGE_KEY,
+  MAX_COLOR_HISTORY,
+} from './useToolStore';
 export type {
   ToolStoreState,
   QuickModifiersState,
@@ -52,6 +58,28 @@ export type { AutoActionStoreState } from './useAutoActionStore';
 
 export { useUpdaterStore, updaterStoreActions } from './useUpdaterStore';
 export type { UpdaterStoreState, UpdaterStatus } from './useUpdaterStore';
+
+export {
+  useColorSetsStore,
+  colorSetsStoreActions,
+  SWATCH_COLUMN_OPTIONS,
+  COLOR_SETS_STORAGE_KEY,
+  COLOR_SET_EXPORT_FORMAT,
+  COLOR_SET_EXPORT_VERSION,
+  normalizeSwatchHex,
+  clampSwatchColumns,
+  createDefaultColorSets,
+  serializeColorSetJson,
+  parseColorSetJson,
+} from './useColorSetsStore';
+export type {
+  ColorSwatch,
+  ColorSet,
+  ColorSetsStoreState,
+  SwatchColumnCount,
+  ExportedColorSetFile,
+  ImportColorSetResult,
+} from './useColorSetsStore';
 
 export {
   use3DStore,

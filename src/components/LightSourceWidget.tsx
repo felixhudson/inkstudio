@@ -237,18 +237,18 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
     <div
       className={
         embedded
-          ? 'bg-[#161616] border border-white/[0.06] rounded-md p-2 w-full text-xs text-[#e5e5e5] select-none'
-          : 'bg-[#202020]/95 border border-white/[0.1] rounded-lg p-2.5 shadow-2xl backdrop-blur-md w-60 text-xs text-[#e5e5e5] select-none'
+          ? 'bg-ui-input border border-ui-subtle rounded-ui-md p-2 w-full text-xs text-ui-primary select-none'
+          : 'bg-ui-floating border border-ui-default rounded-ui-lg p-2.5 shadow-ui-popover w-60 text-xs text-ui-primary select-none'
       }
       onPointerDown={(e) => e.stopPropagation()}
     >
-      <div className="flex items-center justify-between border-b border-white/[0.06] pb-1.5 mb-2">
-        <span className="text-[11px] font-medium text-[#e5e5e5]">Key Light</span>
+      <div className="flex items-center justify-between border-b border-ui-subtle pb-1.5 mb-2">
+        <span className="text-[11px] font-medium text-ui-primary">Key Light</span>
         <div className="flex items-center space-x-1">
           <button
             type="button"
             onClick={() => setActiveTab(activeTab === 'sphere' ? 'sliders' : 'sphere')}
-            className="text-[10px] px-1.5 py-0.5 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[#cccccc] cursor-pointer"
+            className="text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
           >
             {activeTab === 'sphere' ? 'Sliders' : 'Sphere'}
           </button>
@@ -256,7 +256,7 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
             type="button"
             onClick={onReset}
             title="Reset Lighting to Studio Default"
-            className="p-1 rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
+            className="p-1 rounded-ui-xs text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             <RotateCcw className="w-3 h-3" />
           </button>
@@ -271,11 +271,11 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
               width={sphereSize}
               height={sphereSize}
               onPointerDown={handlePointerDown}
-              className="rounded-full border border-white/[0.1] bg-[#111111]"
+              className="rounded-full border border-ui-default bg-ui-void"
               style={{ touchAction: 'none' }}
             />
             <div className="absolute inset-0 pointer-events-none flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity">
-              <span className="text-[9px] bg-black/75 px-1.5 py-0.5 rounded text-[#e5e5e5]">
+              <span className="text-[9px] bg-ui-floating border border-ui-default px-1.5 py-0.5 rounded-ui-xs text-ui-primary shadow-ui-floating">
                 Drag light angle
               </span>
             </div>
@@ -285,15 +285,15 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
             <button
               type="button"
               onClick={() => onChange({ ...settings, isBacklit: !settings.isBacklit })}
-              className={`text-[10px] px-2 py-0.5 rounded font-medium transition-colors cursor-pointer ${
+              className={`text-[10px] px-2 py-0.5 rounded-ui-xs font-medium transition-colors cursor-pointer ${
                 settings.isBacklit
-                  ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]'
-                  : 'bg-[#2c2c2c] text-[#cccccc] hover:text-[#e5e5e5]'
+                  ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-ui-accent-border'
+                  : 'bg-ui-control border border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
               }`}
             >
               {settings.isBacklit ? 'Backlight' : 'Front Light'}
             </button>
-            <span className="text-[10px] font-mono text-[#8a8a8a]">
+            <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">
               {settings.azimuth}° / {settings.elevation}°
             </span>
           </div>
@@ -301,7 +301,7 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
       ) : (
         <div className="space-y-2 py-1">
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] text-[#8a8a8a] w-14">Azimuth</span>
+            <span className="text-[10px] text-ui-muted w-14">Azimuth</span>
             <input
               type="range"
               min="0"
@@ -311,11 +311,11 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
               onChange={(e) => onChange({ ...settings, azimuth: parseInt(e.target.value, 10) })}
               className="flex-1"
             />
-            <span className="text-[10px] font-mono w-8 text-right text-[#e5e5e5]">{settings.azimuth}°</span>
+            <span className="text-[10px] font-ui-mono tabular-nums w-8 text-right text-ui-primary">{settings.azimuth}°</span>
           </div>
 
           <div className="flex items-center justify-between gap-2">
-            <span className="text-[10px] text-[#8a8a8a] w-14">Elevation</span>
+            <span className="text-[10px] text-ui-muted w-14">Elevation</span>
             <input
               type="range"
               min="-85"
@@ -325,15 +325,15 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
               onChange={(e) => onChange({ ...settings, elevation: parseInt(e.target.value, 10) })}
               className="flex-1"
             />
-            <span className="text-[10px] font-mono w-8 text-right text-[#e5e5e5]">{settings.elevation}°</span>
+            <span className="text-[10px] font-ui-mono tabular-nums w-8 text-right text-ui-primary">{settings.elevation}°</span>
           </div>
         </div>
       )}
 
       {/* Intensity, Fill & Color Controls */}
-      <div className="mt-2 pt-2 border-t border-white/[0.06] space-y-1.5">
+      <div className="mt-2 pt-2 border-t border-ui-subtle space-y-1.5">
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] text-[#8a8a8a] w-12">Power</span>
+          <span className="text-[10px] text-ui-muted w-12">Power</span>
           <input
             type="range"
             min="0"
@@ -343,13 +343,13 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
             onChange={(e) => onChange({ ...settings, intensity: parseFloat(e.target.value) })}
             className="flex-1"
           />
-          <span className="text-[10px] font-mono w-8 text-right text-[#e5e5e5]">
+          <span className="text-[10px] font-ui-mono tabular-nums w-8 text-right text-ui-primary">
             {Math.round(settings.intensity * 100)}%
           </span>
         </div>
 
         <div className="flex items-center justify-between gap-2">
-          <span className="text-[10px] text-[#8a8a8a] w-12">Ambient</span>
+          <span className="text-[10px] text-ui-muted w-12">Ambient</span>
           <input
             type="range"
             min="0"
@@ -359,14 +359,14 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
             onChange={(e) => onChange({ ...settings, ambientIntensity: parseFloat(e.target.value) })}
             className="flex-1"
           />
-          <span className="text-[10px] font-mono w-8 text-right text-[#e5e5e5]">
+          <span className="text-[10px] font-ui-mono tabular-nums w-8 text-right text-ui-primary">
             {Math.round(settings.ambientIntensity * 100)}%
           </span>
         </div>
 
         {/* Color Presets + Custom Picker */}
         <div className="flex items-center justify-between pt-1 gap-1">
-          <span className="text-[10px] text-[#8a8a8a]">Color</span>
+          <span className="text-[10px] text-ui-muted">Color</span>
           <div className="flex items-center space-x-1">
             {colorPresets.map((preset) => (
               <button
@@ -376,8 +376,8 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
                 title={preset.label}
                 className={`w-3.5 h-3.5 rounded-full border transition-transform cursor-pointer ${
                   settings.color.toLowerCase() === preset.color.toLowerCase()
-                    ? 'scale-110 border-[var(--accent)] ring-1 ring-[var(--accent)]'
-                    : 'border-white/30 hover:scale-105'
+                    ? 'scale-110 border-ui-accent ring-1 ring-ui-accent'
+                    : 'border-ui-default hover:border-ui-strong hover:scale-105'
                 }`}
                 style={{ backgroundColor: preset.color }}
               />
@@ -387,7 +387,7 @@ export const LightSourceWidget: React.FC<LightSourceWidgetProps> = ({
               value={settings.color}
               onChange={(e) => onChange({ ...settings, color: e.target.value })}
               title="Custom Light Color"
-              className="w-4 h-4 rounded bg-transparent border-0 cursor-pointer p-0"
+              className="w-4 h-4 rounded-ui-xs bg-transparent border-0 cursor-pointer p-0"
             />
           </div>
         </div>

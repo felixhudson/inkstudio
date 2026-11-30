@@ -142,7 +142,7 @@ export const WindowControls: React.FC<WindowControlsProps> = () => {
         onClick={handleMinimize}
         tabIndex={-1}
         title="Minimize"
-        className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+        className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
       >
         <span className="w-2.5 h-[1.5px] bg-current rounded-full" />
       </button>
@@ -152,7 +152,7 @@ export const WindowControls: React.FC<WindowControlsProps> = () => {
         onClick={handleToggleMaximize}
         tabIndex={-1}
         title={isFullscreen ? 'Exit Fullscreen' : isMaximized ? 'Restore' : 'Maximize'}
-        className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+        className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
       >
         <span className="w-2.5 h-2.5 border-[1.25px] border-current rounded-[1px]" />
       </button>
@@ -162,7 +162,7 @@ export const WindowControls: React.FC<WindowControlsProps> = () => {
         onClick={handleClose}
         tabIndex={-1}
         title="Close"
-        className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-white hover:bg-red-500/80 transition-colors cursor-pointer"
+        className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-white hover:bg-ui-danger transition-colors cursor-pointer"
       >
         <svg width="9" height="9" viewBox="0 0 9 9" fill="none" stroke="currentColor" strokeWidth="1.3">
           <path d="M1.5 1.5L7.5 7.5M7.5 1.5L1.5 7.5" strokeLinecap="round" />

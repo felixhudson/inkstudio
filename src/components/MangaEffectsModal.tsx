@@ -144,16 +144,16 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="manga-effects-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[680px] max-w-[95vw] bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col text-[#e5e5e5] font-sans"
+        className="w-[680px] max-w-[95vw] bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover overflow-hidden flex flex-col text-ui-primary font-ui-sans"
       >
         {/* Header */}
-        <div className="h-9 px-3.5 bg-[#161616] border-b border-[#2c2c2c] flex items-center justify-between">
-          <h2 id="manga-effects-modal-title" className="text-xs font-medium text-[#e5e5e5]">
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between">
+          <h2 id="manga-effects-modal-title" className="text-xs font-medium text-ui-primary">
             Manga Effect Lines
           </h2>
           <button
@@ -161,30 +161,32 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
             onClick={onClose}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 flex items-center justify-center rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-6 h-6 flex items-center justify-center rounded-ui-sm text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Tab Switcher */}
-        <div className="flex border-b border-[#2c2c2c] bg-[#161616] px-4">
+        <div className="flex border-b border-ui-subtle bg-ui-header px-4">
           <button
+            type="button"
             onClick={() => setActiveTab('saturated')}
             className={`px-3 py-1.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
               activeTab === 'saturated'
-                ? 'border-[var(--accent)] text-[#e5e5e5]'
-                : 'border-transparent text-[#8a8a8a] hover:text-[#e5e5e5]'
+                ? 'border-ui-accent text-ui-primary'
+                : 'border-transparent text-ui-muted hover:text-ui-primary'
             }`}
           >
             Saturated Lines (Focus / Burst)
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('stream')}
             className={`px-3 py-1.5 text-xs font-medium border-b-2 transition-colors cursor-pointer ${
               activeTab === 'stream'
-                ? 'border-[var(--accent)] text-[#e5e5e5]'
-                : 'border-transparent text-[#8a8a8a] hover:text-[#e5e5e5]'
+                ? 'border-ui-accent text-ui-primary'
+                : 'border-transparent text-ui-muted hover:text-ui-primary'
             }`}
           >
             Stream Lines (Parallel Speed)
@@ -195,7 +197,7 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
         <div className="p-4 flex space-x-4 max-h-[480px]">
           {/* Interactive Preview Canvas */}
           <div className="flex flex-col items-center">
-            <div className="relative border border-white/[0.08] rounded overflow-hidden bg-white">
+            <div className="relative border border-ui-default rounded-ui-sm overflow-hidden bg-white">
               <canvas
                 ref={previewCanvasRef}
                 width={300}
@@ -206,7 +208,7 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
               />
             </div>
             {activeTab === 'saturated' && (
-              <span className="text-[10px] text-[#8a8a8a] mt-1.5">
+              <span className="text-[10px] text-ui-muted mt-1.5">
                 Click preview to reposition focus point
               </span>
             )}
@@ -218,8 +220,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
               <>
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Center Cutout Radius</span>
-                    <span className="font-mono text-[#e5e5e5]">{satOptions.innerRadius}px</span>
+                    <span className="text-ui-muted">Center Cutout Radius</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{satOptions.innerRadius}px</span>
                   </div>
                   <input
                     type="range"
@@ -235,8 +237,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Line Density</span>
-                    <span className="font-mono text-[#e5e5e5]">{satOptions.density} lines</span>
+                    <span className="text-ui-muted">Line Density</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{satOptions.density} lines</span>
                   </div>
                   <input
                     type="range"
@@ -252,8 +254,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Stroke Width</span>
-                    <span className="font-mono text-[#e5e5e5]">{satOptions.lineWidth}px</span>
+                    <span className="text-ui-muted">Stroke Width</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{satOptions.lineWidth}px</span>
                   </div>
                   <input
                     type="range"
@@ -269,8 +271,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Spacing & Depth Jitter</span>
-                    <span className="font-mono text-[#e5e5e5]">{Math.round(satOptions.spacingJitter * 100)}%</span>
+                    <span className="text-ui-muted">Spacing & Depth Jitter</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{Math.round(satOptions.spacingJitter * 100)}%</span>
                   </div>
                   <input
                     type="range"
@@ -289,23 +291,25 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
                 </div>
 
                 <div className="flex items-center space-x-2 pt-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Taper Direction</span>
+                  <span className="text-[11px] text-ui-muted">Taper Direction</span>
                   <button
+                    type="button"
                     onClick={() => setSatOptions((p) => ({ ...p, taper: 'in' }))}
-                    className={`px-2 py-0.5 rounded text-[11px] border transition-colors cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-ui-xs text-[11px] border transition-colors cursor-pointer ${
                       satOptions.taper === 'in'
-                        ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border-[var(--accent-border)]'
-                        : 'bg-[#161616] border-white/[0.06] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                        ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border font-medium'
+                        : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                     }`}
                   >
                     Point to Center
                   </button>
                   <button
+                    type="button"
                     onClick={() => setSatOptions((p) => ({ ...p, taper: 'none' }))}
-                    className={`px-2 py-0.5 rounded text-[11px] border transition-colors cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-ui-xs text-[11px] border transition-colors cursor-pointer ${
                       satOptions.taper === 'none'
-                        ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border-[var(--accent-border)]'
-                        : 'bg-[#161616] border-white/[0.06] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                        ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border font-medium'
+                        : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                     }`}
                   >
                     Uniform
@@ -316,8 +320,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
               <>
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Angle</span>
-                    <span className="font-mono text-[#e5e5e5]">{streamOptions.angle}°</span>
+                    <span className="text-ui-muted">Angle</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{streamOptions.angle}°</span>
                   </div>
                   <div className="flex items-center space-x-2">
                     <input
@@ -334,8 +338,9 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
                       {[0, 90, 45].map((deg) => (
                         <button
                           key={deg}
+                          type="button"
                           onClick={() => setStreamOptions((p) => ({ ...p, angle: deg }))}
-                          className="px-1.5 py-0.5 rounded bg-[#161616] hover:bg-[#2c2c2c] border border-white/[0.06] text-[10px] text-[#e5e5e5] cursor-pointer"
+                          className="px-1.5 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle font-ui-mono tabular-nums text-[10px] text-ui-primary cursor-pointer transition-colors"
                         >
                           {deg}°
                         </button>
@@ -346,8 +351,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Density</span>
-                    <span className="font-mono text-[#e5e5e5]">{streamOptions.density} lines</span>
+                    <span className="text-ui-muted">Density</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{streamOptions.density} lines</span>
                   </div>
                   <input
                     type="range"
@@ -363,8 +368,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Streak Length</span>
-                    <span className="font-mono text-[#e5e5e5]">{streamOptions.lineLength}px</span>
+                    <span className="text-ui-muted">Streak Length</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{streamOptions.lineLength}px</span>
                   </div>
                   <input
                     type="range"
@@ -380,8 +385,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Thickness</span>
-                    <span className="font-mono text-[#e5e5e5]">{streamOptions.thickness}px</span>
+                    <span className="text-ui-muted">Thickness</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{streamOptions.thickness}px</span>
                   </div>
                   <input
                     type="range"
@@ -397,8 +402,8 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
 
                 <div>
                   <div className="flex justify-between text-[11px] mb-1">
-                    <span className="text-[#8a8a8a]">Thickness & Length Noise</span>
-                    <span className="font-mono text-[#e5e5e5]">
+                    <span className="text-ui-muted">Thickness & Length Noise</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">
                       {Math.round(streamOptions.thicknessNoise * 100)}%
                     </span>
                   </div>
@@ -423,8 +428,9 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-between">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between">
           <button
+            type="button"
             onClick={() => {
               if (activeTab === 'saturated') {
                 setSatOptions({
@@ -451,7 +457,7 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
                 });
               }
             }}
-            className="text-xs text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+            className="text-xs text-ui-muted hover:text-ui-primary transition-colors cursor-pointer"
           >
             Reset Defaults
           </button>
@@ -460,14 +466,14 @@ export const MangaEffectsModal: React.FC<MangaEffectsModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5] font-medium rounded text-xs transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 bg-ui-control hover:bg-ui-control-hover border border-ui-default text-ui-primary font-medium rounded-ui-sm text-xs transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleApplyClick}
-              className="px-4 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded text-xs font-medium transition-opacity cursor-pointer"
+              className="px-4 py-1.5 bg-ui-accent text-ui-accent-contrast hover:opacity-90 rounded-ui-sm text-xs font-medium transition-opacity cursor-pointer"
             >
               Apply Effect
             </button>

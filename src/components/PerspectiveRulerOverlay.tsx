@@ -413,9 +413,9 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
               top: `${horizonCenterScreen.y}px`,
             }}
           >
-            <div className="flex items-center space-x-1.5 px-3 py-1 bg-white/95 text-black border border-black/80 rounded-full shadow-[0_2px_10px_rgba(0,0,0,0.35)] transition-transform hover:scale-105 active:scale-95">
-              <div className="w-1.5 h-1.5 rounded-full bg-black" />
-              <span className="text-[10px] font-mono font-bold tracking-tight whitespace-nowrap">
+            <div className="flex items-center space-x-1.5 px-3 py-1 bg-ui-floating text-ui-primary border border-ui-default rounded-full shadow-ui-floating transition-transform hover:scale-105 active:scale-95">
+              <div className="w-1.5 h-1.5 rounded-full bg-ui-accent" />
+              <span className="text-[10px] font-ui-mono tabular-nums font-bold tracking-tight whitespace-nowrap">
                 Eye Level {Math.round(horizon.angle)}°
               </span>
             </div>
@@ -453,7 +453,7 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
                   <div className="w-6 h-6 rounded-full border border-black bg-white shadow-md flex items-center justify-center transition-transform hover:scale-110 active:scale-95">
                     <div className="w-2 h-2 rounded-full bg-black" />
                   </div>
-                  <div className="absolute top-full left-1/2 -translate-x-1/2 mt-1 px-1.5 py-0.5 bg-black/80 text-white rounded text-[9px] font-mono whitespace-nowrap pointer-events-none">
+                  <div className="absolute top-full left-1/2 -translate-x-1/2 mt-1 px-1.5 py-0.5 bg-ui-floating border border-ui-default text-ui-primary shadow-ui-floating rounded-ui-xs text-[9px] font-ui-mono whitespace-nowrap pointer-events-none">
                     {vp.label}
                   </div>
                 </div>
@@ -479,9 +479,9 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
                   className="pointer-events-auto absolute -translate-x-1/2 -translate-y-1/2 cursor-grab active:cursor-grabbing z-30"
                   style={{ left: `${edgePos.x}px`, top: `${edgePos.y}px` }}
                 >
-                  <div className="flex items-center space-x-1 px-2 py-0.5 bg-white text-black border border-black/80 rounded shadow-lg text-[10px] font-mono font-semibold hover:bg-neutral-100 transition-transform hover:scale-105 active:scale-95">
+                  <div className="flex items-center space-x-1 px-2 py-0.5 bg-ui-floating text-ui-primary border border-ui-default rounded-ui-sm shadow-ui-floating text-[10px] font-ui-mono tabular-nums font-semibold hover:bg-ui-control-hover transition-transform hover:scale-105 active:scale-95">
                     <span>{vp.label}</span>
-                    <span className="text-[9px] text-neutral-500 font-normal">
+                    <span className="text-[9px] text-ui-muted font-normal">
                       {Math.round(dist)}px
                     </span>
                   </div>
@@ -494,16 +494,16 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
 
       {/* Floating Perspective Ruler Toolbar */}
       <div
-        className="pointer-events-auto absolute top-3 right-4 z-40 bg-[#202020]/95 backdrop-blur-md border border-white/[0.1] rounded-md shadow-2xl p-1 flex items-center space-x-1 text-[11px] text-[#e5e5e5] select-none font-sans"
+        className="pointer-events-auto absolute top-3 right-4 z-40 bg-ui-floating border border-ui-default rounded-ui-md shadow-ui-floating p-1 flex items-center space-x-1 text-[11px] text-ui-primary select-none"
       >
         {/* Toggle Ruler Visibility */}
         <button
           onClick={() => onUpdateRuler({ ...ruler, enabled: !ruler.enabled })}
           title={ruler.enabled ? 'Hide Perspective Ruler' : 'Show Perspective Ruler'}
-          className={`p-1 rounded transition-colors cursor-pointer ${
+          className={`p-1 rounded-ui-xs transition-colors cursor-pointer ${
             ruler.enabled
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)]'
-              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              ? 'bg-ui-accent-subtle text-ui-accent'
+              : 'text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           {ruler.enabled ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
@@ -513,19 +513,19 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
         <button
           onClick={() => onUpdateRuler({ ...ruler, snapEnabled: !ruler.snapEnabled })}
           title={`Perspective Snapping: ${ruler.snapEnabled ? 'ENABLED' : 'DISABLED'} (Hold Alt to freehand)`}
-          className={`px-2 py-1 rounded font-medium transition-colors cursor-pointer ${
+          className={`px-2 py-1 rounded-ui-xs font-medium transition-colors cursor-pointer ${
             ruler.snapEnabled
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]'
-              : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-ui-accent-border'
+              : 'bg-ui-input border border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           Snap {ruler.snapEnabled ? 'ON' : 'OFF'}
         </button>
 
-        <div className="w-px h-4 bg-white/[0.08]" />
+        <div className="w-px h-4 bg-ui-subtle" />
 
         {/* 1P / 2P / 3P Mode Selector */}
-        <div className="flex bg-[#161616] p-0.5 rounded border border-white/[0.06]">
+        <div className="flex bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
           {(['1-point', '2-point', '3-point'] as PerspectiveType[]).map((mode) => {
             const label = mode === '1-point' ? '1P' : mode === '2-point' ? '2P' : '3P';
             const isActive = ruler.type === mode;
@@ -534,10 +534,10 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
                 key={mode}
                 onClick={() => handleSwitchType(mode)}
                 title={`${label} Perspective`}
-                className={`px-2 py-0.5 text-[11px] font-medium rounded transition-colors cursor-pointer ${
+                className={`px-2 py-0.5 text-[11px] font-medium rounded-ui-xs transition-colors cursor-pointer ${
                   isActive
-                    ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                    ? 'bg-ui-accent text-ui-accent-contrast'
+                    : 'text-ui-muted hover:text-ui-primary'
                 }`}
               >
                 {label}
@@ -548,10 +548,10 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
 
         {/* Ray Count Stepper */}
         <div
-          className="flex items-center space-x-1 px-1.5 py-0.5 rounded bg-[#161616] border border-white/[0.06] text-[#e5e5e5] text-[11px]"
+          className="flex items-center space-x-1 px-1.5 py-0.5 rounded-ui-sm bg-ui-input border border-ui-subtle text-ui-primary text-[11px]"
           title="Number of Guide Rays per Vanishing Point"
         >
-          <span className="text-[10px] text-[#8a8a8a] select-none">Lines</span>
+          <span className="text-[10px] text-ui-muted select-none">Lines</span>
           <button
             onClick={() =>
               onUpdateRuler({
@@ -560,12 +560,12 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
               })
             }
             disabled={(ruler.guideRayCount || 6) <= 2}
-            className="w-4 h-4 flex items-center justify-center rounded bg-[#202020] hover:bg-[#2c2c2c] disabled:opacity-30 disabled:pointer-events-none text-[#e5e5e5] font-mono text-xs cursor-pointer"
+            className="w-4 h-4 flex items-center justify-center rounded-ui-xs bg-ui-control hover:bg-ui-control-hover disabled:opacity-30 disabled:pointer-events-none text-ui-primary font-ui-mono text-xs cursor-pointer"
             title="Decrease Guide Rays"
           >
             -
           </button>
-          <span className="w-4 text-center font-mono text-[#e5e5e5] text-[11px]">
+          <span className="w-4 text-center font-ui-mono tabular-nums text-ui-primary text-[11px]">
             {ruler.guideRayCount || 6}
           </span>
           <button
@@ -576,7 +576,7 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
               })
             }
             disabled={(ruler.guideRayCount || 6) >= 16}
-            className="w-4 h-4 flex items-center justify-center rounded bg-[#202020] hover:bg-[#2c2c2c] disabled:opacity-30 disabled:pointer-events-none text-[#e5e5e5] font-mono text-xs cursor-pointer"
+            className="w-4 h-4 flex items-center justify-center rounded-ui-xs bg-ui-control hover:bg-ui-control-hover disabled:opacity-30 disabled:pointer-events-none text-ui-primary font-ui-mono text-xs cursor-pointer"
             title="Increase Guide Rays"
           >
             +
@@ -591,10 +591,10 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
               ? 'Ruler Locked (Handles frozen to prevent misclicks while inking)'
               : 'Ruler Unlocked (Drag handles or eye level to adjust perspective)'
           }
-          className={`px-2 py-1 rounded font-medium transition-colors cursor-pointer ${
+          className={`px-2 py-1 rounded-ui-xs font-medium transition-colors cursor-pointer ${
             ruler.locked
-              ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-[var(--accent-border)]'
-              : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-ui-accent-border'
+              : 'bg-ui-input border border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           {ruler.locked ? 'Locked' : 'Edit'}
@@ -605,41 +605,41 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
           <button
             onClick={() => setIsPresetsOpen((prev) => !prev)}
             title="Preset Perspective Angles"
-            className="flex items-center space-x-1 px-2 py-1 rounded bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="flex items-center space-x-1 px-2 py-1 rounded-ui-xs bg-ui-input border border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             <span>Presets</span>
             <ChevronDown className="w-3 h-3" />
           </button>
 
           {isPresetsOpen && (
-            <div className="absolute right-0 top-full mt-1.5 w-48 bg-[#202020] border border-white/[0.1] rounded-md shadow-2xl py-1 z-50 text-[11px]">
+            <div className="absolute right-0 top-full mt-1.5 w-48 bg-ui-elevated border border-ui-default rounded-ui-md shadow-ui-popover py-1 z-50 text-[11px]">
               <button
                 onClick={() => handleApplyPreset('1p-center')}
-                className="w-full text-left px-3 py-1.5 hover:bg-[#2c2c2c] text-[#e5e5e5] flex items-center justify-between cursor-pointer"
+                className="w-full text-left px-3 py-1.5 hover:bg-ui-control-hover text-ui-primary flex items-center justify-between cursor-pointer"
               >
                 <span>1-Point Center</span>
-                <span className="text-[10px] text-[#8a8a8a]">1 VP</span>
+                <span className="text-[10px] text-ui-muted">1 VP</span>
               </button>
               <button
                 onClick={() => handleApplyPreset('2p-wide')}
-                className="w-full text-left px-3 py-1.5 hover:bg-[#2c2c2c] text-[#e5e5e5] flex items-center justify-between cursor-pointer"
+                className="w-full text-left px-3 py-1.5 hover:bg-ui-control-hover text-ui-primary flex items-center justify-between cursor-pointer"
               >
                 <span>2-Point Street (Wide)</span>
-                <span className="text-[10px] text-[#8a8a8a]">2 VPs</span>
+                <span className="text-[10px] text-ui-muted">2 VPs</span>
               </button>
               <button
                 onClick={() => handleApplyPreset('3p-birds')}
-                className="w-full text-left px-3 py-1.5 hover:bg-[#2c2c2c] text-[#e5e5e5] flex items-center justify-between cursor-pointer"
+                className="w-full text-left px-3 py-1.5 hover:bg-ui-control-hover text-ui-primary flex items-center justify-between cursor-pointer"
               >
                 <span>3-Point Bird's-Eye</span>
-                <span className="text-[10px] text-[#8a8a8a]">High Angle</span>
+                <span className="text-[10px] text-ui-muted">High Angle</span>
               </button>
               <button
                 onClick={() => handleApplyPreset('3p-worms')}
-                className="w-full text-left px-3 py-1.5 hover:bg-[#2c2c2c] text-[#e5e5e5] flex items-center justify-between cursor-pointer"
+                className="w-full text-left px-3 py-1.5 hover:bg-ui-control-hover text-ui-primary flex items-center justify-between cursor-pointer"
               >
                 <span>3-Point Worm's-Eye</span>
-                <span className="text-[10px] text-[#8a8a8a]">Low Angle</span>
+                <span className="text-[10px] text-ui-muted">Low Angle</span>
               </button>
             </div>
           )}
@@ -650,7 +650,7 @@ export const PerspectiveRulerOverlay: React.FC<PerspectiveRulerOverlayProps> = (
           <button
             onClick={onRemoveRuler}
             title="Remove Perspective Ruler from Canvas"
-            className="p-1 rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="p-1 rounded-ui-xs text-ui-icon-muted hover:text-ui-danger hover:bg-ui-danger/15 transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>

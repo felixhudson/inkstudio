@@ -43,8 +43,8 @@ import {
   DEFAULT_DECORATION_PRESET_ID,
   prewarmDecorationBrushAssets,
 } from '../utils/presetBrushes';
-import { enforceColorMode } from '../utils/colorUtils';
-import { safeLocalStorageSetItem } from '../utils/safeStorage';
+import { enforceColorMode, isValidHex } from '../utils/colorUtils';
+import { safeLocalStorageGetItem, safeLocalStorageSetItem } from '../utils/safeStorage';
 import { createStore } from './createStore';
 import { useDocumentStore } from './useDocumentStore';
 import { uiStoreActions } from './useUiStore';
@@ -90,6 +90,9 @@ export interface ToolStoreState {
   activePenSelectedAnchor: number | null;
 }
 
+export const COLOR_HISTORY_STORAGE_KEY = 'ink_studio_color_history_v1';
+export const MAX_COLOR_HISTORY = 96;
+
 const DEFAULT_RECENT_COLORS = [
   '#000000',
   '#3b82f6',
@@ -98,6 +101,56 @@ const DEFAULT_RECENT_COLORS = [
   '#f59e0b',
   '#ffffff',
 ];
+
+function normalizeHistoryHex(color: unknown): string | null {
+  if (typeof color !== 'string') return null;
+  const trimmed = color.trim();
+  if (!isValidHex(trimmed)) return null;
+  const bare = trimmed.startsWith('#') ? trimmed.slice(1) : trimmed;
+  if (bare.length === 3) {
+    return `#${bare[0]}${bare[0]}${bare[1]}${bare[1]}${bare[2]}${bare[2]}`.toLowerCase();
+  }
+  return `#${bare.slice(0, 6)}`.toLowerCase();
+}
+
+function loadInitialRecentColors(): string[] {
+  try {
+    const raw = safeLocalStorageGetItem(COLOR_HISTORY_STORAGE_KEY);
+    if (raw === null) return [...DEFAULT_RECENT_COLORS];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [...DEFAULT_RECENT_COLORS];
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const item of parsed) {
+      const hex = normalizeHistoryHex(item);
+      if (hex && !seen.has(hex)) {
+        seen.add(hex);
+        out.push(hex);
+        if (out.length >= MAX_COLOR_HISTORY) break;
+      }
+    }
+    return out;
+  } catch {
+    return [...DEFAULT_RECENT_COLORS];
+  }
+}
+
+function persistRecentColors(colors: string[]): void {
+  safeLocalStorageSetItem(COLOR_HISTORY_STORAGE_KEY, JSON.stringify(colors), 'color history');
+}
+
+function pushColorHistory(prev: string[], rawColor: string): { list: string[]; changed: boolean } {
+  const normalized = normalizeHistoryHex(rawColor);
+  if (!normalized) return { list: prev, changed: false };
+  if (prev.length > 0 && prev[0].toLowerCase() === normalized) {
+    return { list: prev, changed: false };
+  }
+  const filtered = prev.filter((c) => c.toLowerCase() !== normalized);
+  return {
+    list: [normalized, ...filtered].slice(0, MAX_COLOR_HISTORY),
+    changed: true,
+  };
+}
 
 function createInitialBrushSettings(): { presetId: BrushPresetId; brushSettings: BrushSettings } {
   const activePreset = getActivePresetId();
@@ -231,7 +284,7 @@ const createInitialToolState = (): ToolStoreState => {
     primaryColor: '#000000',
     secondaryColor: '#ffffff',
     isTransparentColor: false,
-    recentColors: [...DEFAULT_RECENT_COLORS],
+    recentColors: loadInitialRecentColors(),
     quickModifiers: {
       isAltActive: false,
       isSpaceDown: false,
@@ -588,12 +641,31 @@ export const toolStoreActions = {
   },
 
   addRecentColor(color: string): void {
-    useToolStore.setState((prev) => {
-      const filtered = prev.recentColors.filter(
-        (c) => c.toLowerCase() !== color.toLowerCase()
-      );
-      return { recentColors: [color, ...filtered].slice(0, 14) };
-    });
+    const state = useToolStore.getState();
+    const { list, changed } = pushColorHistory(state.recentColors, color);
+    if (!changed) return;
+    useToolStore.setState({ recentColors: list });
+    persistRecentColors(list);
+  },
+
+  removeRecentColor(color: string): void {
+    const normalized = normalizeHistoryHex(color);
+    if (!normalized) return;
+    const state = useToolStore.getState();
+    const next = state.recentColors.filter((c) => c.toLowerCase() !== normalized);
+    if (next.length === state.recentColors.length) return;
+    useToolStore.setState({ recentColors: next });
+    persistRecentColors(next);
+  },
+
+  clearRecentColors(): void {
+    const state = useToolStore.getState();
+    if (state.recentColors.length === 0) {
+      persistRecentColors([]);
+      return;
+    }
+    useToolStore.setState({ recentColors: [] });
+    persistRecentColors([]);
   },
 
   setPrimaryColor(color: string, commit = true, colorModeOverride?: CanvasColorMode): void {
@@ -617,12 +689,10 @@ export const toolStoreActions = {
       saveBrushSettingsDebounced(targetPresetId, nextBrush);
     }
 
-    const nextRecent = commit
-      ? [
-          effective,
-          ...state.recentColors.filter((c) => c.toLowerCase() !== effective.toLowerCase()),
-        ].slice(0, 14)
-      : state.recentColors;
+    const historyResult = commit
+      ? pushColorHistory(state.recentColors, effective)
+      : { list: state.recentColors, changed: false };
+    const nextRecent = historyResult.list;
 
     let nextActiveGradientMesh = state.activeGradientMesh;
     if (
@@ -656,6 +726,10 @@ export const toolStoreActions = {
       activeGradientMesh: nextActiveGradientMesh,
     });
 
+    if (historyResult.changed) {
+      persistRecentColors(nextRecent);
+    }
+
     if (isEraser) {
       toolStoreActions.selectTool(state.lastPaintTool || 'brush');
     }
@@ -681,12 +755,10 @@ export const toolStoreActions = {
       saveBrushSettingsDebounced(targetPresetId, nextBrush);
     }
 
-    const nextRecent = commit
-      ? [
-          effective,
-          ...state.recentColors.filter((c) => c.toLowerCase() !== effective.toLowerCase()),
-        ].slice(0, 14)
-      : state.recentColors;
+    const historyResult = commit
+      ? pushColorHistory(state.recentColors, effective)
+      : { list: state.recentColors, changed: false };
+    const nextRecent = historyResult.list;
 
     useToolStore.setState({
       secondaryColor: effective,
@@ -701,6 +773,10 @@ export const toolStoreActions = {
           : state.lastDecorationSettings,
       recentColors: nextRecent,
     });
+
+    if (historyResult.changed) {
+      persistRecentColors(nextRecent);
+    }
   },
 
   swapColors(colorModeOverride?: CanvasColorMode): void {
@@ -725,12 +801,8 @@ export const toolStoreActions = {
       saveBrushSettingsDebounced(targetPresetId, nextBrush);
     }
 
-    const nextRecent = [
-      effectivePrimary,
-      ...state.recentColors.filter(
-        (c) => c.toLowerCase() !== effectivePrimary.toLowerCase()
-      ),
-    ].slice(0, 14);
+    const historyResult = pushColorHistory(state.recentColors, effectivePrimary);
+    const nextRecent = historyResult.list;
 
     useToolStore.setState({
       primaryColor: effectivePrimary,
@@ -747,6 +819,10 @@ export const toolStoreActions = {
           : state.lastDecorationSettings,
       recentColors: nextRecent,
     });
+
+    if (historyResult.changed) {
+      persistRecentColors(nextRecent);
+    }
 
     if (isEraser) {
       toolStoreActions.selectTool(state.lastPaintTool || 'brush');

@@ -102,9 +102,11 @@
   --ui-panel-padding: 8px;
   --ui-control-height: 26px;
   --ui-row-height: 28px;
+  --ui-options-bar-height: 32px;
   --ui-font-sans: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --ui-font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", Consolas, ui-monospace, monospace;
   --ui-icon-stroke: 1.5;
+  --ui-scrollbar-size: 9px;
   --ui-floating-opacity: 0.96;
   --ui-shadow-floating: 0 8px 24px rgba(0, 0, 0, 0.48), 0 1px 2px rgba(0, 0, 0, 0.32);
   --ui-shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.58), 0 2px 6px rgba(0, 0, 0, 0.36);
@@ -188,23 +190,58 @@
   display: none;
 }
 
-/* Minimalist scrollbars */
+/* Zero-rerender canvas pointer isolation during workspace drags, resizers, sliders & scrollbars */
+:root[data-workspace-interacting="true"] [data-testid="canvas-interaction-surface"] {
+  pointer-events: none !important;
+}
+
+/* Pen-display ergonomic scrollbars driven by --ui-scrollbar-size */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--ui-border-strong) transparent;
+}
+
+:root[data-scrollbar-size="tablet"] *,
+:root[data-scrollbar-size="large"] * {
+  scrollbar-width: auto;
+}
+
 ::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
+  width: var(--ui-scrollbar-size, 9px);
+  height: var(--ui-scrollbar-size, 9px);
 }
 
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 
+::-webkit-scrollbar-track:hover {
+  background: var(--ui-bg-input);
+}
+
 ::-webkit-scrollbar-thumb {
-  background: var(--ui-bg-control-hover);
+  background-color: var(--ui-border-strong);
+  background-clip: padding-box;
+  border: 2px solid transparent;
   border-radius: 9999px;
+  min-height: 28px;
+  min-width: 28px;
+}
+
+:root[data-scrollbar-size="slim"] ::-webkit-scrollbar-thumb {
+  border-width: 1px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: var(--ui-bg-control-active);
+  background-color: var(--ui-text-muted);
+}
+
+::-webkit-scrollbar-thumb:active {
+  background-color: var(--ui-accent);
+}
+
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 /* Minimalist range sliders */
@@ -295,4 +332,332 @@ input[type="checkbox"] {
   textarea:focus {
     box-shadow: 0 0 0 1px var(--ui-border-focus);
   }
+}
+
+/* Pro Controls utility surfaces & stroke normalization */
+.ui-checker-alpha {
+  background-color: var(--ui-bg-input);
+  background-image:
+    linear-gradient(45deg, var(--ui-border-default) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--ui-border-default) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--ui-border-default) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--ui-border-default) 75%);
+  background-size: 8px 8px;
+  background-position: 0 0, 0 4px, 4px -4px, -4px 0;
+}
+
+/* Calibrated micro-checkerboard for layer thumbnails across Dark, OLED, 18% Grey & Light */
+.ui-layer-thumb-checker {
+  background-color: var(--ui-bg-input);
+  background-image:
+    linear-gradient(45deg, var(--ui-border-subtle) 25%, transparent 25%),
+    linear-gradient(-45deg, var(--ui-border-subtle) 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, var(--ui-border-subtle) 75%),
+    linear-gradient(-45deg, transparent 75%, var(--ui-border-subtle) 75%);
+  background-size: 6px 6px;
+  background-position: 0 0, 0 3px, 3px -3px, -3px 0;
+}
+
+/* Ultra-subtle drafting dot-grid for Welcome Atelier Hub (adapts to every theme) */
+.ui-drafting-grid {
+  background-image: radial-gradient(var(--ui-border-subtle) 1px, transparent 1px);
+  background-size: 20px 20px;
+}
+
+.ui-icon-stroke svg[stroke] {
+  stroke-width: var(--ui-icon-stroke, 1.5);
+}
+
+.ui-no-spin::-webkit-inner-spin-button,
+.ui-no-spin::-webkit-outer-spin-button {
+  -webkit-appearance: none;
+  margin: 0;
+}
+
+.ui-no-spin {
+  -moz-appearance: textfield;
+  appearance: textfield;
+}
+
+/* Density-driven Contextual Tool Options Bar height (30px / 32px / 34px) */
+:root[data-density="compact"] {
+  --ui-options-bar-height: 30px;
+}
+
+:root[data-density="balanced"] {
+  --ui-options-bar-height: 32px;
+}
+
+:root[data-density="comfortable"] {
+  --ui-options-bar-height: 34px;
+}
+
+/* ========================================================================== */
+/* Container Chrome Modes (flat | hairline | islands) via data-chrome-style   */
+/* ========================================================================== */
+
+/* 1. FLAT: Classic seamless edge-to-edge panels separated by minimal 1px seams */
+:root[data-chrome-style="flat"] .app-root-container,
+:root[data-chrome-style="flat"] [data-chrome-workspace-frame="true"],
+:root[data-chrome-style="flat"] [data-testid="dock-workspace"],
+:root[data-chrome-style="flat"] [data-testid="left-dock-zone"],
+:root[data-chrome-style="flat"] [data-testid="right-dock-zone"] {
+  gap: 0;
+}
+
+:root[data-chrome-style="flat"] [data-testid="dock-workspace"] {
+  background-color: var(--ui-bg-panel);
+}
+
+:root[data-chrome-style="flat"] [data-testid^="dock-column-"] {
+  border-color: var(--ui-border-subtle);
+  background-color: var(--ui-bg-panel);
+}
+
+:root[data-chrome-style="flat"] [data-dock-col-collapse-bar="true"],
+:root[data-chrome-style="flat"] [data-dock-group-header="true"],
+:root[data-chrome-style="flat"] [data-chrome-bar] {
+  border-color: var(--ui-border-subtle);
+}
+
+:root[data-chrome-style="flat"] [data-dock-group-splitter="true"],
+:root[data-chrome-style="flat"] [data-bottom-dock-splitter="true"] {
+  height: 3px;
+}
+
+:root[data-chrome-style="flat"] [data-dock-group-splitter="true"] .dock-hsplit-line,
+:root[data-chrome-style="flat"] [data-bottom-dock-splitter="true"] .dock-hsplit-line {
+  height: 1px;
+}
+
+:root[data-chrome-style="flat"] [data-dock-cell-splitter="true"] {
+  width: 3px;
+}
+
+:root[data-chrome-style="flat"] [data-dock-cell-splitter="true"] .dock-vsplit-line {
+  width: 1px;
+}
+
+:root[data-chrome-style="flat"] [data-testid="bottom-dock-zone"] {
+  border-color: var(--ui-border-subtle);
+  background-color: var(--ui-bg-panel);
+}
+
+:root[data-chrome-style="flat"] [data-chrome-floating="true"] {
+  border-color: var(--ui-border-subtle);
+}
+
+/* 2. HAIRLINE (default refined): Crisp machined 1px borders + tonal step */
+:root[data-chrome-style="hairline"] [data-chrome-bar="header"],
+:root[data-chrome-style="hairline"] [data-chrome-bar="options"],
+:root[data-chrome-style="hairline"] [data-chrome-bar="tabs"] {
+  border-bottom-color: var(--ui-border-default);
+}
+
+:root[data-chrome-style="hairline"] [data-chrome-bar="status"] {
+  border-top-color: var(--ui-border-default);
+}
+
+:root[data-chrome-style="hairline"] [data-testid^="dock-column-"],
+:root[data-chrome-style="hairline"] [data-testid="bottom-dock-zone"] {
+  border-color: var(--ui-border-default);
+}
+
+:root[data-chrome-style="hairline"] [data-dock-group-header="true"] {
+  border-bottom-color: var(--ui-border-default);
+}
+
+:root[data-chrome-style="hairline"] [data-dock-group-splitter="true"] .dock-hsplit-line,
+:root[data-chrome-style="hairline"] [data-bottom-dock-splitter="true"] .dock-hsplit-line {
+  height: 1px;
+  background-color: var(--ui-border-default);
+}
+
+:root[data-chrome-style="hairline"] [data-dock-group-splitter="true"]:not([data-locked="true"]):hover .dock-hsplit-line,
+:root[data-chrome-style="hairline"] [data-dock-group-splitter="true"][data-active="true"] .dock-hsplit-line,
+:root[data-chrome-style="hairline"] [data-bottom-dock-splitter="true"]:not([data-locked="true"]):hover .dock-hsplit-line,
+:root[data-chrome-style="hairline"] [data-bottom-dock-splitter="true"][data-active="true"] .dock-hsplit-line {
+  height: 2px;
+  background-color: var(--ui-accent-border);
+}
+
+:root[data-chrome-style="hairline"] [data-dock-cell-splitter="true"] .dock-vsplit-line {
+  width: 1px;
+  background-color: var(--ui-border-default);
+}
+
+:root[data-chrome-style="hairline"] [data-dock-cell-splitter="true"]:not([data-locked="true"]):hover .dock-vsplit-line,
+:root[data-chrome-style="hairline"] [data-dock-cell-splitter="true"][data-active="true"] .dock-vsplit-line {
+  width: 2px;
+  background-color: var(--ui-accent-border);
+}
+
+/* 3. ISLANDS (Atelier signature): Detached rounded islands over continuous canvas matte */
+:root[data-chrome-style="islands"] .app-root-container,
+:root[data-chrome-style="islands"] [data-chrome-workspace-frame="true"] {
+  gap: 0;
+  background-color: var(--ui-canvas-matte);
+}
+
+:root[data-chrome-style="islands"] [data-chrome-bar="header"],
+:root[data-chrome-style="islands"] [data-chrome-bar="options"] {
+  border-bottom-color: var(--ui-border-default);
+}
+
+:root[data-chrome-style="islands"] [data-testid="dock-workspace"] {
+  background-color: var(--ui-canvas-matte);
+  gap: var(--ui-panel-gap, 6px);
+  padding: var(--ui-panel-gap, 6px);
+}
+
+:root[data-chrome-style="islands"] [data-testid="left-dock-zone"],
+:root[data-chrome-style="islands"] [data-testid="right-dock-zone"] {
+  gap: var(--ui-panel-gap, 6px);
+}
+
+:root[data-chrome-style="islands"] [data-testid^="dock-column-"][data-collapsed="false"] {
+  border: none;
+  background-color: transparent;
+  overflow: visible;
+}
+
+:root[data-chrome-style="islands"] [data-testid^="dock-column-"][data-collapsed="true"] {
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border-default);
+  background-color: var(--ui-bg-header);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-chrome-style="islands"] [data-dock-col-collapse-bar="true"] {
+  border-radius: var(--ui-radius-sm);
+  border: 1px solid var(--ui-border-subtle);
+  margin-bottom: var(--ui-panel-gap, 6px);
+}
+
+:root[data-chrome-style="islands"] [data-dock-col-groups="true"] {
+  overflow: visible;
+}
+
+:root[data-chrome-style="islands"] [data-testid^="dock-group-"]:not([data-split-row="true"]),
+:root[data-chrome-style="islands"] [data-testid^="dock-cell-"],
+:root[data-chrome-style="islands"] [data-testid="bottom-dock-zone"] {
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border-default);
+  overflow: hidden;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14);
+}
+
+:root[data-chrome-style="islands"] [data-testid^="dock-group-"][data-split-row="true"] {
+  border: none;
+  background-color: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+:root[data-chrome-style="islands"] [data-testid="bottom-dock-zone"][data-collapsed="false"] {
+  border: none;
+  background-color: transparent;
+  box-shadow: none;
+  overflow: visible;
+}
+
+:root[data-chrome-style="islands"] [data-dock-cell-splitter="true"] {
+  width: var(--ui-panel-gap, 6px);
+  min-width: 6px;
+  background-color: transparent;
+}
+
+:root[data-chrome-style="islands"] [data-dock-cell-splitter="true"] .dock-vsplit-line {
+  height: 28%;
+  min-height: 24px;
+  width: 2px;
+  background-color: transparent;
+}
+
+:root[data-chrome-style="islands"] [data-dock-cell-splitter="true"]:not([data-locked="true"]):hover .dock-vsplit-line,
+:root[data-chrome-style="islands"] [data-dock-cell-splitter="true"][data-active="true"] .dock-vsplit-line {
+  height: 68%;
+  background-color: var(--ui-accent-border);
+}
+
+:root[data-chrome-style="islands"] [data-dock-group-header="true"] {
+  border-bottom-color: var(--ui-border-subtle);
+}
+
+/* Effortless grab handles spanning the island gaps */
+:root[data-chrome-style="islands"] [data-dock-group-splitter="true"],
+:root[data-chrome-style="islands"] [data-bottom-dock-splitter="true"] {
+  height: var(--ui-panel-gap, 6px);
+  min-height: 6px;
+  background-color: transparent;
+}
+
+:root[data-chrome-style="islands"] [data-dock-group-splitter="true"] .dock-hsplit-line,
+:root[data-chrome-style="islands"] [data-bottom-dock-splitter="true"] .dock-hsplit-line {
+  width: 28%;
+  min-width: 24px;
+  height: 2px;
+  background-color: transparent;
+}
+
+:root[data-chrome-style="islands"] [data-dock-group-splitter="true"]:not([data-locked="true"]):hover .dock-hsplit-line,
+:root[data-chrome-style="islands"] [data-dock-group-splitter="true"][data-active="true"] .dock-hsplit-line,
+:root[data-chrome-style="islands"] [data-bottom-dock-splitter="true"]:not([data-locked="true"]):hover .dock-hsplit-line,
+:root[data-chrome-style="islands"] [data-bottom-dock-splitter="true"][data-active="true"] .dock-hsplit-line {
+  width: 68%;
+  background-color: var(--ui-accent-border);
+}
+
+:root[data-chrome-style="islands"] [data-dock-col-splitter="left"] {
+  width: max(8px, calc(var(--ui-panel-gap, 6px) + 4px));
+  right: calc(var(--ui-panel-gap, 6px) * -0.5 - 4px);
+}
+
+:root[data-chrome-style="islands"] [data-dock-col-splitter="right"] {
+  width: max(8px, calc(var(--ui-panel-gap, 6px) + 4px));
+  left: calc(var(--ui-panel-gap, 6px) * -0.5 - 4px);
+}
+
+:root[data-chrome-style="islands"] [data-dock-col-splitter] .dock-vsplit-line {
+  height: 36%;
+  min-height: 32px;
+}
+
+:root[data-chrome-style="islands"] [data-dock-col-splitter]:hover .dock-vsplit-line,
+:root[data-chrome-style="islands"] [data-dock-col-splitter][data-active="true"] .dock-vsplit-line {
+  height: 76%;
+}
+
+:root[data-chrome-style="islands"] [data-testid="canvas-center-column"] {
+  gap: var(--ui-panel-gap, 6px);
+  background-color: var(--ui-canvas-matte);
+}
+
+:root[data-chrome-style="islands"] [data-chrome-bar="tabs"],
+:root[data-chrome-style="islands"] [data-chrome-bar="status"] {
+  border-radius: var(--ui-radius-md);
+  border: 1px solid var(--ui-border-default);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+:root[data-chrome-style="islands"] [data-chrome-canvas-stage="true"] {
+  border-radius: var(--ui-radius-md);
+}
+
+:root[data-chrome-style="islands"] [data-chrome-floating="true"] {
+  border-radius: var(--ui-radius-lg);
+}
+
+/* Focus Mode (Tab): true edge-to-edge full-bleed canvas across all chrome styles */
+.app-root-container[data-focus-mode="true"] {
+  gap: 0;
+}
+
+:root[data-chrome-style="islands"] [data-testid="dock-workspace"][data-palettes-hidden="true"] {
+  padding: 0;
+  gap: 0;
+}
+
+:root[data-chrome-style="islands"] [data-testid="dock-workspace"][data-palettes-hidden="true"] [data-chrome-canvas-stage="true"] {
+  border-radius: 0;
 }

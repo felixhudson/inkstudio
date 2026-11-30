@@ -152,12 +152,17 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
     // Also check 0 and 255 with soft clamp
     maxCount = Math.max(maxCount, Math.min(counts[0], counts[255]));
 
-    // Background gradient / subtle guide grid
-    ctx.fillStyle = '#161616';
+    // Background gradient / subtle guide grid (resolved from active theme tokens)
+    const rootStyle = typeof window !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+    const bgToken = rootStyle?.getPropertyValue('--ui-bg-input').trim() || 'rgb(24, 24, 24)';
+    const gridToken = rootStyle?.getPropertyValue('--ui-border-subtle').trim() || 'rgba(128,128,128,0.2)';
+    const barDefaultToken = rootStyle?.getPropertyValue('--ui-text-secondary').trim() || 'rgb(148, 148, 148)';
+
+    ctx.fillStyle = bgToken;
     ctx.fillRect(0, 0, w, h);
 
     // Guide lines
-    ctx.strokeStyle = '#2c2c2c';
+    ctx.strokeStyle = gridToken;
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(w * 0.25, 0);
@@ -168,11 +173,11 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
     ctx.lineTo(w * 0.75, h);
     ctx.stroke();
 
-    // Bars
-    let barColor = '#b5b5b5';
-    if (levels.channel === 'r') barColor = '#ff6b6b';
-    if (levels.channel === 'g') barColor = '#51cf66';
-    if (levels.channel === 'b') barColor = '#339af0';
+    // Bars (preserve domain RGB channel hues, theme-aware neutral for composite RGB)
+    let barColor = barDefaultToken;
+    if (levels.channel === 'r') barColor = '#ef4444';
+    if (levels.channel === 'g') barColor = '#22c55e';
+    if (levels.channel === 'b') barColor = '#3b82f6';
 
     ctx.fillStyle = barColor;
     const barWidth = w / 256;
@@ -321,11 +326,11 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
       className="fixed inset-0 z-50 flex items-center justify-center pointer-events-none"
     >
       {/* Semi-transparent backdrop that lets canvas stay visible */}
-      <div className="fixed inset-0 bg-black/50 pointer-events-auto" onClick={onClose} />
+      <div className="fixed inset-0 bg-ui-overlay/65 pointer-events-auto" onClick={onClose} />
 
       {/* Floating Dialog */}
       <div
-        className="relative pointer-events-auto w-[360px] max-w-[95vw] bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] flex flex-col text-xs text-[#e5e5e5] select-none overflow-hidden"
+        className="relative pointer-events-auto w-[360px] max-w-[95vw] bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover flex flex-col text-xs text-ui-primary select-none overflow-hidden"
         style={{
           transform: `translate(${pos.x}px, ${pos.y}px)`,
         }}
@@ -335,9 +340,9 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
           onPointerDown={handleDragPointerDown}
           onPointerMove={handleDragPointerMove}
           onPointerUp={handleDragPointerUp}
-          className="h-9 px-3.5 bg-[#161616] border-b border-[#2c2c2c] flex items-center justify-between cursor-move"
+          className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between cursor-move"
         >
-          <span id="tonal-modal-title" className="font-medium text-[#e5e5e5]">
+          <span id="tonal-modal-title" className="font-medium text-ui-primary">
             {getTitle()}
           </span>
           <button
@@ -345,7 +350,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             onClick={onClose}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 rounded flex items-center justify-center hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center hover:bg-ui-control-hover text-ui-muted hover:text-ui-primary transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -358,7 +363,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             <div className="space-y-4">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Brightness</span>
+                  <span className="text-[11px] text-ui-muted">Brightness</span>
                   <input
                     type="number"
                     min={-100}
@@ -370,7 +375,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                         brightness: Math.max(-100, Math.min(100, Number(e.target.value) || 0)),
                       }))
                     }
-                    className="w-14 bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-right font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                    className="w-14 bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                   />
                 </div>
                 <input
@@ -387,7 +392,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Contrast</span>
+                  <span className="text-[11px] text-ui-muted">Contrast</span>
                   <input
                     type="number"
                     min={-100}
@@ -399,7 +404,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                         contrast: Math.max(-100, Math.min(100, Number(e.target.value) || 0)),
                       }))
                     }
-                    className="w-14 bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-right font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                    className="w-14 bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                   />
                 </div>
                 <input
@@ -421,7 +426,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             <div className="space-y-4">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Threshold</span>
+                  <span className="text-[11px] text-ui-muted">Threshold</span>
                   <input
                     type="number"
                     min={1}
@@ -432,7 +437,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                         threshold: Math.max(1, Math.min(255, Number(e.target.value) || 1)),
                       })
                     }
-                    className="w-14 bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-right font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                    className="w-14 bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                   />
                 </div>
                 <input
@@ -443,7 +448,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                   onChange={(e) => setBin({ threshold: Number(e.target.value) })}
                   className="w-full"
                 />
-                <div className="flex justify-between text-[10px] text-[#8a8a8a] mt-1">
+                <div className="flex justify-between text-[10px] font-ui-mono tabular-nums text-ui-muted mt-1">
                   <span>Black (1)</span>
                   <span>Mid (128)</span>
                   <span>White (255)</span>
@@ -457,7 +462,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             <div className="space-y-4">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Hue</span>
+                  <span className="text-[11px] text-ui-muted">Hue</span>
                   <input
                     type="number"
                     min={-180}
@@ -469,7 +474,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                         hue: Math.max(-180, Math.min(180, Number(e.target.value) || 0)),
                       }))
                     }
-                    className="w-14 bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-right font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                    className="w-14 bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                   />
                 </div>
                 <input
@@ -486,7 +491,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Saturation</span>
+                  <span className="text-[11px] text-ui-muted">Saturation</span>
                   <input
                     type="number"
                     min={-100}
@@ -498,7 +503,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                         saturation: Math.max(-100, Math.min(100, Number(e.target.value) || 0)),
                       }))
                     }
-                    className="w-14 bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-right font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                    className="w-14 bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                   />
                 </div>
                 <input
@@ -515,7 +520,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
 
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Luminosity</span>
+                  <span className="text-[11px] text-ui-muted">Luminosity</span>
                   <input
                     type="number"
                     min={-100}
@@ -527,7 +532,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                         luminosity: Math.max(-100, Math.min(100, Number(e.target.value) || 0)),
                       }))
                     }
-                    className="w-14 bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-right font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                    className="w-14 bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                   />
                 </div>
                 <input
@@ -549,7 +554,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             <div className="space-y-4">
               <div>
                 <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] text-[#8a8a8a]">Gradation Levels</span>
+                  <span className="text-[11px] text-ui-muted">Gradation Levels</span>
                   <input
                     type="number"
                     min={2}
@@ -560,7 +565,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                         levels: Math.max(2, Math.min(32, Number(e.target.value) || 2)),
                       })
                     }
-                    className="w-14 bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-right font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                    className="w-14 bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                   />
                 </div>
                 <input
@@ -571,7 +576,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                   onChange={(e) => setPost({ levels: Number(e.target.value) })}
                   className="w-full"
                 />
-                <div className="flex justify-between text-[10px] text-[#8a8a8a] mt-1">
+                <div className="flex justify-between text-[10px] font-ui-mono tabular-nums text-ui-muted mt-1">
                   <span>2 (High Contrast)</span>
                   <span>16</span>
                   <span>32 (Smooth)</span>
@@ -585,17 +590,17 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             <div className="space-y-3.5">
               {/* Channel Selector */}
               <div className="flex items-center justify-between">
-                <span className="text-[11px] text-[#8a8a8a]">Channel</span>
+                <span className="text-[11px] text-ui-muted">Channel</span>
                 <div className="flex gap-1">
                   {(['rgb', 'r', 'g', 'b'] as const).map((ch) => (
                     <button
                       key={ch}
                       type="button"
                       onClick={() => setLevels((prev) => ({ ...prev, channel: ch }))}
-                      className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                      className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium transition-colors cursor-pointer border ${
                         levels.channel === ch
-                          ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                          : 'bg-[#161616] border border-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                          ? 'bg-ui-accent text-ui-accent-contrast border-transparent'
+                          : 'bg-ui-input border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                       }`}
                     >
                       {ch.toUpperCase()}
@@ -605,7 +610,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
               </div>
 
               {/* Histogram Display Canvas */}
-              <div className="border border-[#2c2c2c] rounded overflow-hidden">
+              <div className="border border-ui-default rounded-ui-sm overflow-hidden">
                 <canvas
                   ref={histogramCanvasRef}
                   width={256}
@@ -616,19 +621,19 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
 
               {/* Input Levels */}
               <div>
-                <div className="flex items-center justify-between text-[11px] text-[#8a8a8a] mb-1">
+                <div className="flex items-center justify-between text-[11px] text-ui-muted mb-1">
                   <span>Input Levels (Shadow / Gamma / Highlight)</span>
                   <button
                     type="button"
                     onClick={handleAutoLevels}
-                    className="text-[var(--accent)] hover:underline cursor-pointer"
+                    className="text-ui-accent hover:underline cursor-pointer"
                   >
                     Auto
                   </button>
                 </div>
                 <div className="grid grid-cols-3 gap-2">
                   <div>
-                    <label className="text-[10px] text-[#8a8a8a] block mb-0.5">Shadow</label>
+                    <label className="text-[10px] text-ui-muted block mb-0.5">Shadow</label>
                     <input
                       type="number"
                       min={0}
@@ -643,11 +648,11 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                           ),
                         }))
                       }
-                      className="w-full bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-center font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                      className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-center font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] text-[#8a8a8a] block mb-0.5">Gamma</label>
+                    <label className="text-[10px] text-ui-muted block mb-0.5">Gamma</label>
                     <input
                       type="number"
                       step={0.05}
@@ -660,11 +665,11 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                           gamma: Math.max(0.1, Math.min(9.99, Number(e.target.value) || 1.0)),
                         }))
                       }
-                      className="w-full bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-center font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                      className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-center font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] text-[#8a8a8a] block mb-0.5">Highlight</label>
+                    <label className="text-[10px] text-ui-muted block mb-0.5">Highlight</label>
                     <input
                       type="number"
                       min={Math.min(255, levels.inputMin + 2)}
@@ -679,7 +684,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                           ),
                         }))
                       }
-                      className="w-full bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-center font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                      className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-center font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                     />
                   </div>
                 </div>
@@ -687,7 +692,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                 {/* Range Slider for Shadows & Highlights */}
                 <div className="mt-2 space-y-1.5">
                   <div className="flex items-center space-x-2">
-                    <span className="text-[10px] text-[#8a8a8a] w-12">Shadow</span>
+                    <span className="text-[10px] text-ui-muted w-12">Shadow</span>
                     <input
                       type="range"
                       min={0}
@@ -700,7 +705,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                     />
                   </div>
                   <div className="flex items-center space-x-2">
-                    <span className="text-[10px] text-[#8a8a8a] w-12">Highlight</span>
+                    <span className="text-[10px] text-ui-muted w-12">Highlight</span>
                     <input
                       type="range"
                       min={Math.min(255, levels.inputMin + 2)}
@@ -716,13 +721,13 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
               </div>
 
               {/* Output Levels */}
-              <div className="pt-2 border-t border-[#2c2c2c]">
-                <div className="flex items-center justify-between text-[11px] text-[#8a8a8a] mb-1">
+              <div className="pt-2 border-t border-ui-subtle">
+                <div className="flex items-center justify-between text-[11px] text-ui-muted mb-1">
                   <span>Output Levels</span>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
-                    <label className="text-[10px] text-[#8a8a8a] block mb-0.5">Min (Black)</label>
+                    <label className="text-[10px] text-ui-muted block mb-0.5">Min (Black)</label>
                     <input
                       type="number"
                       min={0}
@@ -734,11 +739,11 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                           outputMin: Math.max(0, Math.min(prev.outputMax, Number(e.target.value) || 0)),
                         }))
                       }
-                      className="w-full bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-center font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                      className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-center font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                     />
                   </div>
                   <div>
-                    <label className="text-[10px] text-[#8a8a8a] block mb-0.5">Max (White)</label>
+                    <label className="text-[10px] text-ui-muted block mb-0.5">Max (White)</label>
                     <input
                       type="number"
                       min={levels.outputMin}
@@ -750,7 +755,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
                           outputMax: Math.max(prev.outputMin, Math.min(255, Number(e.target.value) || 255)),
                         }))
                       }
-                      className="w-full bg-[#161616] border border-[#2c2c2c] rounded px-1.5 py-0.5 text-center font-mono text-xs text-[#e5e5e5] focus:border-[var(--accent-border)]"
+                      className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-1.5 py-0.5 text-center font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                     />
                   </div>
                 </div>
@@ -760,9 +765,9 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
         </div>
 
         {/* Modal Footer Controls */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-between">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between">
           <div className="flex items-center space-x-3">
-            <label className="flex items-center space-x-1.5 cursor-pointer text-[#b5b5b5] hover:text-[#e5e5e5]">
+            <label className="flex items-center space-x-1.5 cursor-pointer text-ui-secondary hover:text-ui-primary">
               <input
                 type="checkbox"
                 checked={preview}
@@ -773,7 +778,7 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             <button
               type="button"
               onClick={handleReset}
-              className="text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+              className="text-[11px] text-ui-muted hover:text-ui-primary transition-colors cursor-pointer"
               title="Reset parameters"
             >
               Reset
@@ -784,14 +789,14 @@ export const TonalCorrectionModal: React.FC<TonalCorrectionModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5] rounded text-xs font-medium transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 bg-ui-control hover:bg-ui-control-hover border border-ui-default text-ui-primary rounded-ui-sm text-xs font-medium transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={() => onApply(type, currentParams)}
-              className="px-4 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded text-xs font-medium transition-opacity cursor-pointer"
+              className="px-4 py-1.5 bg-ui-accent text-ui-accent-contrast hover:opacity-90 rounded-ui-sm text-xs font-medium transition-opacity cursor-pointer"
             >
               OK
             </button>

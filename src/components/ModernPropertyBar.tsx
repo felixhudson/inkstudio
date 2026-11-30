@@ -43,16 +43,16 @@ export const ModernPropertyBar: React.FC<ModernPropertyBarProps> = ({
   const brushDisplayName = brushSettings.brushName || (brushSettings.preset as string) || 'Brush';
 
   return (
-    <div className="h-9 px-3 flex items-center justify-between text-xs select-none z-20 shrink-0 bg-[#202020] border-b border-white/[0.06] text-[#e5e5e5]">
+    <div className="h-9 px-3 flex items-center justify-between text-xs select-none z-20 shrink-0 bg-ui-panel border-b border-ui-subtle text-ui-primary">
       {/* Left controls */}
       <div className="flex items-center space-x-2">
         {/* Presets Button */}
         <button
           onClick={onOpenPresets || onToggleBrushEditor}
           title="Browse Brush Presets"
-          className="flex items-center space-x-1 px-2.5 py-1 rounded-md bg-white/[0.05] hover:bg-white/[0.09] border border-white/[0.08] text-white/80 hover:text-white transition-colors cursor-pointer text-xs"
+          className="flex items-center space-x-1 px-2.5 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer text-xs"
         >
-          <BookOpen className="w-3.5 h-3.5 text-white/60" />
+          <BookOpen className="w-3.5 h-3.5 text-ui-icon-muted" />
           <span>Presets</span>
         </button>
 
@@ -60,44 +60,44 @@ export const ModernPropertyBar: React.FC<ModernPropertyBarProps> = ({
         <button
           onClick={onToggleBrushEditor}
           title="Current Brush Preset (Click to Toggle Editor)"
-          className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-md border text-xs transition-colors cursor-pointer ${
+          className={`flex items-center space-x-1.5 px-2.5 py-1 rounded-ui-sm border text-xs transition-colors cursor-pointer ${
             isBrushEditorOpen
-              ? 'bg-white/[0.12] border-white/20 text-white'
-              : 'bg-white/[0.05] hover:bg-white/[0.09] border-white/[0.08] text-white/90'
+              ? 'bg-ui-control-active border-ui-default text-ui-primary'
+              : 'bg-ui-control hover:bg-ui-control-hover border-ui-subtle text-ui-primary'
           }`}
         >
-          <Paintbrush className="w-3.5 h-3.5 text-white/70" />
+          <Paintbrush className="w-3.5 h-3.5 text-ui-icon" />
           <span className="font-medium max-w-[140px] truncate">{brushDisplayName}</span>
-          <ChevronDown className="w-3 h-3 text-white/40" />
+          <ChevronDown className="w-3 h-3 text-ui-muted" />
         </button>
 
         {/* Brush Editor Button */}
         <button
           onClick={onToggleBrushEditor}
           title="Toggle Detailed Brush Settings & Dynamics"
-          className={`flex items-center space-x-1 px-2.5 py-1 rounded-md border text-xs transition-colors cursor-pointer ${
+          className={`flex items-center space-x-1 px-2.5 py-1 rounded-ui-sm border text-xs transition-colors cursor-pointer ${
             isBrushEditorOpen
-              ? 'bg-[var(--modern-accent-subtle)] text-[var(--modern-accent)] border-[var(--modern-accent-border)]'
-              : 'bg-white/[0.05] hover:bg-white/[0.09] border-white/[0.08] text-white/80 hover:text-white'
+              ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border'
+              : 'bg-ui-control hover:bg-ui-control-hover border-ui-subtle text-ui-secondary hover:text-ui-primary'
           }`}
         >
           <Sliders className="w-3.5 h-3.5" />
           <span>Brush Editor</span>
         </button>
 
-        <span className="text-white/15">|</span>
+        <span className="text-ui-disabled">|</span>
 
         {/* Mode Dropdown */}
-        <div className="flex items-center space-x-1.5 bg-white/[0.04] border border-white/[0.08] rounded-md px-2 py-0.5">
-          <Blend className="w-3.5 h-3.5 text-white/50" />
-          <span className="text-[11px] text-white/50">Mode:</span>
+        <div className="flex items-center space-x-1.5 bg-ui-input border border-ui-subtle rounded-ui-sm px-2 py-0.5">
+          <Blend className="w-3.5 h-3.5 text-ui-muted" />
+          <span className="text-[11px] text-ui-muted">Mode:</span>
           <select
             defaultValue="source-over"
-            className="bg-transparent text-white/90 text-xs font-medium outline-none cursor-pointer pr-1"
+            className="bg-transparent text-ui-primary text-xs font-medium outline-none cursor-pointer pr-1"
             title="Brush Blending Mode"
           >
             {BLEND_MODES.map((bm) => (
-              <option key={bm.value} value={bm.value} className="bg-[#202020] text-[#e5e5e5]">
+              <option key={bm.value} value={bm.value} className="bg-ui-elevated text-ui-primary">
                 {bm.label}
               </option>
             ))}
@@ -105,22 +105,22 @@ export const ModernPropertyBar: React.FC<ModernPropertyBarProps> = ({
         </div>
 
         {/* Size Input */}
-        <div className="flex items-center space-x-1 bg-white/[0.04] border border-white/[0.08] rounded-md px-2 py-0.5">
-          <span className="text-[11px] text-white/50">Size:</span>
+        <div className="flex items-center space-x-1 bg-ui-input border border-ui-subtle rounded-ui-sm px-2 py-0.5">
+          <span className="text-[11px] text-ui-muted">Size:</span>
           <input
             type="number"
             min={1}
             max={500}
             value={currentSize}
             onChange={(e) => onUpdateBrushSettings({ size: Math.max(1, Math.min(500, Number(e.target.value))) })}
-            className="w-11 bg-transparent text-white text-xs font-mono outline-none text-right"
+            className="w-11 bg-transparent text-ui-primary text-xs font-ui-mono tabular-nums outline-none text-right"
           />
-          <span className="text-[11px] text-white/40 font-mono">px</span>
+          <span className="text-[11px] text-ui-muted font-ui-mono">px</span>
         </div>
 
         {/* Opacity Input */}
-        <div className="flex items-center space-x-1 bg-white/[0.04] border border-white/[0.08] rounded-md px-2 py-0.5">
-          <span className="text-[11px] text-white/50">Opacity:</span>
+        <div className="flex items-center space-x-1 bg-ui-input border border-ui-subtle rounded-ui-sm px-2 py-0.5">
+          <span className="text-[11px] text-ui-muted">Opacity:</span>
           <input
             type="number"
             min={1}
@@ -131,14 +131,14 @@ export const ModernPropertyBar: React.FC<ModernPropertyBarProps> = ({
                 opacity: Math.max(0.01, Math.min(1, Number(e.target.value) / 100)),
               })
             }
-            className="w-9 bg-transparent text-white text-xs font-mono outline-none text-right"
+            className="w-9 bg-transparent text-ui-primary text-xs font-ui-mono tabular-nums outline-none text-right"
           />
-          <span className="text-[11px] text-white/40 font-mono">%</span>
+          <span className="text-[11px] text-ui-muted font-ui-mono">%</span>
         </div>
 
         {/* Flow Input */}
-        <div className="flex items-center space-x-1 bg-white/[0.04] border border-white/[0.08] rounded-md px-2 py-0.5">
-          <span className="text-[11px] text-white/50">Flow:</span>
+        <div className="flex items-center space-x-1 bg-ui-input border border-ui-subtle rounded-ui-sm px-2 py-0.5">
+          <span className="text-[11px] text-ui-muted">Flow:</span>
           <input
             type="number"
             min={1}
@@ -149,9 +149,9 @@ export const ModernPropertyBar: React.FC<ModernPropertyBarProps> = ({
                 flow: Math.max(0.01, Math.min(1, Number(e.target.value) / 100)),
               })
             }
-            className="w-9 bg-transparent text-white text-xs font-mono outline-none text-right"
+            className="w-9 bg-transparent text-ui-primary text-xs font-ui-mono tabular-nums outline-none text-right"
           />
-          <span className="text-[11px] text-white/40 font-mono">%</span>
+          <span className="text-[11px] text-ui-muted font-ui-mono">%</span>
         </div>
       </div>
 
@@ -160,7 +160,7 @@ export const ModernPropertyBar: React.FC<ModernPropertyBarProps> = ({
         <button
           onClick={onToggleBrushEditor}
           title="Tool Options & Presets"
-          className="p-1 rounded-md text-white/60 hover:text-white hover:bg-white/[0.08] transition-colors cursor-pointer"
+          className="p-1 rounded-ui-sm text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
         >
           <Settings className="w-3.5 h-3.5" />
         </button>

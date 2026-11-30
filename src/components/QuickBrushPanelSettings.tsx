@@ -32,9 +32,11 @@ import { ERASER_PRESET_ID, migrateLegacyPresetId } from '../utils/brushPresetMan
 import {
   uiStoreActions,
   useToolStore,
+  useUiStore,
   useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
+import { resolveAppearanceTokens } from '../utils/themeEngine';
 import { getCategoryAccentStyle, resolveQuickBrush } from '../utils/quickBrushUtils';
 
 export interface QuickBrushPanelSettingsProps {
@@ -53,6 +55,11 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
     const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
     const activePresetId = useToolStore((s) => s.activePresetId);
     const activeTool = useToolStore((s) => s.tool);
+    const appearance = useUiStore((s) => s.appSettings.appearance);
+    const isLightScheme = useMemo(
+      () => resolveAppearanceTokens(appearance).colorScheme === 'light',
+      [appearance]
+    );
 
     const [activeTab, setActiveTab] = useState<'settings' | 'brushes'>(initialTab);
     const [searchQuery, setSearchQuery] = useState('');
@@ -186,51 +193,57 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
           width: POPOVER_WIDTH,
           zIndex: 1000,
         }}
-        className="rounded-lg bg-[#202020] border border-white/[0.14] shadow-[0_18px_48px_rgba(0,0,0,0.82)] text-[#e5e5e5] text-[11px] flex flex-col max-h-[calc(100vh-56px)] select-none overflow-hidden"
+        className="rounded-ui-lg bg-ui-elevated border border-ui-default shadow-ui-popover text-ui-primary text-[11px] flex flex-col max-h-[calc(100vh-56px)] select-none overflow-hidden"
       >
         {/* Header */}
-        <div className="h-8 px-2.5 flex items-center justify-between bg-[#181818] border-b border-white/[0.08] shrink-0">
-          <div className="flex items-center gap-1.5 font-medium text-[#e5e5e5]">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)]" />
+        <div className="h-8 px-2.5 flex items-center justify-between bg-ui-header border-b border-ui-subtle shrink-0">
+          <div className="flex items-center gap-1.5 font-medium text-ui-primary">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-ui-accent" />
             <span>Quick Brush Panel</span>
           </div>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close Quick Brush Settings"
-            className="w-5 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-white hover:bg-[#2c2c2c] cursor-pointer"
+            className="w-5 h-5 rounded-ui-xs flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
         </div>
 
         {/* Tabs */}
-        <div className="grid grid-cols-2 gap-1 p-1.5 bg-[#1a1a1a] border-b border-white/[0.06] shrink-0">
+        <div className="grid grid-cols-2 gap-1 p-1.5 bg-ui-header border-b border-ui-subtle shrink-0">
           <button
             type="button"
             data-testid="quick-brush-tab-settings"
             onClick={() => setActiveTab('settings')}
-            className={`h-6 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            className={`relative h-6 rounded-ui-sm text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
               activeTab === 'settings'
-                ? 'bg-[#2c2c2c] text-[#f0f0f0]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#242424]'
+                ? 'bg-ui-control text-ui-primary border-ui-default'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
             }`}
           >
             <SlidersHorizontal className="w-3 h-3" />
             <span>Panel Settings</span>
+            {activeTab === 'settings' && (
+              <span className="absolute bottom-0 left-2 right-2 h-[2px] bg-ui-accent rounded-full" />
+            )}
           </button>
           <button
             type="button"
             data-testid="quick-brush-tab-brushes"
             onClick={() => setActiveTab('brushes')}
-            className={`h-6 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+            className={`relative h-6 rounded-ui-sm text-[11px] font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
               activeTab === 'brushes'
-                ? 'bg-[#2c2c2c] text-[#f0f0f0]'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#242424]'
+                ? 'bg-ui-control text-ui-primary border-ui-default'
+                : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
             }`}
           >
             <Star className="w-3 h-3" />
-            <span>Brushes ({pinnedEntries.length})</span>
+            <span className="tabular-nums">Brushes ({pinnedEntries.length})</span>
+            {activeTab === 'brushes' && (
+              <span className="absolute bottom-0 left-2 right-2 h-[2px] bg-ui-accent rounded-full" />
+            )}
           </button>
         </div>
 
@@ -239,7 +252,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
           <div className="p-2.5 space-y-3 overflow-y-auto min-h-0">
             {/* Orientation */}
             <div className="space-y-1">
-              <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a]">Orientation</div>
+              <div className="text-[10px] uppercase tracking-wider text-ui-muted">Orientation</div>
               <div className="grid grid-cols-2 gap-1">
                 {(
                   [
@@ -254,10 +267,10 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                       type="button"
                       data-testid={`quick-brush-orient-${opt.id}`}
                       onClick={() => update({ orientation: opt.id })}
-                      className={`h-7 px-2 rounded flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
+                      className={`h-7 px-2 rounded-ui-sm flex items-center justify-center gap-1.5 transition-colors cursor-pointer border ${
                         active
-                          ? 'bg-[#2c2c2c] text-[#f5f5f5] border-[var(--accent-border)] font-medium'
-                          : 'bg-[#161616] text-[#9a9a9a] border-transparent hover:bg-[#252525] hover:text-[#e5e5e5]'
+                          ? 'bg-ui-control-active text-ui-primary border-ui-accent-border font-medium'
+                          : 'bg-ui-input text-ui-secondary border-ui-subtle hover:bg-ui-control-hover hover:text-ui-primary'
                       }`}
                     >
                       {opt.icon}
@@ -271,8 +284,8 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
             {/* Tile Size & Columns/Rows */}
             <div className="grid grid-cols-2 gap-2">
               <div className="space-y-1">
-                <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a]">Tile Size</div>
-                <div className="grid grid-cols-3 gap-0.5 bg-[#161616] p-0.5 rounded">
+                <div className="text-[10px] uppercase tracking-wider text-ui-muted">Tile Size</div>
+                <div className="grid grid-cols-3 gap-0.5 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
                   {(
                     [
                       { id: 'compact', label: 'S' },
@@ -285,10 +298,10 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                       type="button"
                       data-testid={`quick-brush-size-${sz.id}`}
                       onClick={() => update({ tileSize: sz.id })}
-                      className={`h-6 rounded-sm text-[10px] font-medium transition-colors cursor-pointer ${
+                      className={`h-6 rounded-ui-xs text-[10px] font-medium transition-colors cursor-pointer ${
                         config.tileSize === sz.id
-                          ? 'bg-[#2c2c2c] text-[#f5f5f5]'
-                          : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                          ? 'bg-ui-control-active text-ui-primary'
+                          : 'text-ui-muted hover:text-ui-primary'
                       }`}
                     >
                       {sz.label}
@@ -298,20 +311,20 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               </div>
 
               <div className="space-y-1">
-                <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a]">
+                <div className="text-[10px] uppercase tracking-wider text-ui-muted">
                   {config.orientation === 'vertical' ? 'Columns' : 'Rows'}
                 </div>
-                <div className="grid grid-cols-2 gap-0.5 bg-[#161616] p-0.5 rounded">
+                <div className="grid grid-cols-2 gap-0.5 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
                   {([1, 2] as const).map((n) => (
                     <button
                       key={n}
                       type="button"
                       data-testid={`quick-brush-cols-${n}`}
                       onClick={() => update({ columns: n })}
-                      className={`h-6 rounded-sm text-[10px] font-medium transition-colors cursor-pointer ${
+                      className={`h-6 rounded-ui-xs text-[10px] font-medium tabular-nums transition-colors cursor-pointer ${
                         config.columns === n
-                          ? 'bg-[#2c2c2c] text-[#f5f5f5]'
-                          : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                          ? 'bg-ui-control-active text-ui-primary'
+                          : 'text-ui-muted hover:text-ui-primary'
                       }`}
                     >
                       {n}
@@ -323,8 +336,8 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
 
             {/* Preview Style */}
             <div className="space-y-1">
-              <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a]">Preview Style</div>
-              <div className="grid grid-cols-2 gap-1 bg-[#161616] p-0.5 rounded">
+              <div className="text-[10px] uppercase tracking-wider text-ui-muted">Preview Style</div>
+              <div className="grid grid-cols-2 gap-1 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
                 {(
                   [
                     { id: 'tip', label: 'Brush Tip' },
@@ -336,10 +349,10 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                     type="button"
                     data-testid={`quick-brush-preview-${st.id}`}
                     onClick={() => update({ previewStyle: st.id })}
-                    className={`h-6 rounded-sm text-[10px] font-medium transition-colors cursor-pointer ${
+                    className={`h-6 rounded-ui-xs text-[10px] font-medium transition-colors cursor-pointer ${
                       config.previewStyle === st.id
-                        ? 'bg-[#2c2c2c] text-[#f5f5f5]'
-                        : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                        ? 'bg-ui-control-active text-ui-primary'
+                        : 'text-ui-muted hover:text-ui-primary'
                     }`}
                   >
                     {st.label}
@@ -351,8 +364,8 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
             {/* Opacity Slider */}
             <div className="space-y-1">
               <div className="flex items-center justify-between text-[10px]">
-                <span className="uppercase tracking-wider text-[#8a8a8a]">Panel Opacity</span>
-                <span className="font-mono text-[#d4d4d4]">
+                <span className="uppercase tracking-wider text-ui-muted">Panel Opacity</span>
+                <span className="font-ui-mono tabular-nums text-ui-primary">
                   {Math.round(config.opacity * 100)}%
                 </span>
               </div>
@@ -370,7 +383,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
 
             {/* Panel Title Input */}
             <div className="space-y-1">
-              <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a]">Panel Label</div>
+              <div className="text-[10px] uppercase tracking-wider text-ui-muted">Panel Label</div>
               <input
                 type="text"
                 data-testid="quick-brush-title-input"
@@ -378,14 +391,14 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                 maxLength={28}
                 placeholder="Favorites"
                 onChange={(e) => update({ title: e.target.value })}
-                className="w-full h-7 px-2 rounded bg-[#161616] text-[11px] text-[#e5e5e5]"
+                className="w-full h-7 px-2 rounded-ui-sm bg-ui-input border border-ui-subtle text-[11px] text-ui-primary placeholder:text-ui-muted"
               />
             </div>
 
             {/* Toggles */}
-            <div className="space-y-1.5 pt-0.5 border-t border-white/[0.06]">
+            <div className="space-y-1.5 pt-0.5 border-t border-ui-subtle">
               <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
-                <span className="text-[#d4d4d4]">Show brush names</span>
+                <span className="text-ui-secondary">Show brush names</span>
                 <input
                   type="checkbox"
                   data-testid="quick-brush-toggle-names"
@@ -395,7 +408,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               </label>
 
               <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
-                <span className="text-[#d4d4d4]">Category color accents</span>
+                <span className="text-ui-secondary">Category color accents</span>
                 <input
                   type="checkbox"
                   data-testid="quick-brush-toggle-colors"
@@ -405,7 +418,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               </label>
 
               <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
-                <span className="text-[#d4d4d4]">Show panel label (horizontal)</span>
+                <span className="text-ui-secondary">Show panel label (horizontal)</span>
                 <input
                   type="checkbox"
                   data-testid="quick-brush-toggle-title"
@@ -416,8 +429,8 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
 
               <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
                 <div>
-                  <div className="text-[#d4d4d4]">Keep visible when UI hidden (Tab)</div>
-                  <div className="text-[9px] text-[#7c7c7c]">
+                  <div className="text-ui-secondary">Keep visible when UI hidden (Tab)</div>
+                  <div className="text-[9px] text-ui-muted">
                     Stay on canvas when all palettes are hidden
                   </div>
                 </div>
@@ -430,7 +443,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               </label>
 
               <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
-                <span className="text-[#d4d4d4]">Show Hide/Show UI button on bar</span>
+                <span className="text-ui-secondary">Show Hide/Show UI button on bar</span>
                 <input
                   type="checkbox"
                   data-testid="quick-brush-toggle-hide-ui-btn"
@@ -440,11 +453,11 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               </label>
 
               <label className="flex items-center justify-between gap-2 py-0.5 cursor-pointer">
-                <span className="text-[#d4d4d4] flex items-center gap-1.5">
+                <span className="text-ui-secondary flex items-center gap-1.5">
                   {config.locked ? (
-                    <Lock className="w-3 h-3 text-[var(--accent)]" />
+                    <Lock className="w-3 h-3 text-ui-accent" />
                   ) : (
-                    <Unlock className="w-3 h-3 text-[#8a8a8a]" />
+                    <Unlock className="w-3 h-3 text-ui-muted" />
                   )}
                   <span>Lock position &amp; brush list</span>
                 </span>
@@ -458,22 +471,22 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
             </div>
 
             {/* Footer quick actions */}
-            <div className="pt-2 border-t border-white/[0.08] space-y-1.5">
+            <div className="pt-2 border-t border-ui-subtle space-y-1.5">
               <button
                 type="button"
                 data-testid="quick-brush-toggle-all-ui-btn"
                 onClick={() => workspaceStoreActions.togglePalettesHidden()}
-                className="w-full h-7 px-2 rounded bg-[#2a2a2a] hover:bg-[#343434] text-[#f0f0f0] flex items-center justify-between cursor-pointer transition-colors"
+                className="w-full h-7 px-2 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary flex items-center justify-between cursor-pointer transition-colors"
               >
                 <span className="flex items-center gap-1.5">
                   {palettesHidden ? (
-                    <Eye className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <Eye className="w-3.5 h-3.5 text-ui-accent" />
                   ) : (
-                    <EyeOff className="w-3.5 h-3.5 text-[var(--accent)]" />
+                    <EyeOff className="w-3.5 h-3.5 text-ui-accent" />
                   )}
                   <span>{palettesHidden ? 'Show All Palettes' : 'Hide All Other Palettes'}</span>
                 </span>
-                <span className="text-[10px] font-mono text-[#8a8a8a]">Tab</span>
+                <span className="text-[10px] font-ui-mono text-ui-muted">Tab</span>
               </button>
 
               <div className="grid grid-cols-2 gap-1">
@@ -481,7 +494,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                   type="button"
                   data-testid="quick-brush-reset-pos-btn"
                   onClick={() => workspaceStoreActions.setQuickBrushPanelPosition(null, true)}
-                  className="h-6 px-2 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#cccccc] hover:text-white text-[10px] cursor-pointer transition-colors"
+                  className="h-6 px-2 rounded-ui-sm bg-ui-input hover:bg-ui-control-hover border border-ui-subtle text-ui-secondary hover:text-ui-primary text-[10px] cursor-pointer transition-colors"
                 >
                   Snap to Edge
                 </button>
@@ -492,7 +505,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                     workspaceStoreActions.resetQuickBrushPanel();
                     uiStoreActions.showToast('Quick Brush Panel reset to defaults');
                   }}
-                  className="h-6 px-2 rounded bg-[#161616] hover:bg-[#2c2c2c] text-amber-300/90 hover:text-amber-200 text-[10px] flex items-center justify-center gap-1 cursor-pointer transition-colors"
+                  className="h-6 px-2 rounded-ui-sm bg-ui-input hover:bg-ui-control-hover border border-ui-subtle text-ui-warning text-[10px] flex items-center justify-center gap-1 cursor-pointer transition-colors"
                 >
                   <RotateCcw className="w-3 h-3" />
                   <span>Reset Panel</span>
@@ -516,9 +529,9 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                     );
                   }
                 }}
-                className="h-6 px-1.5 rounded bg-[#2a2a2a] hover:bg-[#343434] disabled:opacity-40 disabled:cursor-not-allowed text-[10px] text-[#e5e5e5] flex items-center justify-center gap-1 cursor-pointer"
+                className="h-6 px-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle disabled:opacity-40 disabled:cursor-not-allowed text-[10px] text-ui-primary flex items-center justify-center gap-1 cursor-pointer"
               >
-                <Plus className="w-3 h-3 text-[var(--accent)]" />
+                <Plus className="w-3 h-3 text-ui-accent" />
                 <span className="truncate">
                   {isCurrentPinned ? 'Active Pinned' : 'Add Active'}
                 </span>
@@ -527,10 +540,10 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               <button
                 type="button"
                 onClick={() => handleToggleBrush(ERASER_PRESET_ID, 'Eraser')}
-                className={`h-6 px-1.5 rounded text-[10px] flex items-center justify-center gap-1 cursor-pointer ${
+                className={`h-6 px-1.5 rounded-ui-sm text-[10px] flex items-center justify-center gap-1 cursor-pointer border ${
                   pinnedSet.has(ERASER_PRESET_ID)
-                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border border-[var(--accent-border)]'
-                    : 'bg-[#161616] hover:bg-[#2c2c2c] text-[#cccccc]'
+                    ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border'
+                    : 'bg-ui-input hover:bg-ui-control-hover border-ui-subtle text-ui-secondary hover:text-ui-primary'
                 }`}
               >
                 <Eraser className="w-3 h-3" />
@@ -540,14 +553,14 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
 
             {/* Pinned Order Management */}
             <div className="space-y-1 shrink-0">
-              <div className="flex items-center justify-between text-[10px] text-[#8a8a8a]">
-                <span className="uppercase tracking-wider">Pinned ({pinnedEntries.length})</span>
+              <div className="flex items-center justify-between text-[10px] text-ui-muted">
+                <span className="uppercase tracking-wider tabular-nums">Pinned ({pinnedEntries.length})</span>
                 <div className="flex items-center gap-1.5">
                   {pinnedEntries.length > 0 && (
                     <button
                       type="button"
                       onClick={() => workspaceStoreActions.clearQuickBrushes()}
-                      className="hover:text-rose-400 cursor-pointer"
+                      className="hover:text-ui-danger cursor-pointer"
                       title="Clear all pinned brushes"
                     >
                       Clear
@@ -557,7 +570,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
               </div>
 
               {pinnedEntries.length === 0 ? (
-                <div className="px-2 py-2 rounded bg-[#161616] text-center text-[10px] text-[#7c7c7c]">
+                <div className="px-2 py-2 rounded-ui-sm bg-ui-input border border-ui-subtle text-center text-[10px] text-ui-muted">
                   No brushes pinned yet. Pick any brush below or click the star in Sub Tool.
                 </div>
               ) : (
@@ -567,14 +580,14 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                     return (
                       <div
                         key={brush.id}
-                        className="flex items-center justify-between gap-1 px-1.5 py-1 rounded bg-[#161616]"
+                        className="flex items-center justify-between gap-1 px-1.5 py-1 rounded-ui-xs bg-ui-input border border-ui-subtle"
                       >
                         <div className="flex items-center gap-1.5 min-w-0">
                           <span
                             className="w-1 h-3 rounded-full shrink-0"
-                            style={{ backgroundColor: accent.barColor || '#555555' }}
+                            style={{ backgroundColor: accent.barColor || 'var(--ui-border-strong)' }}
                           />
-                          <span className="truncate text-[11px] text-[#e5e5e5]">{brush.name}</span>
+                          <span className="truncate text-[11px] text-ui-primary">{brush.name}</span>
                         </div>
                         <div className="flex items-center gap-0.5 shrink-0">
                           <button
@@ -582,7 +595,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                             disabled={idx === 0}
                             onClick={() => workspaceStoreActions.moveQuickBrush(brush.id, -1)}
                             title="Move earlier"
-                            className="p-0.5 text-[#8a8a8a] hover:text-white disabled:opacity-25 cursor-pointer"
+                            className="p-0.5 text-ui-muted hover:text-ui-primary disabled:opacity-25 cursor-pointer"
                           >
                             <ChevronUp className="w-3 h-3" />
                           </button>
@@ -591,7 +604,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                             disabled={idx === pinnedEntries.length - 1}
                             onClick={() => workspaceStoreActions.moveQuickBrush(brush.id, 1)}
                             title="Move later"
-                            className="p-0.5 text-[#8a8a8a] hover:text-white disabled:opacity-25 cursor-pointer"
+                            className="p-0.5 text-ui-muted hover:text-ui-primary disabled:opacity-25 cursor-pointer"
                           >
                             <ChevronDown className="w-3 h-3" />
                           </button>
@@ -599,7 +612,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                             type="button"
                             onClick={() => workspaceStoreActions.removeQuickBrush(brush.id)}
                             title="Remove from Quick Brushes"
-                            className="p-0.5 text-[#8a8a8a] hover:text-rose-400 cursor-pointer"
+                            className="p-0.5 text-ui-muted hover:text-ui-danger cursor-pointer"
                           >
                             <Trash2 className="w-3 h-3" />
                           </button>
@@ -612,22 +625,22 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
             </div>
 
             {/* Search & Add Brushes Catalog */}
-            <div className="relative shrink-0 pt-1 border-t border-white/[0.08]">
-              <Search className="w-3 h-3 text-[#7a7a7a] absolute left-2 top-1/2 -translate-y-1/2 mt-0.5 pointer-events-none" />
+            <div className="relative shrink-0 pt-1 border-t border-ui-subtle">
+              <Search className="w-3 h-3 text-ui-muted absolute left-2 top-1/2 -translate-y-1/2 mt-0.5 pointer-events-none" />
               <input
                 type="text"
                 data-testid="quick-brush-search-input"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Search brushes to add..."
-                className="w-full h-6 pl-6 pr-2 rounded bg-[#161616] text-[10px] text-[#e5e5e5]"
+                className="w-full h-6 pl-6 pr-2 rounded-ui-sm bg-ui-input border border-ui-subtle text-[10px] text-ui-primary placeholder:text-ui-muted"
               />
             </div>
 
             <div className="flex-1 min-h-0 max-h-44 overflow-y-auto space-y-2 pr-0.5">
               {filteredBuiltinSections.map((sec) => (
                 <div key={sec.id} className="space-y-0.5">
-                  <div className="text-[9px] uppercase tracking-wider text-[#6f6f6f] px-1">
+                  <div className="text-[9px] uppercase tracking-wider text-ui-muted px-1">
                     {sec.label}
                   </div>
                   {sec.brushes.map((b) => {
@@ -638,10 +651,10 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                         type="button"
                         data-testid={`quick-brush-catalog-toggle-${b.id}`}
                         onClick={() => handleToggleBrush(b.id, b.name)}
-                        className={`w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded text-left transition-colors cursor-pointer ${
+                        className={`w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded-ui-xs text-left transition-colors cursor-pointer ${
                           isPinned
-                            ? 'bg-[#2c2c2c] text-[#f2f2f2]'
-                            : 'bg-[#161616] text-[#a0a0a0] hover:bg-[#242424] hover:text-[#e5e5e5]'
+                            ? 'bg-ui-control-active text-ui-primary'
+                            : 'bg-ui-input text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
                         }`}
                       >
                         <span className="flex items-center gap-1.5 min-w-0">
@@ -649,9 +662,9 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                           <span className="truncate text-[10px]">{b.name}</span>
                         </span>
                         {isPinned ? (
-                          <Check className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                          <Check className="w-3 h-3 text-ui-accent shrink-0" />
                         ) : (
-                          <Plus className="w-3 h-3 text-[#8a8a8a] shrink-0" />
+                          <Plus className="w-3 h-3 text-ui-muted shrink-0" />
                         )}
                       </button>
                     );
@@ -661,7 +674,7 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
 
               {filteredCustomBrushes.length > 0 && (
                 <div className="space-y-0.5">
-                  <div className="text-[9px] uppercase tracking-wider text-[#6f6f6f] px-1">
+                  <div className="text-[9px] uppercase tracking-wider text-ui-muted px-1">
                     Imported / Custom
                   </div>
                   {filteredCustomBrushes.map((b) => {
@@ -672,10 +685,10 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                         type="button"
                         data-testid={`quick-brush-catalog-toggle-${b.id}`}
                         onClick={() => handleToggleBrush(b.id, b.name)}
-                        className={`w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded text-left transition-colors cursor-pointer ${
+                        className={`w-full flex items-center justify-between gap-2 px-1.5 py-1 rounded-ui-xs text-left transition-colors cursor-pointer ${
                           isPinned
-                            ? 'bg-[#2c2c2c] text-[#f2f2f2]'
-                            : 'bg-[#161616] text-[#a0a0a0] hover:bg-[#242424] hover:text-[#e5e5e5]'
+                            ? 'bg-ui-control-active text-ui-primary'
+                            : 'bg-ui-input text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
                         }`}
                       >
                         <span className="flex items-center gap-1.5 min-w-0">
@@ -683,7 +696,13 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                             <img
                               src={b.tipDataUrl}
                               alt=""
-                              className="w-3 h-3 object-contain shrink-0 brightness-125"
+                              className={`w-3 h-3 object-contain shrink-0 ${
+                                b.isColorTip
+                                  ? ''
+                                  : isLightScheme
+                                    ? 'invert'
+                                    : 'brightness-125'
+                              }`}
                             />
                           ) : (
                             <Paintbrush className="w-3 h-3 shrink-0 opacity-75" />
@@ -691,9 +710,9 @@ export const QuickBrushPanelSettings: React.FC<QuickBrushPanelSettingsProps> = R
                           <span className="truncate text-[10px]">{b.name}</span>
                         </span>
                         {isPinned ? (
-                          <Check className="w-3 h-3 text-[var(--accent)] shrink-0" />
+                          <Check className="w-3 h-3 text-ui-accent shrink-0" />
                         ) : (
-                          <Plus className="w-3 h-3 text-[#8a8a8a] shrink-0" />
+                          <Plus className="w-3 h-3 text-ui-muted shrink-0" />
                         )}
                       </button>
                     );

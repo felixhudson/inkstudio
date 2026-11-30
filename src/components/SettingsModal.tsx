@@ -21,7 +21,6 @@ import {
   Shield,
   Info,
   RotateCcw,
-  Check,
   Search,
   AlertTriangle,
   ArrowDownToLine,
@@ -42,13 +41,18 @@ import {
   ModifierAction,
   ModifierKeySlot,
   MouseWheelAction,
-  ModernAccentColor,
-  MODERN_ACCENTS,
   NICKNAME_CUSTOMIZED_STORAGE_KEY,
   NICKNAME_STORAGE_KEY,
   ShortcutCategory,
-  resolveModernAccentColor,
 } from '../types/settings';
+import {
+  BUILT_IN_LOOK_PRESET_IDS,
+  BuiltInLookPresetId,
+  DEFAULT_APPEARANCE_CONFIG,
+  createAppearanceFromPreset,
+} from '../types/appearance';
+import { uiStoreActions } from '../stores';
+import { LookPresetCard } from './AppearanceStudioDrawer';
 import { CanvasColorMode, CspBrush } from '../types/editor';
 import { DPI_PRESETS } from './NewCanvasModal';
 import { PressureCurveEditor } from './PressureCurveEditor';
@@ -78,6 +82,7 @@ import {
 interface SettingsModalProps {
   isOpen: boolean;
   onClose: () => void;
+  onOpenAppearanceStudio?: () => void;
   settings: AppSettings;
   onUpdateSettings: (newSettings: AppSettings) => void;
   onShowToast: (message: string) => void;
@@ -151,6 +156,7 @@ const MODIFIER_SLOTS: Array<{
 export const SettingsModal: React.FC<SettingsModalProps> = ({
   isOpen,
   onClose,
+  onOpenAppearanceStudio,
   settings,
   onUpdateSettings,
   onShowToast,
@@ -351,6 +357,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     isDraggingScaleSliderRef.current = false;
     const fresh: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
+      appearance: { ...DEFAULT_APPEARANCE_CONFIG },
       shortcuts: {},
       modifierKeys: { ...DEFAULT_MODIFIER_KEY_SETTINGS },
       pressureCurve: {
@@ -439,10 +446,32 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     onShowToast('Collaboration network settings reset to defaults');
   };
 
-  const resolvedAccent = resolveModernAccentColor(
-    localSettings.modernAccent,
-    localSettings.modernCustomColor
-  );
+  const handleSelectLookPreset = (presetId: BuiltInLookPresetId) => {
+    const cur = localSettings.appearance ?? DEFAULT_APPEARANCE_CONFIG;
+    const nextAppearance = createAppearanceFromPreset(presetId, {
+      accent: cur.accent,
+      customAccentHex: cur.customAccentHex,
+      cornerRadius: cur.cornerRadius,
+      chromeStyle: cur.chromeStyle,
+      floatingOpacity: cur.floatingOpacity,
+      density: cur.density,
+      fontProfile: cur.fontProfile,
+      iconStrokeWidth: cur.iconStrokeWidth,
+      sliderStyle: cur.sliderStyle,
+      brushListStyle: cur.brushListStyle,
+      layerThumbSize: cur.layerThumbSize,
+    });
+    handleChange('appearance', nextAppearance);
+  };
+
+  const handleOpenLiveAppearanceStudio = () => {
+    onClose();
+    if (onOpenAppearanceStudio) {
+      onOpenAppearanceStudio();
+    } else {
+      uiStoreActions.setAppearanceStudioOpen(true);
+    }
+  };
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     { id: 'appearance', label: 'Appearance', icon: <Palette className="w-3.5 h-3.5" /> },
@@ -463,7 +492,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     <div
       role="dialog"
       aria-modal="true"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onClose}
       onKeyDown={(e) => {
         if (e.key === 'Escape' && !recordingCommandId) onClose();
@@ -471,15 +500,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#202020] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.8)] w-full max-w-3xl flex flex-col overflow-hidden text-xs text-[#e5e5e5] h-[600px] max-h-full"
+        className="bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover w-full max-w-3xl flex flex-col overflow-hidden text-xs text-ui-primary h-[600px] max-h-full"
       >
         {/* Header */}
-        <div className="h-10 px-4 flex items-center justify-between bg-[#161616] shrink-0">
-          <span className="text-xs font-medium text-[#e5e5e5]">Preferences</span>
+        <div className="h-10 px-4 flex items-center justify-between bg-ui-header border-b border-ui-subtle shrink-0">
+          <span className="text-xs font-medium text-ui-primary">Preferences</span>
           <button
             type="button"
             onClick={onClose}
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
             title="Close (Esc)"
           >
             <X className="w-3.5 h-3.5" />
@@ -487,9 +516,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex flex-1 min-h-0 overflow-hidden gap-px bg-[#161616]">
+        <div className="flex flex-1 min-h-0 overflow-hidden">
           {/* Left Navigation */}
-          <div className="w-44 bg-[#202020] p-2 flex flex-col justify-between gap-2 shrink-0 min-h-0">
+          <div className="w-44 bg-ui-header border-r border-ui-subtle p-2 flex flex-col justify-between gap-2 shrink-0 min-h-0">
             <div className="space-y-0.5 overflow-y-auto min-h-0">
               {tabs.map((t) => {
                 const active = activeTab === t.id;
@@ -502,13 +531,13 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       setRecordingCommandId(null);
                       setPendingConflict(null);
                     }}
-                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded text-left transition-colors cursor-pointer ${
+                    className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-ui-sm text-left transition-colors cursor-pointer border ${
                       active
-                        ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                        : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/50'
+                        ? 'bg-ui-control text-ui-primary border-ui-default font-medium'
+                        : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
                     }`}
                   >
-                    <span className={active ? 'text-[var(--accent)]' : ''}>{t.icon}</span>
+                    <span className={active ? 'text-ui-accent' : ''}>{t.icon}</span>
                     <span>{t.label}</span>
                   </button>
                 );
@@ -518,7 +547,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             <button
               type="button"
               onClick={handleResetDefaults}
-              className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+              className="w-full flex items-center justify-center gap-1.5 px-2 py-1.5 rounded-ui-sm text-[11px] text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
             >
               <RotateCcw className="w-3 h-3" />
               <span>Reset All Defaults</span>
@@ -526,123 +555,65 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
           </div>
 
           {/* Content */}
-          <div className="flex-1 p-5 overflow-y-auto bg-[#202020] space-y-5">
+          <div className="flex-1 p-5 overflow-y-auto bg-ui-panel space-y-5">
             {activeTab === 'appearance' && (
               <>
-                <section className="space-y-2.5">
+                <section className="p-3 rounded-ui-md bg-ui-header border border-ui-default flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <h3 className="text-xs font-medium text-ui-primary">
+                      Live Appearance Studio
+                    </h3>
+                    <p className="text-[11px] text-ui-muted">
+                      Fine-tune brightness, warmth, accent, chrome, density, and custom tokens live over your canvas
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    data-testid="settings-open-appearance-studio-btn"
+                    onClick={handleOpenLiveAppearanceStudio}
+                    className="h-7 px-3 rounded-ui-sm bg-ui-control-active hover:bg-ui-control-hover border border-ui-accent-border text-xs font-medium text-ui-primary flex items-center gap-1.5 shrink-0 transition-colors cursor-pointer"
+                  >
+                    <Palette className="w-3.5 h-3.5 text-ui-accent shrink-0" />
+                    <span>Open Live Appearance Studio</span>
+                  </button>
+                </section>
+
+                <section className="space-y-2.5" data-testid="settings-look-presets-section">
                   <div className="flex items-center justify-between">
                     <div>
-                      <h3 className="text-xs font-medium text-[#e5e5e5]">Accent Color</h3>
-                      <p className="text-[11px] text-[#8a8a8a]">
-                        Updates the <code className="font-mono text-[#e5e5e5]">--accent</code> CSS variable across controls and sliders
+                      <h3 className="text-xs font-medium text-ui-primary">Look Presets</h3>
+                      <p className="text-[11px] text-ui-muted">
+                        Calibrated studio palettes for color-accurate dark, neutral 18%, and daylight work
                       </p>
                     </div>
-                    <span
-                      className="w-4 h-4 rounded-full shrink-0 shadow-[0_0_0_1px_rgba(255,255,255,0.2)]"
-                      style={{ backgroundColor: resolvedAccent }}
-                    />
                   </div>
 
-                  <div className="grid grid-cols-3 gap-1.5">
-                    {(Object.keys(MODERN_ACCENTS) as Array<Exclude<ModernAccentColor, 'custom'>>).map(
-                      (accKey) => {
-                        const acc = MODERN_ACCENTS[accKey];
-                        const isSelected = localSettings.modernAccent === accKey;
-                        return (
-                          <button
-                            key={accKey}
-                            type="button"
-                            onClick={() => handleChange('modernAccent', accKey)}
-                            className={`flex items-center gap-2 px-2.5 py-2 rounded text-xs transition-colors cursor-pointer ${
-                              isSelected
-                                ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                                : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60'
-                            }`}
-                          >
-                            <span
-                              className="w-3 h-3 rounded-full shrink-0"
-                              style={{ backgroundColor: acc.hex }}
-                            />
-                            <span className="truncate">{acc.label}</span>
-                            {isSelected && <Check className="w-3 h-3 ml-auto text-[var(--accent)]" />}
-                          </button>
-                        );
-                      }
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => handleChange('modernAccent', 'custom')}
-                      className={`flex items-center gap-2 px-2.5 py-2 rounded text-xs transition-colors cursor-pointer ${
-                        localSettings.modernAccent === 'custom'
-                          ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                          : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60'
-                      }`}
-                    >
-                      <span
-                        className="w-3 h-3 rounded-full shrink-0"
-                        style={{ backgroundColor: localSettings.modernCustomColor || '#e5e5e5' }}
-                      />
-                      <span className="truncate">Custom</span>
-                      {localSettings.modernAccent === 'custom' && (
-                        <Check className="w-3 h-3 ml-auto text-[var(--accent)]" />
-                      )}
-                    </button>
-                  </div>
-
-                  <div className="flex items-center gap-2.5 p-2.5 rounded bg-[#161616]">
-                    <input
-                      type="color"
-                      value={resolvedAccent}
-                      onChange={(e) => {
-                        const hex = e.target.value;
-                        const updated: AppSettings = {
-                          ...localSettings,
-                          themePreset: 'modern',
-                          modernAccent: 'custom',
-                          modernCustomColor: hex,
-                        };
-                        setLocalSettings(updated);
-                        onUpdateSettings(updated);
-                      }}
-                      className="w-7 h-7 rounded cursor-pointer bg-transparent border-0 p-0 shrink-0"
-                      title="Pick Custom Accent Color"
-                    />
-                    <div className="flex-1">
-                      <span className="text-[10px] text-[#8a8a8a] block mb-0.5">Custom Hex</span>
-                      <input
-                        type="text"
-                        value={
-                          localSettings.modernAccent === 'custom'
-                            ? localSettings.modernCustomColor
-                            : resolvedAccent
-                        }
-                        onChange={(e) => {
-                          const val = e.target.value;
-                          const updated: AppSettings = {
-                            ...localSettings,
-                            themePreset: 'modern',
-                            modernAccent: 'custom',
-                            modernCustomColor: val,
-                          };
-                          setLocalSettings(updated);
-                          if (/^#[0-9a-fA-F]{6}$/i.test(val)) {
-                            onUpdateSettings(updated);
-                          }
-                        }}
-                        placeholder="#e5e5e5"
-                        maxLength={7}
-                        className="w-full bg-[#202020] px-2 py-1 rounded font-mono text-xs text-[#e5e5e5]"
-                      />
-                    </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {BUILT_IN_LOOK_PRESET_IDS.map((presetId) => {
+                      const activeAppearance = localSettings.appearance ?? DEFAULT_APPEARANCE_CONFIG;
+                      const isActive =
+                        activeAppearance.lookPreset === presetId &&
+                        !activeAppearance.tokenOverrides;
+                      return (
+                        <LookPresetCard
+                          key={presetId}
+                          presetId={presetId}
+                          data-testid={`settings-look-preset-${presetId}`}
+                          active={isActive}
+                          accent={activeAppearance.accent}
+                          customAccentHex={activeAppearance.customAccentHex}
+                          onSelect={handleSelectLookPreset}
+                        />
+                      );
+                    })}
                   </div>
                 </section>
 
                 <section className="space-y-2.5" data-testid="settings-interface-size-section">
                   <div className="flex items-center justify-between gap-2">
                     <div>
-                      <h3 className="text-xs font-medium text-[#e5e5e5]">Interface Size</h3>
-                      <p className="text-[11px] text-[#8a8a8a]">
+                      <h3 className="text-xs font-medium text-ui-primary">Interface Size</h3>
+                      <p className="text-[11px] text-ui-muted tabular-nums">
                         Adjust UI scale for menus, panels, and controls ({MIN_INTERFACE_SCALE}%–{MAX_INTERFACE_SCALE}%)
                       </p>
                     </div>
@@ -655,12 +626,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() =>
                           commitInterfaceScale(draftInterfaceScale - INTERFACE_SCALE_STEP)
                         }
-                        className="w-6 h-6 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                        className="w-6 h-6 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-muted hover:text-ui-primary flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                         title={`Decrease (-${INTERFACE_SCALE_STEP}%)`}
                       >
                         <Minus className="w-3 h-3" />
                       </button>
-                      <div className="flex items-center bg-[#161616] rounded px-1.5 h-6">
+                      <div className="flex items-center bg-ui-input border border-ui-default rounded-ui-sm px-1.5 h-6">
                         <input
                           type="number"
                           data-testid="settings-interface-scale-input"
@@ -689,9 +660,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               (e.currentTarget as HTMLInputElement).blur();
                             }
                           }}
-                          className="w-10 bg-transparent text-right font-mono text-xs text-[#e5e5e5] focus:shadow-none"
+                          className="w-10 bg-transparent text-right font-ui-mono tabular-nums text-xs text-ui-primary focus:shadow-none"
                         />
-                        <span className="font-mono text-[11px] text-[#8a8a8a] ml-0.5">%</span>
+                        <span className="font-ui-mono text-[11px] text-ui-muted ml-0.5">%</span>
                       </div>
                       <button
                         type="button"
@@ -701,7 +672,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         onClick={() =>
                           commitInterfaceScale(draftInterfaceScale + INTERFACE_SCALE_STEP)
                         }
-                        className="w-6 h-6 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                        className="w-6 h-6 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-muted hover:text-ui-primary flex items-center justify-center transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                         title={`Increase (+${INTERFACE_SCALE_STEP}%)`}
                       >
                         <Plus className="w-3 h-3" />
@@ -711,7 +682,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         data-testid="settings-interface-scale-reset"
                         disabled={draftInterfaceScale === DEFAULT_INTERFACE_SCALE}
                         onClick={() => commitInterfaceScale(DEFAULT_INTERFACE_SCALE)}
-                        className="h-6 px-2 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
+                        className="h-6 px-2 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[11px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed"
                         title="Reset Interface Size to 100%"
                       >
                         Reset
@@ -719,7 +690,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </div>
                   </div>
 
-                  <div className="bg-[#161616] rounded p-3 space-y-2.5">
+                  <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3 space-y-2.5">
                     <div className="space-y-1">
                       <input
                         type="range"
@@ -760,7 +731,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         }}
                         className="w-full"
                       />
-                      <div className="flex items-center justify-between text-[10px] font-mono text-[#8a8a8a]">
+                      <div className="flex items-center justify-between text-[10px] font-ui-mono tabular-nums text-ui-muted">
                         <span>{MIN_INTERFACE_SCALE}%</span>
                         <span>{DEFAULT_INTERFACE_SCALE}%</span>
                         <span>{MAX_INTERFACE_SCALE}%</span>
@@ -776,10 +747,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             type="button"
                             data-testid={`settings-interface-scale-preset-${preset}`}
                             onClick={() => commitInterfaceScale(preset)}
-                            className={`py-1 rounded font-mono text-[11px] transition-colors cursor-pointer ${
+                            className={`py-1 rounded-ui-sm font-ui-mono tabular-nums text-[11px] transition-colors cursor-pointer border ${
                               isSelected
-                                ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                                : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60'
+                                ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                                : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                             }`}
                           >
                             {preset}%
@@ -791,7 +762,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="text-xs font-medium text-[#e5e5e5]">Artist Name</h3>
+                  <h3 className="text-xs font-medium text-ui-primary">Artist Name</h3>
                   <input
                     type="text"
                     value={localSettings.userName || ''}
@@ -802,15 +773,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       safeLocalStorageSetItem(NICKNAME_CUSTOMIZED_STORAGE_KEY, val.trim() ? '1' : '0', 'artist name flag');
                     }}
                     placeholder="Artist"
-                    className="w-full bg-[#161616] px-3 py-1.5 rounded text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/50"
+                    className="w-full bg-ui-input border border-ui-default px-3 py-1.5 rounded-ui-sm text-xs text-ui-primary placeholder:text-ui-muted/60"
                   />
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="text-xs font-medium text-[#e5e5e5]">Viewport Overlays</h3>
-                  <div className="space-y-1 bg-[#161616] rounded p-2.5">
+                  <h3 className="text-xs font-medium text-ui-primary">Viewport Overlays</h3>
+                  <div className="space-y-1 bg-ui-header border border-ui-subtle rounded-ui-md p-2.5">
                     <label className="flex items-center justify-between py-1 cursor-pointer">
-                      <span className="text-xs text-[#e5e5e5]">Transparency Checkerboard</span>
+                      <span className="text-xs text-ui-primary">Transparency Checkerboard</span>
                       <input
                         type="checkbox"
                         checked={localSettings.showCheckerboard}
@@ -818,7 +789,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </label>
                     <label className="flex items-center justify-between py-1 cursor-pointer">
-                      <span className="text-xs text-[#e5e5e5]">Cursor Coordinates</span>
+                      <span className="text-xs text-ui-primary">Cursor Coordinates</span>
                       <input
                         type="checkbox"
                         checked={localSettings.showCursorCoordinates}
@@ -826,7 +797,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       />
                     </label>
                     <label className="flex items-center justify-between py-1 cursor-pointer">
-                      <span className="text-xs text-[#e5e5e5]">Stylus Pressure Readout</span>
+                      <span className="text-xs text-ui-primary">Stylus Pressure Readout</span>
                       <input
                         type="checkbox"
                         checked={localSettings.showPressureInStatusBar}
@@ -841,35 +812,35 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
             {activeTab === 'canvas' && (
               <>
                 <section className="space-y-2">
-                  <h3 className="text-xs font-medium text-[#e5e5e5]">Default Dimensions</h3>
+                  <h3 className="text-xs font-medium text-ui-primary">Default Dimensions</h3>
                   <div className="grid grid-cols-2 gap-2.5">
                     <div className="space-y-1">
-                      <label className="text-[11px] text-[#8a8a8a]">Width (px)</label>
+                      <label className="text-[11px] text-ui-muted">Width (px)</label>
                       <input
                         type="number"
                         min="64"
                         max="16384"
                         value={localSettings.defaultWidth}
                         onChange={(e) => handleChange('defaultWidth', Number(e.target.value))}
-                        className="w-full bg-[#161616] px-2.5 py-1.5 rounded font-mono text-xs text-[#e5e5e5]"
+                        className="w-full bg-ui-input border border-ui-default px-2.5 py-1.5 rounded-ui-sm font-ui-mono tabular-nums text-xs text-ui-primary"
                       />
                     </div>
                     <div className="space-y-1">
-                      <label className="text-[11px] text-[#8a8a8a]">Height (px)</label>
+                      <label className="text-[11px] text-ui-muted">Height (px)</label>
                       <input
                         type="number"
                         min="64"
                         max="16384"
                         value={localSettings.defaultHeight}
                         onChange={(e) => handleChange('defaultHeight', Number(e.target.value))}
-                        className="w-full bg-[#161616] px-2.5 py-1.5 rounded font-mono text-xs text-[#e5e5e5]"
+                        className="w-full bg-ui-input border border-ui-default px-2.5 py-1.5 rounded-ui-sm font-ui-mono tabular-nums text-xs text-ui-primary"
                       />
                     </div>
                   </div>
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="text-xs font-medium text-[#e5e5e5]">Resolution (DPI)</h3>
+                  <h3 className="text-xs font-medium text-ui-primary">Resolution (DPI)</h3>
                   <div className="grid grid-cols-6 gap-1.5">
                     {DPI_PRESETS.map((p) => {
                       const selected = localSettings.defaultDpi === p.dpi;
@@ -878,10 +849,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           key={p.dpi}
                           type="button"
                           onClick={() => handleChange('defaultDpi', p.dpi)}
-                          className={`py-1.5 rounded font-mono text-xs cursor-pointer transition-colors ${
+                          className={`py-1.5 rounded-ui-sm font-ui-mono tabular-nums text-xs cursor-pointer transition-colors border ${
                             selected
-                              ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                              : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                              ? 'bg-ui-control-active text-ui-primary border-ui-accent-border font-medium'
+                              : 'bg-ui-header text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                           }`}
                         >
                           {p.dpi}
@@ -892,7 +863,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="text-xs font-medium text-[#e5e5e5]">Color Mode</h3>
+                  <h3 className="text-xs font-medium text-ui-primary">Color Mode</h3>
                   <div className="grid grid-cols-3 gap-1.5">
                     {(['color', 'grayscale', 'monochrome'] as CanvasColorMode[]).map((mode) => {
                       const selected = localSettings.defaultColorMode === mode;
@@ -901,10 +872,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           key={mode}
                           type="button"
                           onClick={() => handleChange('defaultColorMode', mode)}
-                          className={`p-2 rounded text-left capitalize cursor-pointer transition-colors ${
+                          className={`p-2 rounded-ui-sm text-left capitalize cursor-pointer transition-colors border ${
                             selected
-                              ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                              : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                              ? 'bg-ui-control-active text-ui-primary border-ui-accent-border font-medium'
+                              : 'bg-ui-header text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                           }`}
                         >
                           {mode}
@@ -914,17 +885,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   </div>
                 </section>
 
-                <section className="p-3 rounded bg-[#161616] flex items-center justify-between gap-3">
+                <section className="p-3 rounded-ui-md bg-ui-header border border-ui-subtle flex items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-xs font-medium text-[#e5e5e5]">RAM, GPU & Scratch Disk</h3>
-                    <p className="text-[11px] text-[#8a8a8a]">
+                    <h3 className="text-xs font-medium text-ui-primary">RAM, GPU & Scratch Disk</h3>
+                    <p className="text-[11px] text-ui-muted tabular-nums">
                       Configure RAM allocation ({localSettings.tileMemoryBudgetMb || 1024} MB), GPU adapter, and rendering optimization
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={() => setActiveTab('performance')}
-                    className="px-2.5 py-1.5 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[11px] text-[#e5e5e5] font-medium shrink-0 cursor-pointer transition-colors"
+                    className="px-2.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-[11px] text-ui-primary font-medium shrink-0 cursor-pointer transition-colors"
                   >
                     Open Performance
                   </button>
@@ -948,10 +919,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-5">
                 <div className="flex items-center justify-between gap-3">
                   <div>
-                    <h3 className="text-xs font-medium text-[#e5e5e5]">
+                    <h3 className="text-xs font-medium text-ui-primary">
                       Collaborative Drawing (WebRTC P2P)
                     </h3>
-                    <p className="text-[11px] text-[#8a8a8a]">
+                    <p className="text-[11px] text-ui-muted">
                       Configure your display nickname and optional custom signaling or TURN relay servers for P2P rooms
                     </p>
                   </div>
@@ -959,7 +930,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     type="button"
                     data-testid="settings-collab-reset-btn"
                     onClick={handleResetCollaboration}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer shrink-0"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[11px] text-ui-secondary hover:text-ui-primary cursor-pointer shrink-0 transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>Reset</span>
@@ -967,7 +938,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 <section className="space-y-2">
-                  <h4 className="text-xs font-medium text-[#e5e5e5]">Artist Nickname</h4>
+                  <h4 className="text-xs font-medium text-ui-primary">Artist Nickname</h4>
                   <input
                     type="text"
                     data-testid="settings-collab-nickname"
@@ -984,15 +955,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     }}
                     maxLength={40}
                     placeholder="Artist"
-                    className="w-full bg-[#161616] px-3 py-1.5 rounded text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/50"
+                    className="w-full bg-ui-input border border-ui-default px-3 py-1.5 rounded-ui-sm text-xs text-ui-primary placeholder:text-ui-muted/60"
                   />
-                  <p className="text-[10px] text-[#8a8a8a]">
+                  <p className="text-[10px] text-ui-muted">
                     Shown to other artists on live cursors, participant lists, and owned layers.
                   </p>
                 </section>
 
                 <section className="space-y-2">
-                  <h4 className="text-xs font-medium text-[#e5e5e5]">
+                  <h4 className="text-xs font-medium text-ui-primary">
                     Custom Signaling Server URL (Optional)
                   </h4>
                   <input
@@ -1001,16 +972,16 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     value={localSettings.collabSignalingUrl || ''}
                     onChange={(e) => handleChange('collabSignalingUrl', e.target.value)}
                     placeholder="wss://your-worker.workers.dev/signal (leave blank for built-in free relays)"
-                    className="w-full bg-[#161616] px-3 py-1.5 rounded font-mono text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/50"
+                    className="w-full bg-ui-input border border-ui-default px-3 py-1.5 rounded-ui-sm font-ui-mono text-xs text-ui-primary placeholder:text-ui-muted/60"
                   />
                   {localSettings.collabSignalingUrl.trim() &&
                     !/^(wss?|https?):\/\//i.test(localSettings.collabSignalingUrl.trim()) && (
-                      <p className="text-[10px] text-amber-400">
-                        Signaling URL should start with <code className="font-mono">wss://</code> or{' '}
-                        <code className="font-mono">https://</code>.
+                      <p className="text-[10px] text-ui-warning">
+                        Signaling URL should start with <code className="font-ui-mono">wss://</code> or{' '}
+                        <code className="font-ui-mono">https://</code>.
                       </p>
                     )}
-                  <p className="text-[10px] text-[#8a8a8a] leading-relaxed">
+                  <p className="text-[10px] text-ui-muted leading-relaxed">
                     Leave blank to use Ink Studio&apos;s built-in free multi-relay signaling. Only
                     tiny SDP/ICE handshakes pass through signaling — all brush strokes and tiles
                     travel directly peer-to-peer.
@@ -1019,64 +990,64 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <section className="space-y-2.5">
                   <div>
-                    <h4 className="text-xs font-medium text-[#e5e5e5]">
+                    <h4 className="text-xs font-medium text-ui-primary">
                       Optional TURN Server (Strict NAT / Firewall)
                     </h4>
-                    <p className="text-[10px] text-[#8a8a8a] mt-0.5">
+                    <p className="text-[10px] text-ui-muted mt-0.5">
                       Only required when direct P2P hole-punching is blocked by symmetric NAT or
                       corporate firewalls.
                     </p>
                   </div>
 
-                  <div className="space-y-2 bg-[#161616] rounded p-3">
+                  <div className="space-y-2 bg-ui-header border border-ui-subtle rounded-ui-md p-3">
                     <div className="space-y-1">
-                      <label className="text-[11px] text-[#8a8a8a] block">TURN Server URL</label>
+                      <label className="text-[11px] text-ui-muted block">TURN Server URL</label>
                       <input
                         type="text"
                         data-testid="settings-collab-turn-url"
                         value={localSettings.collabTurnUrl || ''}
                         onChange={(e) => handleChange('collabTurnUrl', e.target.value)}
                         placeholder="turns:turn.example.com:5349"
-                        className="w-full bg-[#202020] px-2.5 py-1.5 rounded font-mono text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/50"
+                        className="w-full bg-ui-input border border-ui-default px-2.5 py-1.5 rounded-ui-sm font-ui-mono text-xs text-ui-primary placeholder:text-ui-muted/60"
                       />
                       {localSettings.collabTurnUrl.trim() &&
                         !/^turns?:/i.test(localSettings.collabTurnUrl.trim()) && (
-                          <p className="text-[10px] text-amber-400">
-                            TURN URL must start with <code className="font-mono">turn:</code> or{' '}
-                            <code className="font-mono">turns:</code>.
+                          <p className="text-[10px] text-ui-warning">
+                            TURN URL must start with <code className="font-ui-mono">turn:</code> or{' '}
+                            <code className="font-ui-mono">turns:</code>.
                           </p>
                         )}
                     </div>
 
                     <div className="grid grid-cols-2 gap-2.5">
                       <div className="space-y-1">
-                        <label className="text-[11px] text-[#8a8a8a] block">TURN Username</label>
+                        <label className="text-[11px] text-ui-muted block">TURN Username</label>
                         <input
                           type="text"
                           data-testid="settings-collab-turn-username"
                           value={localSettings.collabTurnUsername || ''}
                           onChange={(e) => handleChange('collabTurnUsername', e.target.value)}
                           placeholder="Optional username"
-                          className="w-full bg-[#202020] px-2.5 py-1.5 rounded text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/50"
+                          className="w-full bg-ui-input border border-ui-default px-2.5 py-1.5 rounded-ui-sm text-xs text-ui-primary placeholder:text-ui-muted/60"
                         />
                       </div>
                       <div className="space-y-1">
-                        <label className="text-[11px] text-[#8a8a8a] block">TURN Credential</label>
+                        <label className="text-[11px] text-ui-muted block">TURN Credential</label>
                         <input
                           type="password"
                           data-testid="settings-collab-turn-credential"
                           value={localSettings.collabTurnCredential || ''}
                           onChange={(e) => handleChange('collabTurnCredential', e.target.value)}
                           placeholder="Optional password / token"
-                          className="w-full bg-[#202020] px-2.5 py-1.5 rounded text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/50"
+                          className="w-full bg-ui-input border border-ui-default px-2.5 py-1.5 rounded-ui-sm text-xs text-ui-primary placeholder:text-ui-muted/60"
                         />
                       </div>
                     </div>
                   </div>
                 </section>
 
-                <div className="rounded bg-[#161616] p-3 flex items-start gap-2.5 text-[11px] text-[#8a8a8a]">
-                  <Shield className="w-3.5 h-3.5 text-[#8a8a8a] shrink-0 mt-0.5" />
+                <div className="rounded-ui-md bg-ui-header border border-ui-subtle p-3 flex items-start gap-2.5 text-[11px] text-ui-muted">
+                  <Shield className="w-3.5 h-3.5 text-ui-icon-muted shrink-0 mt-0.5" />
                   <p className="leading-relaxed">
                     Free public Google and Cloudflare STUN servers are included automatically for
                     direct WebRTC P2P connections across PC and Android tablets.
@@ -1094,8 +1065,8 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
                 <section className="space-y-2">
                   <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-medium text-[#e5e5e5]">Default Stabilization</h3>
-                    <span className="font-mono text-xs text-[#e5e5e5]">
+                    <h3 className="text-xs font-medium text-ui-primary">Default Stabilization</h3>
+                    <span className="font-ui-mono tabular-nums text-xs text-ui-primary">
                       {localSettings.defaultStabilization}
                     </span>
                   </div>
@@ -1109,9 +1080,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   />
                 </section>
 
-                <section className="space-y-1 bg-[#161616] rounded p-2.5">
+                <section className="space-y-1 bg-ui-header border border-ui-subtle rounded-ui-md p-2.5">
                   <label className="flex items-center justify-between py-1 cursor-pointer">
-                    <span className="text-xs text-[#e5e5e5]">Stylus Pressure Sensitivity</span>
+                    <span className="text-xs text-ui-primary">Stylus Pressure Sensitivity</span>
                     <input
                       type="checkbox"
                       checked={localSettings.usePressureByDefault}
@@ -1119,19 +1090,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between py-1 cursor-pointer">
-                    <span className="text-xs text-[#e5e5e5]">Bezier Curve Smoothing</span>
+                    <span className="text-xs text-ui-primary">Bezier Curve Smoothing</span>
                     <input
                       type="checkbox"
                       checked={localSettings.smoothingEnabled}
                       onChange={(e) => handleChange('smoothingEnabled', e.target.checked)}
                     />
                   </label>
-                  <label className="flex items-start justify-between gap-3 py-1.5 pt-2 mt-1 border-t border-[#262626] cursor-pointer">
+                  <label className="flex items-start justify-between gap-3 py-1.5 pt-2 mt-1 border-t border-ui-subtle cursor-pointer">
                     <div className="min-w-0">
-                      <div className="text-xs text-[#e5e5e5]">
+                      <div className="text-xs text-ui-primary">
                         QuickShape (Hold Pen to Snap Shape)
                       </div>
-                      <p className="text-[10px] text-[#8a8a8a] leading-relaxed mt-0.5">
+                      <p className="text-[10px] text-ui-muted leading-relaxed mt-0.5">
                         Hold the stylus still (~350 ms) at the end of a freehand stroke to snap it
                         into a smooth line, arc, circle, ellipse, triangle, or rectangle, then drag
                         handles or corners before lifting.
@@ -1148,7 +1119,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="text-xs font-medium text-[#e5e5e5]">Undo History Limit</h3>
+                  <h3 className="text-xs font-medium text-ui-primary">Undo History Limit</h3>
                   <div className="grid grid-cols-4 gap-1.5">
                     {[25, 50, 75, 100].map((steps) => {
                       const selected = localSettings.maxHistorySteps === steps;
@@ -1157,10 +1128,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                           key={steps}
                           type="button"
                           onClick={() => handleChange('maxHistorySteps', steps)}
-                          className={`py-1.5 rounded font-mono text-xs cursor-pointer transition-colors ${
+                          className={`py-1.5 rounded-ui-sm font-ui-mono tabular-nums text-xs cursor-pointer transition-colors border ${
                             selected
-                              ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                              : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                              ? 'bg-ui-control-active text-ui-primary border-ui-accent-border font-medium'
+                              : 'bg-ui-header text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                           }`}
                         >
                           {steps}
@@ -1176,19 +1147,19 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-3">
                 <div className="flex items-center gap-2">
                   <div className="relative flex-1">
-                    <Search className="w-3.5 h-3.5 text-[#8a8a8a] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <Search className="w-3.5 h-3.5 text-ui-icon-muted absolute left-2.5 top-1/2 -translate-y-1/2" />
                     <input
                       type="text"
                       placeholder="Search commands or keys..."
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
-                      className="w-full bg-[#161616] rounded pl-8 pr-3 py-1.5 text-xs text-[#e5e5e5] placeholder-[#8a8a8a]"
+                      className="w-full bg-ui-input border border-ui-default rounded-ui-sm pl-8 pr-3 py-1.5 text-xs text-ui-primary placeholder:text-ui-muted"
                     />
                   </div>
                   <button
                     type="button"
                     onClick={handleResetAllShortcuts}
-                    className="flex items-center gap-1 px-2.5 py-1.5 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer shrink-0"
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[11px] text-ui-secondary hover:text-ui-primary cursor-pointer shrink-0 transition-colors"
                     title="Reset all keybindings to defaults"
                   >
                     <RotateCcw className="w-3 h-3" />
@@ -1206,10 +1177,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         type="button"
                         data-testid={`settings-shortcut-cat-${cat}`}
                         onClick={() => setSelectedCategory(cat)}
-                        className={`px-2.5 py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                        className={`px-2.5 py-1 rounded-ui-sm text-[11px] transition-colors cursor-pointer border ${
                           active
-                            ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                            : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                            ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                            : 'bg-ui-header text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                         }`}
                       >
                         {cat}
@@ -1222,9 +1193,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 {recordingCommandId ? (
                   <div
                     data-testid="settings-shortcut-recording-bar"
-                    className="px-2.5 py-2 rounded bg-[var(--accent-subtle)] border border-[var(--accent-border)] flex items-center justify-between gap-2 text-[11px]"
+                    className="px-2.5 py-2 rounded-ui-sm bg-ui-accent-subtle border border-ui-accent-border flex items-center justify-between gap-2 text-[11px]"
                   >
-                    <div className="text-[#e5e5e5] min-w-0 truncate">
+                    <div className="text-ui-primary min-w-0 truncate">
                       Recording shortcut — press any key combo with Ctrl, {osKeyLabel}, Shift, or Alt
                       (Esc to cancel)
                     </div>
@@ -1233,10 +1204,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       data-testid="shortcut-record-os-toggle"
                       aria-pressed={recordWithOsModifier}
                       onClick={() => setRecordWithOsModifier((v) => !v)}
-                      className={`px-2 py-0.5 rounded font-mono text-[10px] shrink-0 cursor-pointer border transition-colors ${
+                      className={`px-2 py-0.5 rounded-ui-xs font-ui-mono text-[10px] shrink-0 cursor-pointer border transition-colors ${
                         recordWithOsModifier
-                          ? 'bg-[var(--accent)] text-[var(--accent-contrast)] border-transparent font-semibold'
-                          : 'bg-[#161616] text-[#d4d4d4] border-white/[0.14] hover:bg-[#2c2c2c]'
+                          ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-semibold'
+                          : 'bg-ui-input text-ui-secondary border-ui-default hover:bg-ui-control-hover hover:text-ui-primary'
                       }`}
                       title={`Combine the next key press with the ${osKeyLabel} (OS) modifier key`}
                     >
@@ -1244,21 +1215,21 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     </button>
                   </div>
                 ) : (
-                  <div className="text-[10px] text-[#8a8a8a] px-0.5">
-                    Click any key badge to rebind. Supports <span className="font-mono text-[#b5b5b5]">Ctrl</span>,{' '}
-                    <span className="font-mono text-[#b5b5b5]">{osKeyLabel} (OS)</span>,{' '}
-                    <span className="font-mono text-[#b5b5b5]">Shift</span>, and{' '}
-                    <span className="font-mono text-[#b5b5b5]">Alt</span> — including direct shortcuts for custom sub tools &amp; groups.
+                  <div className="text-[10px] text-ui-muted px-0.5">
+                    Click any key badge to rebind. Supports <span className="font-ui-mono text-ui-secondary">Ctrl</span>,{' '}
+                    <span className="font-ui-mono text-ui-secondary">{osKeyLabel} (OS)</span>,{' '}
+                    <span className="font-ui-mono text-ui-secondary">Shift</span>, and{' '}
+                    <span className="font-ui-mono text-ui-secondary">Alt</span> — including direct shortcuts for custom sub tools &amp; groups.
                   </div>
                 )}
 
                 {/* Conflict Resolution Banner */}
                 {pendingConflict && (
-                  <div className="p-2.5 rounded bg-amber-500/10 border border-amber-500/40 flex items-center justify-between gap-2 text-[11px]">
-                    <div className="flex items-center gap-2 text-amber-200">
-                      <AlertTriangle className="w-4 h-4 shrink-0 text-amber-400" />
+                  <div className="p-2.5 rounded-ui-sm bg-ui-warning/15 border border-ui-warning/40 flex items-center justify-between gap-2 text-[11px]">
+                    <div className="flex items-center gap-2 text-ui-warning">
+                      <AlertTriangle className="w-4 h-4 shrink-0 text-ui-warning" />
                       <span>
-                        <strong className="font-mono">
+                        <strong className="font-ui-mono">
                           {formatShortcutLabel(pendingConflict.shortcut)}
                         </strong>{' '}
                         conflicts with{' '}
@@ -1272,14 +1243,14 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                       <button
                         type="button"
                         onClick={handleConfirmConflictReplace}
-                        className="px-2 py-1 rounded bg-amber-500 text-black font-medium cursor-pointer"
+                        className="px-2 py-1 rounded-ui-xs bg-ui-accent text-ui-accent-contrast hover:opacity-90 font-medium cursor-pointer"
                       >
                         Replace
                       </button>
                       <button
                         type="button"
                         onClick={() => setPendingConflict(null)}
-                        className="px-2 py-1 rounded bg-[#161616] text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer"
+                        className="px-2 py-1 rounded-ui-xs bg-ui-control text-ui-primary hover:bg-ui-control-hover border border-ui-default cursor-pointer"
                       >
                         Cancel
                       </button>
@@ -1298,29 +1269,29 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     return (
                       <div
                         key={cmd.id}
-                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded hover:bg-[#2c2c2c]/50"
+                        className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ui-sm hover:bg-ui-control-hover/60"
                       >
                         <div className="min-w-0">
                           <div className="flex items-center gap-1.5">
-                            <span className="text-xs text-[#e5e5e5] truncate">{cmd.label}</span>
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#161616] text-[#8a8a8a]">
+                            <span className="text-xs text-ui-primary truncate">{cmd.label}</span>
+                            <span className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-header border border-ui-subtle text-ui-muted">
                               {cmd.category}
                             </span>
                             {cmd.groupBadge && (
-                              <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#262626] text-[#b5b5b5] shrink-0">
+                              <span className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-control text-ui-secondary shrink-0">
                                 {cmd.groupBadge}
                               </span>
                             )}
                             {cmd.springLoaded && (
                               <span
-                                className="text-[9px] px-1.5 py-0.5 rounded bg-[var(--accent-subtle)] text-[var(--accent)]"
+                                className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-accent-subtle text-ui-accent"
                                 title="Hold key > 250ms to temporarily activate and revert on release"
                               >
                                 Hold
                               </span>
                             )}
                           </div>
-                          <div className="text-[10px] text-[#8a8a8a] truncate">
+                          <div className="text-[10px] text-ui-muted truncate">
                             {cmd.description}
                           </div>
                         </div>
@@ -1334,12 +1305,12 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               setRecordWithOsModifier(false);
                               setRecordingCommandId(isRecording ? null : cmd.id);
                             }}
-                            className={`px-2 py-1 rounded font-mono text-[10px] min-w-[84px] text-center transition-colors cursor-pointer ${
+                            className={`px-2 py-1 rounded-ui-xs font-ui-mono text-[10px] min-w-[84px] text-center transition-colors cursor-pointer border ${
                               isRecording
-                                ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-semibold'
+                                ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-semibold'
                                 : activeKey
-                                ? 'bg-[#161616] text-[#e5e5e5] hover:bg-[#2c2c2c]'
-                                : 'bg-[#161616] text-[#8a8a8a] italic hover:bg-[#2c2c2c]'
+                                ? 'bg-ui-input text-ui-primary border-ui-default hover:bg-ui-control-hover'
+                                : 'bg-ui-input text-ui-muted border-ui-subtle italic hover:bg-ui-control-hover'
                             }`}
                             title="Click and press a key combination to rebind"
                           >
@@ -1349,7 +1320,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleClearSingleShortcut(cmd.id)}
-                              className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#161616] cursor-pointer"
+                              className="w-6 h-6 rounded-ui-xs flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
                               title="Unbind shortcut"
                             >
                               <X className="w-3 h-3" />
@@ -1359,7 +1330,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                             <button
                               type="button"
                               onClick={() => handleResetSingleShortcut(cmd.id)}
-                              className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#161616] cursor-pointer"
+                              className="w-6 h-6 rounded-ui-xs flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer"
                               title={`Reset to default (${formatShortcutLabel(cmd.defaultShortcut)})`}
                             >
                               <RotateCcw className="w-3 h-3" />
@@ -1377,15 +1348,15 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
               <div className="space-y-4">
                 <div className="flex items-center justify-between">
                   <div>
-                    <h3 className="text-xs font-medium text-[#e5e5e5]">Modifier Key Settings</h3>
-                    <p className="text-[11px] text-[#8a8a8a]">
+                    <h3 className="text-xs font-medium text-ui-primary">Modifier Key Settings</h3>
+                    <p className="text-[11px] text-ui-muted">
                       Configure hold-to-act keys, mouse buttons, stylus barrel buttons, and scroll wheel
                     </p>
                   </div>
                   <button
                     type="button"
                     onClick={handleResetModifiers}
-                    className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+                    className="flex items-center gap-1 px-2.5 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[11px] text-ui-secondary hover:text-ui-primary cursor-pointer transition-colors"
                   >
                     <RotateCcw className="w-3 h-3" />
                     <span>Reset</span>
@@ -1393,17 +1364,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 </div>
 
                 {/* Mouse Wheel */}
-                <div className="flex items-center justify-between gap-3 px-3 py-2 rounded bg-[#161616]">
+                <div className="flex items-center justify-between gap-3 px-3 py-2 rounded-ui-md bg-ui-header border border-ui-subtle">
                   <div>
-                    <div className="text-xs text-[#e5e5e5] font-medium">Mouse Wheel</div>
-                    <div className="text-[10px] text-[#8a8a8a]">
+                    <div className="text-xs text-ui-primary font-medium">Mouse Wheel</div>
+                    <div className="text-[10px] text-ui-muted">
                       Action when scrolling wheel over the canvas viewport
                     </div>
                   </div>
                   <select
                     value={localSettings.modifierKeys.mouseWheel}
                     onChange={(e) => handleMouseWheelChange(e.target.value as MouseWheelAction)}
-                    className="bg-[#202020] text-[#e5e5e5] text-xs px-2.5 py-1.5 rounded border border-white/10 cursor-pointer"
+                    className="bg-ui-input text-ui-primary text-xs px-2.5 py-1.5 rounded-ui-sm border border-ui-default cursor-pointer"
                   >
                     {MOUSE_WHEEL_OPTIONS.map((opt) => (
                       <option key={opt.value} value={opt.value}>
@@ -1418,18 +1389,18 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                   {MODIFIER_SLOTS.map(({ slot, label, desc }) => (
                     <div
                       key={slot}
-                      className="flex items-center justify-between gap-3 px-3 py-2 rounded bg-[#161616]"
+                      className="flex items-center justify-between gap-3 px-3 py-2 rounded-ui-md bg-ui-header border border-ui-subtle"
                     >
                       <div className="min-w-0">
-                        <div className="text-xs text-[#e5e5e5] font-mono">{label}</div>
-                        <div className="text-[10px] text-[#8a8a8a] truncate">{desc}</div>
+                        <div className="text-xs text-ui-primary font-ui-mono">{label}</div>
+                        <div className="text-[10px] text-ui-muted truncate">{desc}</div>
                       </div>
                       <select
                         value={localSettings.modifierKeys[slot]}
                         onChange={(e) =>
                           handleModifierSlotChange(slot, e.target.value as ModifierAction)
                         }
-                        className="bg-[#202020] text-[#e5e5e5] text-xs px-2.5 py-1.5 rounded border border-white/10 cursor-pointer shrink-0"
+                        className="bg-ui-input text-ui-primary text-xs px-2.5 py-1.5 rounded-ui-sm border border-ui-default cursor-pointer shrink-0"
                       >
                         {MODIFIER_ACTION_OPTIONS.map((opt) => (
                           <option key={opt.value} value={opt.value}>
@@ -1445,20 +1416,20 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
 
             {activeTab === 'about' && (
               <div className="space-y-4">
-                <div className="p-4 rounded bg-[#161616] flex items-center gap-3.5">
+                <div className="p-4 rounded-ui-md bg-ui-header border border-ui-subtle flex items-center gap-3.5">
                   <img
                     src="/app-icon.png"
                     alt="Ink Studio"
                     className="w-10 h-10 object-contain shrink-0"
                   />
                   <div>
-                    <h2 className="text-sm font-semibold text-[#e5e5e5]">Ink Studio</h2>
-                    <p className="text-[11px] font-mono text-[#8a8a8a]">
+                    <h2 className="text-sm font-semibold text-ui-primary">Ink Studio</h2>
+                    <p className="text-[11px] font-ui-mono tabular-nums text-ui-muted">
                       v{runtimeAppVersion || APP_VERSION} · Collaborative Drawing Studio · by Sora
                     </p>
                   </div>
                 </div>
-                <p className="text-xs text-[#8a8a8a] leading-relaxed">
+                <p className="text-xs text-ui-muted leading-relaxed">
                   Collaborative Drawing Studio supporting layered PSD/CSP workflows, GPU tile compositing, stylus pressure dynamics, vector inking, and real-time multiplayer drawing.
                 </p>
 
@@ -1468,9 +1439,9 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                     getChangelogForVersion(activeVer) ?? getChangelogForVersion();
                   if (!changelogEntry) return null;
                   return (
-                    <section className="space-y-2 pt-2 border-t border-[#2c2c2c]">
+                    <section className="space-y-2 pt-2 border-t border-ui-subtle">
                       <div className="flex items-center justify-between">
-                        <h3 className="text-xs font-medium text-[#e5e5e5]">
+                        <h3 className="text-xs font-medium text-ui-primary tabular-nums">
                           What&apos;s New in v{changelogEntry.version}
                         </h3>
                       </div>
@@ -1480,17 +1451,17 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                 })()}
 
                 {isDesktopTauri && (
-                  <section className="space-y-2.5 pt-2 border-t border-[#2c2c2c]">
+                  <section className="space-y-2.5 pt-2 border-t border-ui-subtle">
                     <div>
-                      <h3 className="text-xs font-medium text-[#e5e5e5]">Updates</h3>
-                      <p className="text-[11px] text-[#8a8a8a]">
+                      <h3 className="text-xs font-medium text-ui-primary">Updates</h3>
+                      <p className="text-[11px] text-ui-muted">
                         Keep Ink Studio up to date with the latest desktop releases
                       </p>
                     </div>
 
-                    <div className="bg-[#161616] rounded p-3 space-y-3">
+                    <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3 space-y-3">
                       <label className="flex items-center justify-between py-0.5 cursor-pointer">
-                        <span className="text-xs text-[#e5e5e5]">
+                        <span className="text-xs text-ui-primary">
                           Automatically check for updates on startup
                         </span>
                         <input
@@ -1500,37 +1471,37 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                         />
                       </label>
 
-                      <div className="pt-2.5 border-t border-[#2c2c2c] flex items-center justify-between gap-3">
+                      <div className="pt-2.5 border-t border-ui-subtle flex items-center justify-between gap-3">
                         <div className="min-w-0 text-[11px]">
                           {updaterStatus === 'checking' && (
-                            <span className="text-[#8a8a8a]">Checking for updates...</span>
+                            <span className="text-ui-muted">Checking for updates...</span>
                           )}
                           {updaterStatus === 'up-to-date' && (
-                            <span className="text-emerald-400">Up to date</span>
+                            <span className="text-ui-success">Up to date</span>
                           )}
                           {updaterStatus === 'available' && availableUpdateVersion && (
-                            <span className="text-[var(--accent)] font-medium">
+                            <span className="text-ui-accent font-medium tabular-nums">
                               Update v{availableUpdateVersion} available
                             </span>
                           )}
                           {updaterStatus === 'downloading' && (
-                            <span className="text-[var(--accent)] font-mono">
+                            <span className="text-ui-accent font-ui-mono tabular-nums">
                               Downloading update... {updateProgressPercent}%
                             </span>
                           )}
                           {updaterStatus === 'ready' && (
-                            <span className="text-emerald-400">
+                            <span className="text-ui-success">
                               Update ready — restarting...
                             </span>
                           )}
                           {updaterStatus === 'error' && (
-                            <span className="text-red-400 break-words">
+                            <span className="text-ui-danger break-words">
                               {updateErrorMessage || 'Failed to check for updates'}
                             </span>
                           )}
                           {updaterStatus === 'idle' && (
-                            <span className="text-[#8a8a8a]">
-                              Current version: <span className="font-mono">v{runtimeAppVersion || APP_VERSION}</span>
+                            <span className="text-ui-muted">
+                              Current version: <span className="font-ui-mono tabular-nums">v{runtimeAppVersion || APP_VERSION}</span>
                             </span>
                           )}
                         </div>
@@ -1543,7 +1514,7 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                                 onClose();
                                 updaterService.openUpdateModal();
                               }}
-                              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 text-[11px] font-medium transition-opacity cursor-pointer"
+                              className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-[11px] font-medium transition-opacity cursor-pointer"
                             >
                               <ArrowDownToLine className="w-3 h-3" />
                               <span>
@@ -1560,10 +1531,10 @@ export const SettingsModal: React.FC<SettingsModalProps> = ({
                               updaterStatus === 'ready'
                             }
                             onClick={() => void updaterService.checkForUpdates({ silent: false })}
-                            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded bg-[#2c2c2c] hover:bg-[#383838] disabled:opacity-50 disabled:cursor-not-allowed text-[#e5e5e5] text-[11px] font-medium transition-colors cursor-pointer"
+                            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default disabled:opacity-50 disabled:cursor-not-allowed text-ui-primary text-[11px] font-medium transition-colors cursor-pointer"
                           >
                             {updaterStatus === 'checking' ? (
-                              <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                              <Loader2 className="w-3 h-3 animate-spin text-ui-accent" />
                             ) : (
                               <RefreshCw className="w-3 h-3" />
                             )}

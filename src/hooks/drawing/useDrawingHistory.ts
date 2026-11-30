@@ -24,12 +24,68 @@ import { multiplayerService } from '../../services/multiplayerService';
 import { recoveryService } from '../../services/recoveryService';
 import { renderVectorLayer } from '../../utils/vectorEngine';
 import { createCanvasThumbnail, formatTime, get2DContext } from '../../utils/canvasUtils';
+import { canEditLayer } from '../../utils/collabPermissions';
+import {
+  applyConflictAwareTileDeltas,
+  applySelectiveVectorStep,
+  markVectorStrokeDeleted,
+} from '../../utils/collabUndoUtils';
 import {
   ApplyLayerTreeDeltaFn,
   isBackgroundLayerId,
   LastStrokeEndState,
   PushHistoryStepFn,
 } from './types';
+
+function rerenderVectorStrokesToGrid(
+  targetLayerId: string,
+  strokes: VectorStroke[],
+  isMono: boolean,
+  dims: CanvasDimensions,
+  grid: SparseTileGrid
+): void {
+  grid.clearLayer(targetLayerId);
+  if (strokes.length === 0 || typeof document === 'undefined' || dims.width <= 0 || dims.height <= 0) {
+    return;
+  }
+  let minX = dims.width;
+  let minY = dims.height;
+  let maxX = 0;
+  let maxY = 0;
+  for (const st of strokes) {
+    if (st.deleted || !st.bounds) continue;
+    const pad = Math.ceil(Math.max(16, st.baseWidth || 10));
+    if (st.bounds.minX - pad < minX) minX = st.bounds.minX - pad;
+    if (st.bounds.minY - pad < minY) minY = st.bounds.minY - pad;
+    if (st.bounds.maxX + pad > maxX) maxX = st.bounds.maxX + pad;
+    if (st.bounds.maxY + pad > maxY) maxY = st.bounds.maxY + pad;
+  }
+  const vx = Math.max(0, Math.floor(minX));
+  const vy = Math.max(0, Math.floor(minY));
+  const vw = Math.max(0, Math.min(dims.width, Math.ceil(maxX)) - vx);
+  const vh = Math.max(0, Math.min(dims.height, Math.ceil(maxY)) - vy);
+  if (vw <= 0 || vh <= 0) return;
+
+  const tempVec = document.createElement('canvas');
+  tempVec.width = vw;
+  tempVec.height = vh;
+  const cCtx = get2DContext(tempVec);
+  if (cCtx) {
+    cCtx.save();
+    cCtx.translate(-vx, -vy);
+    renderVectorLayer(cCtx, strokes);
+    cCtx.restore();
+    const subData = cCtx.getImageData(0, 0, vw, vh);
+    grid.writeImageData(
+      targetLayerId,
+      subData,
+      vx,
+      vy,
+      isMono ? 'monochrome-1bit' : 'color-32bit'
+    );
+  }
+  releaseTemporaryCanvas(tempVec);
+}
 
 type IdleCallbackWindow = Window & {
   requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number;
@@ -59,6 +115,9 @@ export interface SelectiveUndoResult {
   layerId: string;
   tileDeltas?: TileDelta[];
   syncedRemotely?: boolean;
+  hadContestedTiles?: boolean;
+  preservedPeerEdits?: boolean;
+  conflictNotice?: string;
 }
 
 export interface UseDrawingHistoryResult {
@@ -78,6 +137,9 @@ export interface UseDrawingHistoryResult {
   selectiveUndo: (
     peerIdToUndo?: string | number,
     strokeIdToUndo?: string
+  ) => Promise<SelectiveUndoResult | null>;
+  selectiveRedo: (
+    peerIdToRedo?: string | number
   ) => Promise<SelectiveUndoResult | null>;
   clearCanvas: () => void;
   resetHistory: (targetDocumentId?: string) => void;
@@ -118,6 +180,9 @@ export function useDrawingHistory({
     : null;
   const historyRef = useRef<HistoryItem[]>(initialSession ? initialSession.history : []);
   const historyIndexRef = useRef<number>(initialSession ? initialSession.historyIndex : -1);
+  const localRedoStackRef = useRef<string[]>(
+    initialSession ? initialSession.localRedoStack : []
+  );
   const historyQueueRef = useRef<Promise<void>>(Promise.resolve());
   const inFlightHistoryOpsRef = useRef<number>(0);
   const pendingTargetIndexRef = useRef<number | null>(null);
@@ -142,17 +207,51 @@ export function useDrawingHistory({
     if (sess) {
       sess.history = historyRef.current;
       sess.historyIndex = historyIndexRef.current;
+      sess.localRedoStack = localRedoStackRef.current;
     }
   }, []);
 
   const syncHistoryState = useCallback(() => {
     const idx = historyIndexRef.current;
-    const len = historyRef.current.length;
+    const history = historyRef.current;
+    const len = history.length;
+
+    if (localRedoStackRef.current.length > 0) {
+      const undoneIds = new Set<string>();
+      for (let i = 0; i < len; i++) {
+        if (history[i].undone) undoneIds.add(history[i].id);
+      }
+      localRedoStackRef.current = localRedoStackRef.current.filter((id) => undoneIds.has(id));
+    }
+
+    const hasSelectiveState =
+      multiplayerService.isConnected() ||
+      localRedoStackRef.current.length > 0 ||
+      history.some((it) => Boolean(it.undone));
+
     setHistoryIndex(idx);
-    setCanUndo(idx > 0);
-    setCanRedo(idx >= 0 && idx < len - 1);
+    if (hasSelectiveState) {
+      let hasUndoableLocal = false;
+      for (let i = Math.min(idx, len - 1); i >= 1; i--) {
+        const it = history[i];
+        if (it.type !== 'initial' && !it.undone && (!it.peerId || it.peerId === 'local')) {
+          hasUndoableLocal = true;
+          break;
+        }
+      }
+      const hasForwardLocal =
+        idx >= 0 &&
+        idx < len - 1 &&
+        (!history[idx + 1]?.peerId || history[idx + 1]?.peerId === 'local');
+      setCanUndo(hasUndoableLocal);
+      setCanRedo(localRedoStackRef.current.length > 0 || hasForwardLocal);
+    } else {
+      setCanUndo(idx > 0);
+      setCanRedo(idx >= 0 && idx < len - 1);
+    }
+
     setHistoryList(
-      historyRef.current.map((item) => ({
+      history.map((item) => ({
         id: item.id,
         type: item.type,
         label: item.label,
@@ -160,6 +259,7 @@ export function useDrawingHistory({
         timeFormatted: item.timeFormatted,
         thumbnailUrl: item.thumbnailUrl,
         layerId: item.layerId,
+        ...(item.undone ? { undone: true } : {}),
       }))
     );
   }, []);
@@ -306,6 +406,15 @@ export function useDrawingHistory({
         }
       }
 
+      let tileRemoteEpochs: Record<string, number> | undefined;
+      if (hasDeltas && tileDeltas) {
+        tileRemoteEpochs = {};
+        for (let i = 0; i < tileDeltas.length; i++) {
+          const d = tileDeltas[i];
+          tileRemoteEpochs[d.key] = d.remoteEpoch ?? grid.getTileRemoteEpoch(d.key);
+        }
+      }
+
       const item: HistoryItem = {
         id: `hist-${now}-${Math.random().toString(36).substring(2, 7)}`,
         type: actionType,
@@ -319,6 +428,7 @@ export function useDrawingHistory({
         imageData: hasDeltas ? undefined : afterData || undefined,
         dirtyRect: effectiveDirtyRect,
         tileDeltas: hasDeltas ? tileDeltas : undefined,
+        tileRemoteEpochs,
         vectorStrokesDelta: vectorDelta,
         layerTreeDelta,
         peerId,
@@ -326,15 +436,29 @@ export function useDrawingHistory({
         isMaskEdit,
       };
 
-      const newHistory = historyRef.current.slice(0, historyIndexRef.current + 1);
-      newHistory.push(item);
+      const isRemoteStep = peerId !== undefined && peerId !== 'local';
+      let newHistory: HistoryItem[];
+      if (isRemoteStep) {
+        // Remote steps append without discarding the local user's collaborative redo stack
+        newHistory = [...historyRef.current, item];
+      } else {
+        localRedoStackRef.current = [];
+        const sliced = historyRef.current.slice(0, historyIndexRef.current + 1);
+        newHistory = sliced.filter(
+          (it) => !(it.undone && (!it.peerId || it.peerId === 'local'))
+        );
+        newHistory.push(item);
+      }
 
       const maxHistorySteps = Math.max(
         10,
         Math.min(200, performanceManager.getConfig().maxHistorySteps || 50)
       );
       while (newHistory.length > maxHistorySteps) {
-        newHistory.shift();
+        const evicted = newHistory.shift();
+        if (evicted && localRedoStackRef.current.length > 0) {
+          localRedoStackRef.current = localRedoStackRef.current.filter((id) => id !== evicted.id);
+        }
       }
 
       historyRef.current = newHistory;
@@ -482,9 +606,16 @@ export function useDrawingHistory({
           }
         }
         if (deltas && deltas.length > 0) {
-          grid.applyTileDeltas(deltas, direction);
           if (multiplayerService.isConnected()) {
-            multiplayerService.sendTileDeltas(deltas, grid, { force: true });
+            const res = applyConflictAwareTileDeltas(grid, deltas, direction, {
+              actionType: item.type,
+              recordedRemoteEpochs: item.tileRemoteEpochs,
+            });
+            if (res.appliedDeltas.length > 0) {
+              multiplayerService.sendTileDeltas(res.appliedDeltas, grid, { force: true });
+            }
+          } else {
+            grid.applyTileDeltas(deltas, direction);
           }
         }
         const liveLayerIds = new Set((layersRef.current ?? []).map((l) => l.id));
@@ -527,59 +658,29 @@ export function useDrawingHistory({
         targetLayer.vectorStrokes =
           direction === 'undo' ? item.vectorStrokesDelta.before : item.vectorStrokesDelta.after;
         const isMono = targetLayer.expressionColor === 'monochrome';
-        grid.clearLayer(targetLayerId);
-        if (targetLayer.vectorStrokes.length > 0) {
-          let minX = dims.width;
-          let minY = dims.height;
-          let maxX = 0;
-          let maxY = 0;
-          for (const st of targetLayer.vectorStrokes) {
-            if (st.deleted || !st.bounds) continue;
-            const pad = Math.ceil(Math.max(16, st.baseWidth || 10));
-            if (st.bounds.minX - pad < minX) minX = st.bounds.minX - pad;
-            if (st.bounds.minY - pad < minY) minY = st.bounds.minY - pad;
-            if (st.bounds.maxX + pad > maxX) maxX = st.bounds.maxX + pad;
-            if (st.bounds.maxY + pad > maxY) maxY = st.bounds.maxY + pad;
-          }
-          const vx = Math.max(0, Math.floor(minX));
-          const vy = Math.max(0, Math.floor(minY));
-          const vw = Math.max(0, Math.min(dims.width, Math.ceil(maxX)) - vx);
-          const vh = Math.max(0, Math.min(dims.height, Math.ceil(maxY)) - vy);
-          if (vw > 0 && vh > 0) {
-            const tempVec = document.createElement('canvas');
-            tempVec.width = vw;
-            tempVec.height = vh;
-            const cCtx = get2DContext(tempVec);
-            if (cCtx) {
-              cCtx.save();
-              cCtx.translate(-vx, -vy);
-              renderVectorLayer(cCtx, targetLayer.vectorStrokes);
-              cCtx.restore();
-              const subData = cCtx.getImageData(0, 0, vw, vh);
-              grid.writeImageData(
-                targetLayerId,
-                subData,
-                vx,
-                vy,
-                isMono ? 'monochrome-1bit' : 'color-32bit'
-              );
-            }
-            releaseTemporaryCanvas(tempVec);
-          }
-        }
+        rerenderVectorStrokesToGrid(targetLayerId, targetLayer.vectorStrokes, isMono, dims, grid);
         if (multiplayerService.isConnected()) {
           multiplayerService.sendLayerUpdate(targetLayerId, {
             vectorStrokes: targetLayer.vectorStrokes,
           });
         }
       } else if (deltas && deltas.length > 0) {
-        grid.applyTileDeltas(deltas, direction);
+        let appliedForThumbs: TileDelta[] = deltas;
         if (multiplayerService.isConnected()) {
-          multiplayerService.sendTileDeltas(deltas, grid, { force: true });
+          const res = applyConflictAwareTileDeltas(grid, deltas, direction, {
+            actionType: item.type,
+            recordedRemoteEpochs: item.tileRemoteEpochs,
+          });
+          appliedForThumbs = res.appliedDeltas;
+          if (res.appliedDeltas.length > 0) {
+            multiplayerService.sendTileDeltas(res.appliedDeltas, grid, { force: true });
+          }
+        } else {
+          grid.applyTileDeltas(deltas, direction);
         }
 
         const affectedLayerIds = new Set<string>();
-        for (const d of deltas) {
+        for (const d of appliedForThumbs) {
           affectedLayerIds.add(parseTileKey(d.key).layerId);
         }
         for (const lid of affectedLayerIds) {
@@ -775,28 +876,6 @@ export function useDrawingHistory({
     jumpToHistoryIndex(baseIndex - 1);
   }, [abortActiveStrokeRef, flushPendingHistoryTasks, isDrawingRef, jumpToHistoryIndex]);
 
-  const redo = useCallback(() => {
-    if (multiplayerService.isConnected() && multiplayerService.getLocalRole() === 'viewer') return;
-    flushPendingHistoryTasks();
-    if (isDrawingRef.current) {
-      abortActiveStrokeRef.current();
-    }
-    const baseIndex =
-      pendingTargetIndexRef.current !== null
-        ? pendingTargetIndexRef.current
-        : historyIndexRef.current;
-    if (baseIndex >= historyRef.current.length - 1) return;
-    const nextItem = historyRef.current[baseIndex + 1];
-    if (
-      multiplayerService.isConnected() &&
-      nextItem?.peerId !== undefined &&
-      nextItem.peerId !== 'local'
-    ) {
-      return;
-    }
-    jumpToHistoryIndex(baseIndex + 1);
-  }, [abortActiveStrokeRef, flushPendingHistoryTasks, isDrawingRef, jumpToHistoryIndex]);
-
   const selectiveUndo = useCallback(
     (
       peerIdToUndo?: string | number,
@@ -806,12 +885,24 @@ export function useDrawingHistory({
       if (isDrawingRef.current) {
         abortActiveStrokeRef.current();
       }
+      lastStrokeEndRef.current = null;
 
       let result: SelectiveUndoResult | null = null;
       const nextOp = historyQueueRef.current.then(async () => {
+        const isLocalUndo = !peerIdToUndo || peerIdToUndo === 'local';
+        if (
+          isLocalUndo &&
+          multiplayerService.isConnected() &&
+          multiplayerService.getLocalRole() === 'viewer'
+        ) {
+          return;
+        }
+
         const history = historyRef.current;
-        const currIdx = historyIndexRef.current;
-        if (currIdx <= 0 || history.length <= 1) return;
+        const currIdx = Math.min(historyIndexRef.current, history.length - 1);
+        const grid = activeTileGridRef.current;
+        const undoCache = activeUndoCacheRef.current;
+        const dims = dimensionsRef.current;
 
         let targetItemIdx = -1;
 
@@ -819,18 +910,18 @@ export function useDrawingHistory({
         if (strokeIdToUndo) {
           for (let i = currIdx; i >= 1; i--) {
             const item = history[i];
-            if (item.type !== 'initial' && item.strokeId === strokeIdToUndo) {
+            if (item.type !== 'initial' && !item.undone && item.strokeId === strokeIdToUndo) {
               targetItemIdx = i;
               break;
             }
           }
         }
 
-        // 2. Fallback to most recent matching peerId (or local actions where item.peerId is unset)
-        if (targetItemIdx === -1) {
+        // 2. Fallback to most recent active step matching peerId (only when no explicit strokeId was requested)
+        if (targetItemIdx === -1 && !strokeIdToUndo) {
           for (let i = currIdx; i >= 1; i--) {
             const item = history[i];
-            if (item.type === 'initial') continue;
+            if (item.type === 'initial' || item.undone) continue;
             if (
               !peerIdToUndo ||
               item.peerId === peerIdToUndo ||
@@ -842,28 +933,79 @@ export function useDrawingHistory({
           }
         }
 
+        // 3. Remote SELECTIVE_UNDO for a vector stroke not present in local history (e.g. late joiner)
+        if (targetItemIdx === -1 && strokeIdToUndo) {
+          const allLayers = layersRef.current ?? [];
+          for (let i = 0; i < allLayers.length; i++) {
+            const layer = allLayers[i];
+            if (layer.type !== 'vector' || !layer.vectorStrokes?.length) continue;
+            const marked = markVectorStrokeDeleted(layer.vectorStrokes, strokeIdToUndo);
+            if (marked.changed) {
+              layer.vectorStrokes = marked.nextStrokes;
+              const isMono = layer.expressionColor === 'monochrome';
+              rerenderVectorStrokesToGrid(layer.id, layer.vectorStrokes, isMono, dims, grid);
+              onUpdateLayerThumbnail(layer.id, true);
+              grid.notifyChange(true);
+              result = {
+                strokeId: strokeIdToUndo,
+                layerId: layer.id,
+                syncedRemotely: true,
+              };
+              return;
+            }
+          }
+          return;
+        }
+
         if (targetItemIdx === -1) return;
 
         const item = history[targetItemIdx];
         const targetLayerId = item.layerId || activeLayerId;
         const targetLayer = layersRef.current?.find((l) => l.id === targetLayerId);
-        const grid = activeTileGridRef.current;
-        const undoCache = activeUndoCacheRef.current;
-        const dims = dimensionsRef.current;
-        let resolvedDeltas: TileDelta[] | null = null;
+
+        if (isLocalUndo && multiplayerService.isConnected()) {
+          const myPeer = multiplayerService.getPeer();
+          const myRole = multiplayerService.getLocalRole();
+          if (myPeer) {
+            const perm = canEditLayer(targetLayer, myPeer.id, myRole);
+            if (!perm.allowed) {
+              result = {
+                strokeId: item.strokeId,
+                layerId: targetLayerId,
+                syncedRemotely: true,
+                conflictNotice: perm.reason || 'Layer is locked by its owner',
+              };
+              return;
+            }
+          }
+        }
+
+        let appliedDeltas: TileDelta[] | null = null;
         let syncedRemotely = false;
-        const isLocalUndo = !peerIdToUndo || peerIdToUndo === 'local';
+        let hadContestedTiles = false;
+        let preservedPeerEdits = false;
+        let conflictNotice: string | undefined;
 
         if (item.layerTreeDelta) {
-          resolvedDeltas = await undoCache.resolveDeltas(item);
-          if (resolvedDeltas && resolvedDeltas.length > 0) {
-            grid.applyTileDeltas(resolvedDeltas, 'undo');
-          }
+          const resolvedDeltas = await undoCache.resolveDeltas(item);
           const applied = onApplyLayerTreeDeltaRef?.current?.(item.layerTreeDelta, 'undo');
           if (applied) {
             layersRef.current = applied.nextLayers;
             if (applied.nextActiveLayerId !== null) {
               activeLayerIdRef.current = applied.nextActiveLayerId;
+            }
+          }
+          if (resolvedDeltas && resolvedDeltas.length > 0) {
+            const tileRes = applyConflictAwareTileDeltas(grid, resolvedDeltas, 'undo', {
+              actionType: item.type,
+              recordedRemoteEpochs: item.tileRemoteEpochs,
+            });
+            appliedDeltas = tileRes.appliedDeltas;
+            hadContestedTiles = tileRes.contestedTileCount > 0;
+            preservedPeerEdits = tileRes.preservedPeerEdits;
+            conflictNotice = tileRes.conflictNotice;
+            if (isLocalUndo && multiplayerService.isConnected() && tileRes.appliedDeltas.length > 0) {
+              multiplayerService.sendTileDeltas(tileRes.appliedDeltas, grid, { force: true });
             }
           }
           if (isLocalUndo && multiplayerService.isConnected()) {
@@ -893,58 +1035,51 @@ export function useDrawingHistory({
             }
           }
         } else if (item.vectorStrokesDelta && targetLayer) {
-          targetLayer.vectorStrokes = item.vectorStrokesDelta.before;
+          const vecRes = applySelectiveVectorStep(
+            targetLayer.vectorStrokes || [],
+            item.vectorStrokesDelta,
+            'undo',
+            strokeIdToUndo || item.strokeId
+          );
+          targetLayer.vectorStrokes = vecRes.nextStrokes;
           const isMono = targetLayer.expressionColor === 'monochrome';
-          grid.clearLayer(targetLayerId);
-          if (targetLayer.vectorStrokes.length > 0) {
-            let minX = dims.width;
-            let minY = dims.height;
-            let maxX = 0;
-            let maxY = 0;
-            for (const st of targetLayer.vectorStrokes) {
-              if (st.deleted || !st.bounds) continue;
-              const pad = Math.ceil(Math.max(16, st.baseWidth || 10));
-              if (st.bounds.minX - pad < minX) minX = st.bounds.minX - pad;
-              if (st.bounds.minY - pad < minY) minY = st.bounds.minY - pad;
-              if (st.bounds.maxX + pad > maxX) maxX = st.bounds.maxX + pad;
-              if (st.bounds.maxY + pad > maxY) maxY = st.bounds.maxY + pad;
-            }
-            const vx = Math.max(0, Math.floor(minX));
-            const vy = Math.max(0, Math.floor(minY));
-            const vw = Math.max(0, Math.min(dims.width, Math.ceil(maxX)) - vx);
-            const vh = Math.max(0, Math.min(dims.height, Math.ceil(maxY)) - vy);
-            if (vw > 0 && vh > 0) {
-              const tempVec = document.createElement('canvas');
-              tempVec.width = vw;
-              tempVec.height = vh;
-              const cCtx = get2DContext(tempVec);
-              if (cCtx) {
-                cCtx.save();
-                cCtx.translate(-vx, -vy);
-                renderVectorLayer(cCtx, targetLayer.vectorStrokes);
-                cCtx.restore();
-                const subData = cCtx.getImageData(0, 0, vw, vh);
-                grid.writeImageData(
-                  targetLayerId,
-                  subData,
-                  vx,
-                  vy,
-                  isMono ? 'monochrome-1bit' : 'color-32bit'
-                );
-              }
-              releaseTemporaryCanvas(tempVec);
-            }
-          }
+          rerenderVectorStrokesToGrid(targetLayerId, targetLayer.vectorStrokes, isMono, dims, grid);
           if (isLocalUndo && multiplayerService.isConnected()) {
-            multiplayerService.sendLayerUpdate(targetLayerId, {
-              vectorStrokes: targetLayer.vectorStrokes,
-            });
+            if (vecRes.broadcastMode === 'selective-undo' && vecRes.selectiveUndoStrokeId) {
+              multiplayerService.sendSelectiveUndo(vecRes.selectiveUndoStrokeId);
+            } else if (vecRes.broadcastMode === 'layer-update') {
+              multiplayerService.sendLayerUpdate(targetLayerId, {
+                vectorStrokes: targetLayer.vectorStrokes,
+              });
+            }
             syncedRemotely = true;
           }
         } else {
-          resolvedDeltas = await undoCache.resolveDeltas(item);
+          const resolvedDeltas = await undoCache.resolveDeltas(item);
           if (resolvedDeltas && resolvedDeltas.length > 0) {
-            grid.applyTileDeltas(resolvedDeltas, 'undo');
+            const tileRes = applyConflictAwareTileDeltas(grid, resolvedDeltas, 'undo', {
+              actionType: item.type,
+              recordedRemoteEpochs: item.tileRemoteEpochs,
+            });
+            appliedDeltas = tileRes.appliedDeltas;
+            hadContestedTiles = tileRes.contestedTileCount > 0;
+            preservedPeerEdits = tileRes.preservedPeerEdits;
+            conflictNotice = tileRes.conflictNotice;
+            if (isLocalUndo && multiplayerService.isConnected()) {
+              if (tileRes.appliedDeltas.length > 0) {
+                multiplayerService.sendTileDeltas(tileRes.appliedDeltas, grid, { force: true });
+              }
+              syncedRemotely = true;
+            }
+            const affectedLayerIds = new Set<string>();
+            for (const d of tileRes.appliedDeltas) {
+              affectedLayerIds.add(parseTileKey(d.key).layerId);
+            }
+            for (const lid of affectedLayerIds) {
+              if (lid !== targetLayerId) {
+                onUpdateLayerThumbnail(lid, true);
+              }
+            }
           } else if (item.beforeImageData) {
             const isMono =
               !isBackgroundLayerId(targetLayerId) &&
@@ -972,22 +1107,30 @@ export function useDrawingHistory({
           }
         }
 
-        historyRef.current.splice(targetItemIdx, 1);
-        historyIndexRef.current = Math.max(
-          0,
-          Math.min(historyIndexRef.current - 1, historyRef.current.length - 1)
-        );
+        // Preserve item as undone tombstone (never splice-delete) so collaborative Redo & remote history stay intact
+        item.undone = true;
+        if (isLocalUndo) {
+          localRedoStackRef.current.push(item.id);
+        }
         persistSessionHistory();
         syncHistoryState();
 
-        onUpdateLayerThumbnail(targetLayerId);
+        if (
+          !item.layerTreeDelta ||
+          (layersRef.current ?? []).some((l) => l.id === targetLayerId)
+        ) {
+          onUpdateLayerThumbnail(targetLayerId);
+        }
         grid.notifyChange(true);
 
         result = {
           strokeId: item.strokeId,
           layerId: targetLayerId,
-          tileDeltas: resolvedDeltas ?? undefined,
+          tileDeltas: appliedDeltas ?? undefined,
           syncedRemotely,
+          hadContestedTiles,
+          preservedPeerEdits,
+          conflictNotice,
         };
       });
 
@@ -1004,6 +1147,7 @@ export function useDrawingHistory({
       dimensionsRef,
       flushPendingHistoryTasks,
       isDrawingRef,
+      lastStrokeEndRef,
       layersRef,
       onApplyLayerTreeDeltaRef,
       onUpdateLayerThumbnail,
@@ -1012,6 +1156,284 @@ export function useDrawingHistory({
       syncHistoryState,
     ]
   );
+
+  const selectiveRedo = useCallback(
+    (peerIdToRedo?: string | number): Promise<SelectiveUndoResult | null> => {
+      flushPendingHistoryTasks();
+      if (isDrawingRef.current) {
+        abortActiveStrokeRef.current();
+      }
+      lastStrokeEndRef.current = null;
+
+      let result: SelectiveUndoResult | null = null;
+      const nextOp = historyQueueRef.current.then(async () => {
+        const isLocalRedo = !peerIdToRedo || peerIdToRedo === 'local';
+        if (
+          isLocalRedo &&
+          multiplayerService.isConnected() &&
+          multiplayerService.getLocalRole() === 'viewer'
+        ) {
+          return;
+        }
+
+        const history = historyRef.current;
+        const grid = activeTileGridRef.current;
+        const undoCache = activeUndoCacheRef.current;
+        const dims = dimensionsRef.current;
+
+        let targetItem: HistoryItem | null = null;
+        let poppedId: string | undefined;
+
+        if (isLocalRedo) {
+          while (localRedoStackRef.current.length > 0) {
+            const candidateId = localRedoStackRef.current.pop()!;
+            const found = history.find(
+              (it) =>
+                it.id === candidateId &&
+                it.undone &&
+                (!it.peerId || it.peerId === 'local')
+            );
+            if (found) {
+              targetItem = found;
+              poppedId = candidateId;
+              break;
+            }
+          }
+        } else {
+          for (let i = history.length - 1; i >= 1; i--) {
+            const candidate = history[i];
+            if (candidate.undone && candidate.peerId === peerIdToRedo) {
+              targetItem = candidate;
+              break;
+            }
+          }
+        }
+
+        if (!targetItem) return;
+
+        const targetLayerId = targetItem.layerId || activeLayerId;
+        const targetLayer = layersRef.current?.find((l) => l.id === targetLayerId);
+
+        if (isLocalRedo && multiplayerService.isConnected()) {
+          const myPeer = multiplayerService.getPeer();
+          const myRole = multiplayerService.getLocalRole();
+          if (myPeer) {
+            const perm = canEditLayer(targetLayer, myPeer.id, myRole);
+            if (!perm.allowed) {
+              if (poppedId) {
+                localRedoStackRef.current.push(poppedId);
+              }
+              result = {
+                strokeId: targetItem.strokeId,
+                layerId: targetLayerId,
+                syncedRemotely: true,
+                conflictNotice: perm.reason || 'Layer is locked by its owner',
+              };
+              return;
+            }
+          }
+        }
+
+        let appliedDeltas: TileDelta[] | null = null;
+        let syncedRemotely = false;
+        let hadContestedTiles = false;
+        let preservedPeerEdits = false;
+        let conflictNotice: string | undefined;
+
+        if (targetItem.layerTreeDelta) {
+          const resolvedDeltas = await undoCache.resolveDeltas(targetItem);
+          const applied = onApplyLayerTreeDeltaRef?.current?.(targetItem.layerTreeDelta, 'redo');
+          if (applied) {
+            layersRef.current = applied.nextLayers;
+            if (applied.nextActiveLayerId !== null) {
+              activeLayerIdRef.current = applied.nextActiveLayerId;
+            }
+          }
+          if (resolvedDeltas && resolvedDeltas.length > 0) {
+            const tileRes = applyConflictAwareTileDeltas(grid, resolvedDeltas, 'redo', {
+              actionType: targetItem.type,
+              recordedRemoteEpochs: targetItem.tileRemoteEpochs,
+            });
+            appliedDeltas = tileRes.appliedDeltas;
+            hadContestedTiles = tileRes.contestedTileCount > 0;
+            preservedPeerEdits = tileRes.preservedPeerEdits;
+            conflictNotice = tileRes.conflictNotice;
+            if (isLocalRedo && multiplayerService.isConnected() && tileRes.appliedDeltas.length > 0) {
+              multiplayerService.sendTileDeltas(tileRes.appliedDeltas, grid, { force: true });
+            }
+          }
+          if (isLocalRedo && multiplayerService.isConnected()) {
+            syncedRemotely = true;
+          }
+        } else if (targetItem.isMaskEdit && targetLayer?.maskCanvas) {
+          const mCtx = get2DContext(targetLayer.maskCanvas);
+          const redoImg = targetItem.afterImageData || targetItem.imageData;
+          if (mCtx && redoImg) {
+            const mx =
+              targetItem.dirtyRect && redoImg.width === targetItem.dirtyRect.width
+                ? targetItem.dirtyRect.x
+                : 0;
+            const my =
+              targetItem.dirtyRect && redoImg.height === targetItem.dirtyRect.height
+                ? targetItem.dirtyRect.y
+                : 0;
+            mCtx.putImageData(redoImg, mx, my);
+            targetLayer.maskVersion = (targetLayer.maskVersion || 0) + 1;
+            onUpdateMaskThumbnailRef.current?.(targetLayerId);
+            if (isLocalRedo && multiplayerService.isConnected()) {
+              multiplayerService.sendLayerMaskData(
+                targetLayerId,
+                targetLayer.maskCanvas,
+                targetItem.dirtyRect
+              );
+              syncedRemotely = true;
+            }
+          }
+        } else if (targetItem.vectorStrokesDelta && targetLayer) {
+          const vecRes = applySelectiveVectorStep(
+            targetLayer.vectorStrokes || [],
+            targetItem.vectorStrokesDelta,
+            'redo',
+            targetItem.strokeId
+          );
+          targetLayer.vectorStrokes = vecRes.nextStrokes;
+          const isMono = targetLayer.expressionColor === 'monochrome';
+          rerenderVectorStrokesToGrid(targetLayerId, targetLayer.vectorStrokes, isMono, dims, grid);
+          if (isLocalRedo && multiplayerService.isConnected()) {
+            if (vecRes.broadcastMode === 'layer-update') {
+              multiplayerService.sendLayerUpdate(targetLayerId, {
+                vectorStrokes: targetLayer.vectorStrokes,
+              });
+            }
+            syncedRemotely = true;
+          }
+        } else {
+          const resolvedDeltas = await undoCache.resolveDeltas(targetItem);
+          if (resolvedDeltas && resolvedDeltas.length > 0) {
+            const tileRes = applyConflictAwareTileDeltas(grid, resolvedDeltas, 'redo', {
+              actionType: targetItem.type,
+              recordedRemoteEpochs: targetItem.tileRemoteEpochs,
+            });
+            appliedDeltas = tileRes.appliedDeltas;
+            hadContestedTiles = tileRes.contestedTileCount > 0;
+            preservedPeerEdits = tileRes.preservedPeerEdits;
+            conflictNotice = tileRes.conflictNotice;
+            if (isLocalRedo && multiplayerService.isConnected()) {
+              if (tileRes.appliedDeltas.length > 0) {
+                multiplayerService.sendTileDeltas(tileRes.appliedDeltas, grid, { force: true });
+              }
+              syncedRemotely = true;
+            }
+            const affectedLayerIds = new Set<string>();
+            for (const d of tileRes.appliedDeltas) {
+              affectedLayerIds.add(parseTileKey(d.key).layerId);
+            }
+            for (const lid of affectedLayerIds) {
+              if (lid !== targetLayerId) {
+                onUpdateLayerThumbnail(lid, true);
+              }
+            }
+          } else {
+            const redoImg = targetItem.afterImageData || targetItem.imageData;
+            if (redoImg) {
+              const isMono =
+                !isBackgroundLayerId(targetLayerId) &&
+                (targetLayer?.expressionColor === 'monochrome' ||
+                  colorModeRef.current === 'monochrome');
+              const ax =
+                targetItem.dirtyRect &&
+                redoImg.width === targetItem.dirtyRect.width &&
+                redoImg.height === targetItem.dirtyRect.height
+                  ? targetItem.dirtyRect.x
+                  : 0;
+              const ay =
+                targetItem.dirtyRect &&
+                redoImg.width === targetItem.dirtyRect.width &&
+                redoImg.height === targetItem.dirtyRect.height
+                  ? targetItem.dirtyRect.y
+                  : 0;
+              grid.writeImageData(
+                targetLayerId,
+                redoImg,
+                ax,
+                ay,
+                isMono ? 'monochrome-1bit' : 'color-32bit'
+              );
+            }
+          }
+        }
+
+        targetItem.undone = false;
+        persistSessionHistory();
+        syncHistoryState();
+
+        if (
+          !targetItem.layerTreeDelta ||
+          (layersRef.current ?? []).some((l) => l.id === targetLayerId)
+        ) {
+          onUpdateLayerThumbnail(targetLayerId);
+        }
+        grid.notifyChange(true);
+
+        result = {
+          strokeId: targetItem.strokeId,
+          layerId: targetLayerId,
+          tileDeltas: appliedDeltas ?? undefined,
+          syncedRemotely,
+          hadContestedTiles,
+          preservedPeerEdits,
+          conflictNotice,
+        };
+      });
+
+      historyQueueRef.current = nextOp.catch((err) => {
+        console.warn('[History] Error during selectiveRedo:', err);
+      });
+      return historyQueueRef.current.then(() => result);
+    },
+    [
+      abortActiveStrokeRef,
+      activeLayerId,
+      activeLayerIdRef,
+      colorModeRef,
+      dimensionsRef,
+      flushPendingHistoryTasks,
+      isDrawingRef,
+      lastStrokeEndRef,
+      layersRef,
+      onApplyLayerTreeDeltaRef,
+      onUpdateLayerThumbnail,
+      onUpdateMaskThumbnailRef,
+      persistSessionHistory,
+      syncHistoryState,
+    ]
+  );
+
+  const redo = useCallback(() => {
+    if (multiplayerService.isConnected() && multiplayerService.getLocalRole() === 'viewer') return;
+    flushPendingHistoryTasks();
+    if (isDrawingRef.current) {
+      abortActiveStrokeRef.current();
+    }
+    if (localRedoStackRef.current.length > 0) {
+      void selectiveRedo('local');
+      return;
+    }
+    const baseIndex =
+      pendingTargetIndexRef.current !== null
+        ? pendingTargetIndexRef.current
+        : historyIndexRef.current;
+    if (baseIndex >= historyRef.current.length - 1) return;
+    const nextItem = historyRef.current[baseIndex + 1];
+    if (
+      multiplayerService.isConnected() &&
+      nextItem?.peerId !== undefined &&
+      nextItem.peerId !== 'local'
+    ) {
+      return;
+    }
+    jumpToHistoryIndex(baseIndex + 1);
+  }, [abortActiveStrokeRef, flushPendingHistoryTasks, isDrawingRef, jumpToHistoryIndex, selectiveRedo]);
 
   const clearCanvas = useCallback(() => {
     if (!activeLayerId || activeLayerLocked) return;
@@ -1082,11 +1504,13 @@ export function useDrawingHistory({
       if (sess) {
         sess.history = [];
         sess.historyIndex = -1;
+        sess.localRedoStack = [];
       }
 
       if (!targetDocumentId || targetDocumentId === activeSessionIdRef.current) {
         historyRef.current = [];
         historyIndexRef.current = -1;
+        localRedoStackRef.current = [];
         pendingTargetIndexRef.current = null;
         lastStrokeEndRef.current = null;
         setHistoryList([]);
@@ -1162,11 +1586,13 @@ export function useDrawingHistory({
       activeUndoCacheRef.current = sess.undoCache;
       historyRef.current = sess.history;
       historyIndexRef.current = sess.historyIndex;
+      localRedoStackRef.current = sess.localRedoStack;
     } else {
       activeTileGridRef.current = tileGrid ?? globalTileGrid;
       activeUndoCacheRef.current = globalUndoCache;
       historyRef.current = [];
       historyIndexRef.current = -1;
+      localRedoStackRef.current = [];
     }
 
     syncHistoryState();
@@ -1202,6 +1628,7 @@ export function useDrawingHistory({
     undo,
     redo,
     selectiveUndo,
+    selectiveRedo,
     clearCanvas,
     resetHistory,
   };

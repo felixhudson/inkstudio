@@ -8,12 +8,36 @@ import {
 } from '../changelog';
 
 describe('changelog parser', () => {
-  it('parses bundled CHANGELOG.md including v1.1.0, v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
+  it('parses bundled CHANGELOG.md including v1.2.0, v1.1.0, v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
     const entries = getChangelogEntries();
-    expect(entries.length).toBeGreaterThanOrEqual(5);
+    expect(entries.length).toBeGreaterThanOrEqual(6);
 
     const latest = getChangelogForVersion();
-    expect(latest?.version).toBe('1.1.0');
+    expect(latest?.version).toBe('1.2.0');
+
+    const v120 = getChangelogForVersion('1.2.0');
+    expect(v120).toBeDefined();
+    expect(v120?.version).toBe('1.2.0');
+    expect(v120?.sections.map((s) => s.title)).toEqual([
+      'New',
+      'Improvements',
+      'Bug Fixes',
+    ]);
+    expect(v120?.sections[0].items).toContain(
+      'Added a live, non-blocking Appearance Studio drawer (accessible from the top bar, `Window` -> `Appearance Studio`, or `Preferences` -> `Appearance`)'
+    );
+    expect(v120?.sections[0].items).toContain(
+      'Added `.inktheme` file import/export and 1-click Copy / Paste Theme Code for sharing custom themes'
+    );
+    expect(v120?.sections[0].items).toContain(
+      'Added a Bottom Dock beneath the canvas so you can dock one or more panels side-by-side under your artwork'
+    );
+    expect(v120?.sections[1].items).toContain(
+      'Reworked the entire UI (panels, docks, floating windows, menus, overlays, and modals)'
+    );
+    expect(v120?.sections[2].items).toContain(
+      'Fixed accidental strokes painting on the canvas when dragging palette tabs, floating windows, resize borders, sliders, or scrollbars across the canvas with a pen tablet or pen display'
+    );
 
     const v110 = getChangelogForVersion('1.1.0');
     expect(v110).toBeDefined();

@@ -285,20 +285,20 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
   return (
     <div className="space-y-4" data-testid="performance-settings-tab">
       {/* 1. Automatic Optimization Hero & Quick Mode Selector */}
-      <section className="rounded-md bg-[#161616] p-3.5 space-y-3 border border-white/[0.06]">
+      <section className="rounded-ui-md bg-ui-header p-3.5 space-y-3 border border-ui-subtle">
         <div className="flex items-start justify-between gap-3">
           <div className="flex items-start gap-2.5 min-w-0">
-            <Sparkles className="w-4 h-4 text-[var(--accent)] mt-0.5 shrink-0" />
+            <Sparkles className="w-4 h-4 text-ui-accent mt-0.5 shrink-0" />
             <div className="min-w-0">
               <div className="flex items-center gap-2">
-                <h3 className="text-xs font-medium text-[#e5e5e5]">Automatic Settings</h3>
+                <h3 className="text-xs font-medium text-ui-primary">Automatic Settings</h3>
                 {isAutoMode && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 font-medium">
+                  <span className="text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-success/15 text-ui-success border border-ui-success/30 font-medium">
                     Active
                   </span>
                 )}
               </div>
-              <p className="text-[11px] text-[#8a8a8a] mt-0.5">
+              <p className="text-[11px] text-ui-muted mt-0.5">
                 {isAutoMode
                   ? `Automatically tuned for your hardware: ${recommended.summary}`
                   : 'Custom settings active. Turn on to let Ink Studio tune RAM, GPU, and caches automatically.'}
@@ -321,10 +321,10 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
           <button
             type="button"
             onClick={() => void handleEnableAuto(true)}
-            className={`py-1.5 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+            className={`py-1.5 px-2 rounded-ui-sm text-[11px] transition-colors cursor-pointer border ${
               isAutoMode
-                ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             Auto
@@ -332,10 +332,10 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
           <button
             type="button"
             onClick={() => handleApplyPreset('maximum', 'Max Performance')}
-            className={`py-1.5 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+            className={`py-1.5 px-2 rounded-ui-sm text-[11px] transition-colors cursor-pointer border ${
               !isAutoMode && settings.renderBackend === 'webgl2' && settings.gpuPowerPreference === 'high-performance'
-                ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             Performance
@@ -343,10 +343,10 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
           <button
             type="button"
             onClick={() => handleApplyPreset('battery', 'Battery Saver')}
-            className={`py-1.5 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+            className={`py-1.5 px-2 rounded-ui-sm text-[11px] transition-colors cursor-pointer border ${
               !isAutoMode && settings.gpuPowerPreference === 'low-power'
-                ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             Battery
@@ -354,10 +354,10 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
           <button
             type="button"
             onClick={() => handleApplyPreset('compatibility', 'CPU Safe Mode')}
-            className={`py-1.5 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+            className={`py-1.5 px-2 rounded-ui-sm text-[11px] transition-colors cursor-pointer border ${
               !isAutoMode && settings.renderBackend === 'canvas2d'
-                ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
             }`}
           >
             CPU Safe
@@ -365,13 +365,13 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
         </div>
 
         {/* Compact System Strip */}
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05] text-[10px] text-[#8a8a8a] font-mono">
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-ui-subtle text-[10px] text-ui-muted font-ui-mono tabular-nums">
           <div className="flex items-center gap-2 min-w-0 truncate">
             <span>{formatMb(totalRamMb)} RAM</span>
             <span>·</span>
             <span>{cpuCores} threads</span>
             <span>·</span>
-            <span className="truncate text-[#cfcfcf]" title={activeRendererName}>
+            <span className="truncate text-ui-secondary" title={activeRendererName}>
               {telemetry?.compositor?.backend === 'canvas2d'
                 ? 'Canvas 2D (CPU)'
                 : activeRendererName}
@@ -384,7 +384,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               void refreshTelemetry();
             }}
             disabled={isRefreshingHw}
-            className="p-1 rounded hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer shrink-0 disabled:opacity-50"
+            className="p-1 rounded-ui-xs hover:bg-ui-control-hover text-ui-muted hover:text-ui-primary cursor-pointer shrink-0 disabled:opacity-50"
             title="Refresh hardware & memory telemetry"
           >
             <RefreshCw className={`w-3 h-3 ${isRefreshingHw ? 'animate-spin' : ''}`} />
@@ -393,11 +393,11 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
       </section>
 
       {/* 2. Memory (RAM Limit) */}
-      <section className="rounded-md bg-[#161616] p-3.5 space-y-3 border border-white/[0.05]">
+      <section className="rounded-ui-md bg-ui-header p-3.5 space-y-3 border border-ui-subtle">
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <MemoryStick className="w-3.5 h-3.5 text-[var(--accent)]" />
-            <h3 className="text-xs font-medium text-[#e5e5e5]">Memory Usage (Max RAM)</h3>
+            <MemoryStick className="w-3.5 h-3.5 text-ui-accent" />
+            <h3 className="text-xs font-medium text-ui-primary">Memory Usage (Max RAM)</h3>
           </div>
           <div className="flex items-center gap-1.5 shrink-0">
             <input
@@ -408,16 +408,16 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               step={128}
               value={currentBudgetMb}
               onChange={(e) => handleBudgetMbInputChange(Number(e.target.value))}
-              className="w-20 bg-[#202020] px-2 py-1 rounded font-mono text-xs text-right text-[#e5e5e5] border border-white/10"
+              className="w-20 bg-ui-input px-2 py-1 rounded-ui-sm font-ui-mono tabular-nums text-xs text-right text-ui-primary border border-ui-default"
             />
-            <span className="text-[11px] font-mono text-[#8a8a8a]">MB ({currentPercent}%)</span>
+            <span className="text-[11px] font-ui-mono tabular-nums text-ui-muted">MB ({currentPercent}%)</span>
           </div>
         </div>
 
         <div className="space-y-1.5">
-          <div className="relative h-2 rounded-full bg-[#2a2a2a] overflow-hidden">
+          <div className="relative h-2 rounded-full bg-ui-control overflow-hidden">
             <div
-              className="absolute top-0 bottom-0 bg-emerald-500/20 border-x border-emerald-400/40"
+              className="absolute top-0 bottom-0 bg-ui-success/20 border-x border-ui-success/45"
               style={{ left: `${idealLeftPct}%`, width: `${idealWidthPct}%` }}
               title={`Ideal range: ${formatMb(memLimits.idealMinMb)} – ${formatMb(memLimits.idealMaxMb)}`}
             />
@@ -425,7 +425,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               className="h-full rounded-full transition-all duration-150"
               style={{
                 width: `${allocatedPctOfTotal}%`,
-                backgroundColor: isOverIdeal ? '#f59e0b' : 'var(--accent)',
+                backgroundColor: isOverIdeal ? 'var(--ui-warning)' : 'var(--ui-accent)',
               }}
             />
           </div>
@@ -441,9 +441,9 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
             className="w-full"
           />
 
-          <div className="flex items-center justify-between text-[10px] font-mono text-[#8a8a8a]">
+          <div className="flex items-center justify-between text-[10px] font-ui-mono tabular-nums text-ui-muted">
             <span>{formatMb(memLimits.minMb)}</span>
-            <span className="text-emerald-400/90">
+            <span className="text-ui-success">
               Ideal: {formatMb(memLimits.idealMinMb)} – {formatMb(memLimits.idealMaxMb)}
             </span>
             <span>{formatMb(memLimits.maxMb)}</span>
@@ -451,15 +451,15 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
         </div>
 
         {isOverIdeal && (
-          <div className="flex items-center gap-1.5 text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded px-2 py-1">
+          <div className="flex items-center gap-1.5 text-[10px] text-ui-warning bg-ui-warning/15 border border-ui-warning/35 rounded-ui-sm px-2 py-1">
             <AlertTriangle className="w-3 h-3 shrink-0" />
             <span>Above 70% of system RAM may slow down other apps.</span>
           </div>
         )}
 
         {/* Compact Live Usage + Single Free Memory Action */}
-        <div className="flex items-center justify-between gap-2 pt-2 border-t border-white/[0.05]">
-          <div className="text-[10px] font-mono text-[#8a8a8a] truncate">
+        <div className="flex items-center justify-between gap-2 pt-2 border-t border-ui-subtle">
+          <div className="text-[10px] font-ui-mono tabular-nums text-ui-muted truncate">
             {telemetry
               ? `In use: ${telemetry.activeTileMb} MB tiles · ${telemetry.ramUndoSteps} undo · ~${telemetry.compositor.estimatedVramMb} MB VRAM`
               : 'Measuring memory usage...'}
@@ -468,20 +468,20 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
             type="button"
             disabled={isPurging}
             onClick={() => void handlePurge('all')}
-            className="flex items-center gap-1 px-2.5 py-1 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[10px] text-[#e5e5e5] font-medium cursor-pointer shrink-0 disabled:opacity-50"
+            className="flex items-center gap-1 px-2.5 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-[10px] text-ui-primary font-medium cursor-pointer shrink-0 disabled:opacity-50 transition-colors"
             title="Offload inactive tiles & undo states and flush GPU texture cache"
           >
-            <Trash2 className="w-3 h-3 text-[var(--accent)]" />
+            <Trash2 className="w-3 h-3 text-ui-accent" />
             <span>Free Memory</span>
           </button>
         </div>
       </section>
 
       {/* 3. Graphics & Rendering */}
-      <section className="rounded-md bg-[#161616] p-3.5 space-y-3 border border-white/[0.05]">
+      <section className="rounded-ui-md bg-ui-header p-3.5 space-y-3 border border-ui-subtle">
         <div className="flex items-center gap-2">
-          <Monitor className="w-3.5 h-3.5 text-[var(--accent)]" />
-          <h3 className="text-xs font-medium text-[#e5e5e5]">Graphics & Rendering</h3>
+          <Monitor className="w-3.5 h-3.5 text-ui-accent" />
+          <h3 className="text-xs font-medium text-ui-primary">Graphics & Rendering</h3>
         </div>
 
         <div className="grid grid-cols-3 gap-1.5">
@@ -498,10 +498,10 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                 key={opt.id}
                 type="button"
                 onClick={() => patchManual({ renderBackend: opt.id })}
-                className={`py-1.5 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+                className={`py-1.5 px-2 rounded-ui-sm text-[11px] transition-colors cursor-pointer border ${
                   selected
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                    : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                    ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                    : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                 }`}
               >
                 {opt.label}
@@ -510,8 +510,8 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
           })}
         </div>
 
-        <div className="flex items-center justify-between gap-3 pt-2 border-t border-white/[0.05]">
-          <span className="text-xs text-[#e5e5e5]">Graphics Card</span>
+        <div className="flex items-center justify-between gap-3 pt-2 border-t border-ui-subtle">
+          <span className="text-xs text-ui-primary">Graphics Card</span>
           <select
             aria-label="Graphics Card Preference"
             disabled={settings.renderBackend === 'canvas2d'}
@@ -519,7 +519,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
             onChange={(e) =>
               patchManual({ gpuPowerPreference: e.target.value as GpuPowerPreference })
             }
-            className="bg-[#202020] text-[#e5e5e5] text-xs px-2.5 py-1.5 rounded border border-white/10 cursor-pointer disabled:opacity-40"
+            className="bg-ui-input text-ui-primary text-xs px-2.5 py-1.5 rounded-ui-sm border border-ui-default cursor-pointer disabled:opacity-40"
           >
             <option value="high-performance">High-Performance (Dedicated)</option>
             <option value="low-power">Power-Saving (Integrated)</option>
@@ -529,7 +529,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
 
         {/* Detected GPUs (compact rows) */}
         {hwInfo && Array.isArray(hwInfo.gpus) && hwInfo.gpus.length > 0 && (
-          <div className="space-y-1 pt-2 border-t border-white/[0.05]">
+          <div className="space-y-1 pt-2 border-t border-ui-subtle">
             {hwInfo.gpus.map((gpu) => {
               const gpuName = gpu.name || 'Graphics Adapter';
               const isActive =
@@ -539,19 +539,21 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               return (
                 <div
                   key={gpu.id}
-                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded text-[11px] ${
-                    isActive ? 'bg-[#252525] ring-1 ring-[var(--accent-border)]' : 'bg-[#202020]'
+                  className={`flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-ui-sm text-[11px] border ${
+                    isActive
+                      ? 'bg-ui-control border-ui-accent-border'
+                      : 'bg-ui-panel border-ui-subtle'
                   }`}
                 >
                   <div className="flex items-center gap-1.5 min-w-0">
-                    <span className="text-[#e5e5e5] truncate">{gpuName}</span>
-                    <span className="text-[9px] px-1.5 py-0.5 rounded bg-[#161616] text-[#8a8a8a] shrink-0">
+                    <span className="text-ui-primary truncate">{gpuName}</span>
+                    <span className="text-[9px] px-1.5 py-0.5 rounded-ui-xs bg-ui-header border border-ui-subtle text-ui-muted font-ui-mono tabular-nums shrink-0">
                       {formatGpuKindLabel(gpu.kind)}
                       {gpu.vramMb > 0 ? ` · ${formatMb(gpu.vramMb)}` : ''}
                     </span>
                   </div>
                   {isActive && (
-                    <span className="flex items-center gap-1 text-[10px] font-medium text-emerald-400 shrink-0">
+                    <span className="flex items-center gap-1 text-[10px] font-medium text-ui-success shrink-0">
                       <Check className="w-3 h-3" />
                       Active
                     </span>
@@ -563,14 +565,14 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
         )}
 
         {needsRestart && (
-          <div className="flex items-center justify-between gap-2 p-2 rounded bg-amber-500/10 border border-amber-500/35 text-[11px]">
-            <span className="text-amber-200">
+          <div className="flex items-center justify-between gap-2 p-2 rounded-ui-sm bg-ui-warning/15 border border-ui-warning/35 text-[11px]">
+            <span className="text-ui-warning">
               Restart Ink Studio to apply the OS-level GPU preference.
             </span>
             <button
               type="button"
               onClick={() => void handleRelaunchDesktop()}
-              className="flex items-center gap-1 px-2.5 py-1 rounded bg-amber-500 text-black font-medium shrink-0 cursor-pointer hover:opacity-90"
+              className="flex items-center gap-1 px-2.5 py-1 rounded-ui-xs bg-ui-accent text-ui-accent-contrast font-medium shrink-0 cursor-pointer hover:opacity-90"
             >
               <RotateCw className="w-3 h-3" />
               <span>Restart</span>
@@ -580,41 +582,41 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
       </section>
 
       {/* 4. Collapsible Advanced Settings */}
-      <section className="rounded-md bg-[#161616] border border-white/[0.05] overflow-hidden">
+      <section className="rounded-ui-md bg-ui-header border border-ui-subtle overflow-hidden">
         <button
           type="button"
           onClick={() => setShowAdvanced((v) => !v)}
           aria-expanded={showAdvanced}
-          className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-[#1e1e1e] transition-colors cursor-pointer"
+          className="w-full px-3.5 py-2.5 flex items-center justify-between text-left hover:bg-ui-control-hover/60 transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-2">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[#8a8a8a]" />
+            <SlidersHorizontal className="w-3.5 h-3.5 text-ui-icon-muted" />
             <div>
-              <span className="text-xs font-medium text-[#e5e5e5]">Advanced Settings</span>
-              <span className="ml-2 text-[10px] text-[#8a8a8a]">
+              <span className="text-xs font-medium text-ui-primary">Advanced Settings</span>
+              <span className="ml-2 text-[10px] text-ui-muted">
                 VRAM Cache, HiDPI, Undo, CPU Threads & Scratch Disk
               </span>
             </div>
           </div>
           {showAdvanced ? (
-            <ChevronDown className="w-3.5 h-3.5 text-[#8a8a8a]" />
+            <ChevronDown className="w-3.5 h-3.5 text-ui-icon-muted" />
           ) : (
-            <ChevronRight className="w-3.5 h-3.5 text-[#8a8a8a]" />
+            <ChevronRight className="w-3.5 h-3.5 text-ui-icon-muted" />
           )}
         </button>
 
         {showAdvanced && (
-          <div className="px-3.5 pb-3.5 pt-2 border-t border-white/[0.06] space-y-4">
+          <div className="px-3.5 pb-3.5 pt-2 border-t border-ui-subtle space-y-4">
             {/* GPU & Display Tuning */}
             <div className="space-y-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a] font-medium">
+              <div className="text-[10px] uppercase tracking-wider text-ui-muted font-medium">
                 GPU & Display
               </div>
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-[#e5e5e5]">GPU Tile Cache (VRAM)</span>
-                  <span className="font-mono text-[10px] text-[#8a8a8a]">
+                  <span className="text-xs text-ui-primary">GPU Tile Cache (VRAM)</span>
+                  <span className="font-ui-mono tabular-nums text-[10px] text-ui-muted">
                     {activePoolSpec.arrayLayers} slices
                   </span>
                 </div>
@@ -628,10 +630,10 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                         type="button"
                         disabled={settings.renderBackend === 'canvas2d'}
                         onClick={() => patchManual({ gpuTexturePoolPreset: preset })}
-                        className={`py-1 px-1.5 rounded text-[10px] transition-colors cursor-pointer disabled:opacity-40 ${
+                        className={`py-1 px-1.5 rounded-ui-sm text-[10px] transition-colors cursor-pointer disabled:opacity-40 border ${
                           selected
-                            ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                            : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                            ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                            : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                         }`}
                       >
                         {spec.label}
@@ -642,7 +644,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[#e5e5e5]">Viewport Resolution (HiDPI)</span>
+                <span className="text-xs text-ui-primary">Viewport Resolution (HiDPI)</span>
                 <select
                   aria-label="Viewport Resolution Scaling"
                   value={settings.viewportResolutionScale}
@@ -651,7 +653,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                       viewportResolutionScale: e.target.value as ViewportResolutionScale,
                     })
                   }
-                  className="bg-[#202020] text-[#e5e5e5] text-xs px-2 py-1 rounded border border-white/10 cursor-pointer"
+                  className="bg-ui-input text-ui-primary text-xs px-2 py-1 rounded-ui-sm border border-ui-default cursor-pointer"
                 >
                   <option value="native">Native Display DPI</option>
                   <option value="capped-2x">Capped 2× (Recommended)</option>
@@ -661,7 +663,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               </div>
 
               <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[#e5e5e5]">Zoom Texture Filtering</span>
+                <span className="text-xs text-ui-primary">Zoom Texture Filtering</span>
                 <select
                   aria-label="Canvas Texture Filtering"
                   value={settings.canvasFilteringQuality}
@@ -670,7 +672,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                       canvasFilteringQuality: e.target.value as CanvasFilteringQuality,
                     })
                   }
-                  className="bg-[#202020] text-[#e5e5e5] text-xs px-2 py-1 rounded border border-white/10 cursor-pointer"
+                  className="bg-ui-input text-ui-primary text-xs px-2 py-1 rounded-ui-sm border border-ui-default cursor-pointer"
                 >
                   <option value="auto">Auto (Crisp ≥200%)</option>
                   <option value="smooth">Always Smooth</option>
@@ -680,14 +682,14 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
 
               {isDesktopTauri && (
                 <div className="flex items-center justify-between gap-3">
-                  <span className="text-xs text-[#e5e5e5]">Desktop Graphics API (ANGLE)</span>
+                  <span className="text-xs text-ui-primary">Desktop Graphics API (ANGLE)</span>
                   <select
                     aria-label="Desktop Graphics API"
                     value={settings.desktopGraphicsApi}
                     onChange={(e) =>
                       patchManual({ desktopGraphicsApi: e.target.value as DesktopGraphicsApi })
                     }
-                    className="bg-[#202020] text-[#e5e5e5] text-xs px-2 py-1 rounded border border-white/10 cursor-pointer"
+                    className="bg-ui-input text-ui-primary text-xs px-2 py-1 rounded-ui-sm border border-ui-default cursor-pointer"
                   >
                     <option value="auto">Auto (OS Default)</option>
                     <option value="d3d11">Direct3D 11</option>
@@ -699,7 +701,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               )}
 
               <label className="flex items-center justify-between py-0.5 cursor-pointer">
-                <span className="text-xs text-[#e5e5e5]">GPU Brush Acceleration</span>
+                <span className="text-xs text-ui-primary">GPU Brush Acceleration</span>
                 <input
                   type="checkbox"
                   disabled={settings.renderBackend === 'canvas2d'}
@@ -709,7 +711,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               </label>
 
               <label className="flex items-center justify-between py-0.5 cursor-pointer">
-                <span className="text-xs text-[#e5e5e5]">Baked Layer Stack Cache</span>
+                <span className="text-xs text-ui-primary">Baked Layer Stack Cache</span>
                 <input
                   type="checkbox"
                   disabled={settings.renderBackend === 'canvas2d'}
@@ -720,15 +722,15 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
             </div>
 
             {/* Undo & Multi-Tab Memory */}
-            <div className="space-y-2.5 pt-3 border-t border-white/[0.06]">
-              <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a] font-medium">
+            <div className="space-y-2.5 pt-3 border-t border-ui-subtle">
+              <div className="text-[10px] uppercase tracking-wider text-ui-muted font-medium">
                 Undo & Multi-Document Memory
               </div>
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-[#e5e5e5]">Max History States</span>
-                  <span className="font-mono text-[11px] text-[#e5e5e5]">
+                  <span className="text-xs text-ui-primary">Max History States</span>
+                  <span className="font-ui-mono tabular-nums text-[11px] text-ui-primary">
                     {settings.maxHistorySteps}
                   </span>
                 </div>
@@ -738,10 +740,10 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                       key={steps}
                       type="button"
                       onClick={() => patchManual({ maxHistorySteps: steps })}
-                      className={`py-1 rounded font-mono text-[10px] cursor-pointer ${
+                      className={`py-1 rounded-ui-sm font-ui-mono tabular-nums text-[10px] cursor-pointer border transition-colors ${
                         settings.maxHistorySteps === steps
-                          ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium ring-1 ring-[var(--accent-border)]'
-                          : 'bg-[#202020] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                          ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                          : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                       }`}
                     >
                       {steps}
@@ -752,8 +754,8 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
 
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs text-[#e5e5e5]">In-RAM Undo Steps</span>
-                  <span className="font-mono text-[11px] text-[#e5e5e5]">
+                  <span className="text-xs text-ui-primary">In-RAM Undo Steps</span>
+                  <span className="font-ui-mono tabular-nums text-[11px] text-ui-primary">
                     {settings.undoRamSteps} steps
                   </span>
                 </div>
@@ -770,7 +772,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               </div>
 
               <label className="flex items-center justify-between py-0.5 cursor-pointer">
-                <span className="text-xs text-[#e5e5e5]">Offload Inactive Document Tabs</span>
+                <span className="text-xs text-ui-primary">Offload Inactive Document Tabs</span>
                 <input
                   type="checkbox"
                   checked={settings.offloadInactiveTabs}
@@ -779,13 +781,13 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
               </label>
 
               <div className="flex items-center justify-between gap-2 pt-1">
-                <span className="text-[10px] text-[#8a8a8a]">Granular Cache Purge</span>
+                <span className="text-[10px] text-ui-muted">Granular Cache Purge</span>
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
                     disabled={isPurging}
                     onClick={() => void handlePurge('tiles')}
-                    className="px-2 py-1 rounded bg-[#202020] hover:bg-[#2c2c2c] text-[10px] text-[#e5e5e5] cursor-pointer disabled:opacity-50"
+                    className="px-2 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-primary cursor-pointer disabled:opacity-50 transition-colors"
                   >
                     Tiles
                   </button>
@@ -793,7 +795,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                     type="button"
                     disabled={isPurging}
                     onClick={() => void handlePurge('undo')}
-                    className="px-2 py-1 rounded bg-[#202020] hover:bg-[#2c2c2c] text-[10px] text-[#e5e5e5] cursor-pointer disabled:opacity-50"
+                    className="px-2 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-primary cursor-pointer disabled:opacity-50 transition-colors"
                   >
                     Undo
                   </button>
@@ -801,7 +803,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                     type="button"
                     disabled={isPurging}
                     onClick={() => void handlePurge('gpu')}
-                    className="px-2 py-1 rounded bg-[#202020] hover:bg-[#2c2c2c] text-[10px] text-[#e5e5e5] cursor-pointer disabled:opacity-50"
+                    className="px-2 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-primary cursor-pointer disabled:opacity-50 transition-colors"
                   >
                     GPU
                   </button>
@@ -810,13 +812,13 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
             </div>
 
             {/* 3D & CPU Threading */}
-            <div className="space-y-2.5 pt-3 border-t border-white/[0.06]">
-              <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a] font-medium">
+            <div className="space-y-2.5 pt-3 border-t border-ui-subtle">
+              <div className="text-[10px] uppercase tracking-wider text-ui-muted font-medium">
                 3D & CPU
               </div>
 
               <div className="flex items-center justify-between gap-3">
-                <span className="text-xs text-[#e5e5e5]">3D Preview Resolution</span>
+                <span className="text-xs text-ui-primary">3D Preview Resolution</span>
                 <div className="flex items-center gap-2">
                   <select
                     aria-label="3D Preview Resolution Cap"
@@ -826,13 +828,13 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                         preview3DMaxResolution: Number(e.target.value) as Preview3DMaxResolution,
                       })
                     }
-                    className="bg-[#202020] text-[#e5e5e5] text-xs px-2 py-1 rounded border border-white/10 cursor-pointer"
+                    className="bg-ui-input text-ui-primary text-xs px-2 py-1 rounded-ui-sm border border-ui-default font-ui-mono tabular-nums cursor-pointer"
                   >
                     <option value={1024}>1024 px</option>
                     <option value={1920}>1920 px</option>
                     <option value={2560}>2560 px</option>
                   </select>
-                  <label className="flex items-center gap-1 text-[11px] text-[#e5e5e5] cursor-pointer">
+                  <label className="flex items-center gap-1 text-[11px] text-ui-primary cursor-pointer">
                     <input
                       type="checkbox"
                       checked={settings.preview3DAntialias}
@@ -847,8 +849,8 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                 <>
                   <div className="space-y-1">
                     <div className="flex items-center justify-between">
-                      <span className="text-xs text-[#e5e5e5]">CPU Worker Threads</span>
-                      <span className="font-mono text-[11px] text-[#e5e5e5]">
+                      <span className="text-xs text-ui-primary">CPU Worker Threads</span>
+                      <span className="font-ui-mono tabular-nums text-[11px] text-ui-primary">
                         {workerThreadsValue === 0
                           ? `Auto (${cpuCores})`
                           : `${workerThreadsValue} / ${cpuCores}`}
@@ -867,7 +869,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                   </div>
 
                   <label className="flex items-center justify-between py-0.5 cursor-pointer">
-                    <span className="text-xs text-[#e5e5e5]">Native Rust Acceleration</span>
+                    <span className="text-xs text-ui-primary">Native Rust Acceleration</span>
                     <input
                       type="checkbox"
                       checked={settings.useNativeRustAcceleration}
@@ -881,14 +883,14 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
             </div>
 
             {/* Scratch Disk */}
-            <div className="space-y-2 pt-3 border-t border-white/[0.06]">
+            <div className="space-y-2 pt-3 border-t border-ui-subtle">
               <div className="flex items-center justify-between">
-                <span className="text-[10px] uppercase tracking-wider text-[#8a8a8a] font-medium flex items-center gap-1.5">
+                <span className="text-[10px] uppercase tracking-wider text-ui-muted font-medium flex items-center gap-1.5">
                   <HardDrive className="w-3 h-3" />
                   <span>Scratch Disk</span>
                 </span>
                 <span
-                  className="font-mono text-[10px] text-[#8a8a8a] truncate max-w-[260px]"
+                  className="font-ui-mono tabular-nums text-[10px] text-ui-muted truncate max-w-[260px]"
                   title={hwInfo?.scratchDiskPath}
                 >
                   {hwInfo?.scratchDiskPath || 'System Temp'}
@@ -909,13 +911,13 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                         setScratchError(null);
                       }}
                       placeholder="Custom folder (optional, e.g. secondary SSD)"
-                      className="flex-1 bg-[#202020] px-2.5 py-1 rounded font-mono text-[11px] text-[#e5e5e5] placeholder-[#8a8a8a]/50 border border-white/10"
+                      className="flex-1 bg-ui-input px-2.5 py-1 rounded-ui-sm font-ui-mono text-[11px] text-ui-primary placeholder:text-ui-muted/60 border border-ui-default"
                     />
                     <button
                       type="button"
                       disabled={isApplyingScratch}
                       onClick={() => void handleApplyScratchPath(scratchPathInput)}
-                      className="px-2.5 py-1 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[11px] text-[#e5e5e5] font-medium cursor-pointer shrink-0 disabled:opacity-50"
+                      className="px-2.5 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-[11px] text-ui-primary font-medium cursor-pointer shrink-0 disabled:opacity-50 transition-colors"
                     >
                       Apply
                     </button>
@@ -927,16 +929,16 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                           setScratchPathInput('');
                           void handleApplyScratchPath('');
                         }}
-                        className="px-2 py-1 rounded bg-[#202020] hover:bg-[#2c2c2c] text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer shrink-0"
+                        className="px-2 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[11px] text-ui-secondary hover:text-ui-primary cursor-pointer shrink-0 transition-colors"
                       >
                         Reset
                       </button>
                     )}
                   </div>
-                  {scratchError && <div className="text-[10px] text-red-400">{scratchError}</div>}
+                  {scratchError && <div className="text-[10px] text-ui-danger">{scratchError}</div>}
 
                   <div className="flex items-center justify-between gap-3">
-                    <span className="text-xs text-[#e5e5e5]">Scratch Compression</span>
+                    <span className="text-xs text-ui-primary">Scratch Compression</span>
                     <select
                       aria-label="Scratch Disk Compression"
                       value={settings.scratchDiskCompression}
@@ -945,7 +947,7 @@ export const PerformanceSettingsTab: React.FC<PerformanceSettingsTabProps> = ({
                           scratchDiskCompression: e.target.value as ScratchDiskCompression,
                         })
                       }
-                      className="bg-[#202020] text-[#e5e5e5] text-xs px-2 py-1 rounded border border-white/10 cursor-pointer"
+                      className="bg-ui-input text-ui-primary text-xs px-2 py-1 rounded-ui-sm border border-ui-default cursor-pointer"
                     >
                       <option value="lz4">LZ4 Fast (Recommended)</option>
                       <option value="none">Uncompressed</option>

@@ -114,24 +114,24 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="simple-tone-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onPointerDown={(e) => e.stopPropagation()}
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] w-96 max-w-[95vw] flex flex-col overflow-hidden text-[#e5e5e5]"
+        className="bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover w-96 max-w-[95vw] flex flex-col overflow-hidden text-ui-primary"
       >
         {/* Header */}
-        <div className="h-9 px-3.5 bg-[#161616] border-b border-[#2c2c2c] flex items-center justify-between">
-          <h2 id="simple-tone-modal-title" className="text-xs font-medium text-[#e5e5e5]">
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between">
+          <h2 id="simple-tone-modal-title" className="text-xs font-medium text-ui-primary">
             Simple Tone Settings
           </h2>
           <button
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="w-6 h-6 flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] rounded hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-6 h-6 flex items-center justify-center text-ui-muted hover:text-ui-primary rounded-ui-sm hover:bg-ui-control-hover transition-colors cursor-pointer"
             title="Cancel (Esc)"
           >
             <X className="w-3.5 h-3.5" />
@@ -144,11 +144,11 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
           <div className="flex gap-4">
             {/* Swatch Preview */}
             <div className="flex flex-col items-center">
-              <span className="text-[10px] text-[#8a8a8a] mb-1">Preview</span>
-              <div className="w-[120px] h-[120px] rounded border border-white/[0.08] bg-white overflow-hidden flex items-center justify-center">
+              <span className="text-[10px] text-ui-muted mb-1">Preview</span>
+              <div className="w-[120px] h-[120px] rounded-ui-sm border border-ui-default bg-white overflow-hidden flex items-center justify-center">
                 <canvas ref={previewCanvasRef} className="w-full h-full" style={{ imageRendering: 'pixelated' }} />
               </div>
-              <span className="text-[9px] text-[#8a8a8a] font-mono mt-1">
+              <span className="text-[9px] text-ui-muted font-ui-mono tabular-nums mt-1">
                 {frequency}L · {density}%
               </span>
             </div>
@@ -157,11 +157,11 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
             <div className="flex-1 space-y-3">
               {/* Dot Shape */}
               <div>
-                <label className="text-[10px] text-[#8a8a8a] block mb-1">Dot Shape</label>
+                <label className="text-[10px] text-ui-muted block mb-1">Dot Shape</label>
                 <select
                   value={dotShape}
                   onChange={(e) => setDotShape(e.target.value as HalftoneDotShape)}
-                  className="w-full bg-[#161616] border border-white/[0.08] text-[#e5e5e5] text-xs rounded px-2 py-1 cursor-pointer"
+                  className="w-full bg-ui-input border border-ui-default text-ui-primary text-xs rounded-ui-sm px-2 py-1 cursor-pointer"
                 >
                   <option value="circle">Circle (Standard)</option>
                   <option value="euclidean">Euclidean (Halftone)</option>
@@ -173,8 +173,8 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
               {/* Angle */}
               <div>
                 <div className="flex items-center justify-between text-[10px] mb-1">
-                  <span className="text-[#8a8a8a]">Angle</span>
-                  <span className="font-mono text-[#e5e5e5]">{angle}°</span>
+                  <span className="text-ui-muted">Angle</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{angle}°</span>
                 </div>
                 <input
                   type="range"
@@ -185,14 +185,14 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
                   onChange={(e) => setAngle(parseInt(e.target.value, 10))}
                   className="w-full"
                 />
-                <div className="flex items-center justify-between text-[9px] text-[#8a8a8a] font-mono mt-0.5">
+                <div className="flex items-center justify-between text-[9px] text-ui-muted font-ui-mono tabular-nums mt-0.5">
                   {ANGLE_PRESETS.map((p) => (
                     <button
                       key={p}
                       type="button"
                       onClick={() => setAngle(p)}
-                      className={`hover:text-[#e5e5e5] transition-colors cursor-pointer ${
-                        angle === p ? 'text-[var(--accent)] font-semibold' : ''
+                      className={`hover:text-ui-primary transition-colors cursor-pointer ${
+                        angle === p ? 'text-ui-accent font-semibold' : ''
                       }`}
                     >
                       {p}°
@@ -204,9 +204,9 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
           </div>
 
           {/* Density Slider & Presets */}
-          <div className="p-2.5 bg-[#161616] rounded border border-white/[0.06]">
+          <div className="p-2.5 bg-ui-header rounded-ui-md border border-ui-subtle">
             <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="text-[#cccccc]">Density</span>
+              <span className="text-ui-secondary">Density</span>
               <div className="flex items-center space-x-1">
                 <input
                   type="number"
@@ -217,9 +217,9 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
                     const v = parseInt(e.target.value, 10);
                     if (!isNaN(v)) setDensity(Math.max(1, Math.min(100, v)));
                   }}
-                  className="w-12 bg-[#202020] border border-white/[0.08] text-[#e5e5e5] font-mono text-xs rounded px-1.5 py-0.5 text-right"
+                  className="w-12 bg-ui-input border border-ui-default text-ui-primary font-ui-mono tabular-nums text-xs rounded-ui-sm px-1.5 py-0.5 text-right"
                 />
-                <span className="text-xs text-[#8a8a8a] font-mono">%</span>
+                <span className="text-xs text-ui-muted font-ui-mono">%</span>
               </div>
             </div>
             <input
@@ -231,14 +231,14 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
               onChange={(e) => setDensity(parseInt(e.target.value, 10))}
               className="w-full mb-1.5"
             />
-            <div className="flex items-center justify-between text-[9px] text-[#8a8a8a] font-mono">
+            <div className="flex items-center justify-between text-[9px] text-ui-muted font-ui-mono tabular-nums">
               {DENSITY_PRESETS.map((p) => (
                 <button
                   key={p}
                   type="button"
                   onClick={() => setDensity(p)}
-                  className={`hover:text-[#e5e5e5] px-1 py-0.5 rounded transition-colors cursor-pointer ${
-                    density === p ? 'bg-[var(--accent-subtle)] text-[var(--accent)] font-semibold' : ''
+                  className={`hover:text-ui-primary px-1 py-0.5 rounded-ui-xs transition-colors cursor-pointer ${
+                    density === p ? 'bg-ui-accent-subtle text-ui-accent font-semibold' : ''
                   }`}
                 >
                   {p}%
@@ -248,9 +248,9 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
           </div>
 
           {/* Frequency (Lines / LPI) */}
-          <div className="p-2.5 bg-[#161616] rounded border border-white/[0.06]">
+          <div className="p-2.5 bg-ui-header rounded-ui-md border border-ui-subtle">
             <div className="flex items-center justify-between text-xs mb-1.5">
-              <span className="text-[#cccccc]">Screen Frequency (LPI)</span>
+              <span className="text-ui-secondary">Screen Frequency (LPI)</span>
               <div className="flex items-center space-x-1">
                 <input
                   type="number"
@@ -262,9 +262,9 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
                     const v = parseFloat(e.target.value);
                     if (!isNaN(v)) setFrequency(Math.max(20, Math.min(85, v)));
                   }}
-                  className="w-12 bg-[#202020] border border-white/[0.08] text-[#e5e5e5] font-mono text-xs rounded px-1.5 py-0.5 text-right"
+                  className="w-12 bg-ui-input border border-ui-default text-ui-primary font-ui-mono tabular-nums text-xs rounded-ui-sm px-1.5 py-0.5 text-right"
                 />
-                <span className="text-xs text-[#8a8a8a] font-mono">L</span>
+                <span className="text-xs text-ui-muted font-ui-mono">L</span>
               </div>
             </div>
             <input
@@ -276,14 +276,14 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
               onChange={(e) => setFrequency(parseFloat(e.target.value))}
               className="w-full mb-1.5"
             />
-            <div className="flex items-center justify-between text-[9px] text-[#8a8a8a] font-mono">
+            <div className="flex items-center justify-between text-[9px] text-ui-muted font-ui-mono tabular-nums">
               {FREQUENCY_PRESETS.map((p) => (
                 <button
                   key={p}
                   type="button"
                   onClick={() => setFrequency(p)}
-                  className={`hover:text-[#e5e5e5] px-1 py-0.5 rounded transition-colors cursor-pointer ${
-                    frequency === p ? 'bg-[var(--accent-subtle)] text-[var(--accent)] font-semibold' : ''
+                  className={`hover:text-ui-primary px-1 py-0.5 rounded-ui-xs transition-colors cursor-pointer ${
+                    frequency === p ? 'bg-ui-accent-subtle text-ui-accent font-semibold' : ''
                   }`}
                 >
                   {p}
@@ -294,11 +294,11 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-end gap-2">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
-            className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5] font-medium transition-colors cursor-pointer text-xs"
+            className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-ui-primary font-medium transition-colors cursor-pointer text-xs"
           >
             Cancel
           </button>
@@ -313,7 +313,7 @@ export const SimpleToneModal: React.FC<SimpleToneModalProps> = ({
                 densityType: 'specified',
               })
             }
-            className="px-4 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 font-medium transition-opacity cursor-pointer text-xs"
+            className="px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 font-medium transition-opacity cursor-pointer text-xs"
           >
             OK
           </button>

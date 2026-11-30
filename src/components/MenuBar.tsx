@@ -342,10 +342,10 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({ sections = DEFAULT_
                 aria-expanded={isOpen}
                 onClick={() => handleHeaderClick(section.id)}
                 onMouseEnter={() => handleHeaderMouseEnter(section.id)}
-                className={`h-6 px-2 rounded text-[11px] transition-colors cursor-pointer ${
+                className={`h-6 px-2 rounded-ui-sm text-[11px] transition-colors cursor-pointer ${
                   isOpen
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5]'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                    ? 'bg-ui-control-active text-ui-primary'
+                    : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                 }`}
               >
                 {section.label}
@@ -364,14 +364,14 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({ sections = DEFAULT_
               role="menu"
               style={{ top: menuPos.top, left: menuPos.left }}
               onMouseEnter={clearSubmenuTimer}
-              className="fixed min-w-[216px] max-h-[calc(100vh-44px)] overflow-y-auto bg-[#202020] border border-[#2f2f2f] rounded-md p-1 z-[9998] text-[11px] text-[#e5e5e5] shadow-[0_14px_36px_rgba(0,0,0,0.72)] select-none"
+              className="fixed min-w-[216px] max-h-[calc(100vh-44px)] overflow-y-auto bg-ui-elevated border border-ui-default rounded-ui-md p-1 z-[9998] text-[11px] text-ui-primary shadow-ui-popover select-none"
             >
               {activeSection.items.length === 0 ? (
-                <div className="px-2.5 py-1.5 text-[#8a8a8a]">Empty</div>
+                <div className="px-2.5 py-1.5 text-ui-muted">Empty</div>
               ) : (
                 activeSection.items.map((item, idx) => {
                   if (item.divider) {
-                    return <div key={`div-${idx}`} className="my-1 h-px bg-[#2c2c2c]" />;
+                    return <div key={`div-${idx}`} className="my-1 border-t border-ui-subtle" />;
                   }
 
                   const hasSubmenu = Boolean(item.submenu && item.submenu.length > 0);
@@ -379,16 +379,16 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({ sections = DEFAULT_
                   const isFocused = focusedIndex === idx && !item.disabled;
                   const itemKey = item.id || `item-${idx}`;
 
-                  const itemClassName = `w-full flex items-center justify-between px-2 py-1.5 rounded text-left transition-colors ${
+                  const itemClassName = `group w-full flex items-center justify-between px-2 py-1.5 rounded-ui-sm text-left transition-colors ${
                     item.disabled
-                      ? 'text-[#8a8a8a]/40 cursor-not-allowed'
+                      ? 'text-ui-disabled cursor-not-allowed'
                       : isSubmenuOpen || isFocused
                       ? item.danger
-                        ? 'bg-red-500/15 text-red-300 cursor-pointer'
-                        : 'bg-[#2c2c2c] text-[#e5e5e5] cursor-pointer'
+                        ? 'bg-ui-danger/15 text-ui-danger cursor-pointer'
+                        : 'bg-ui-control-hover text-ui-primary cursor-pointer'
                       : item.danger
-                      ? 'text-red-400 hover:bg-red-500/15 hover:text-red-300 cursor-pointer'
-                      : 'text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer'
+                      ? 'text-ui-danger hover:bg-ui-danger/15 cursor-pointer'
+                      : 'text-ui-primary hover:bg-ui-control-hover cursor-pointer'
                   }`;
 
                   const itemInner = (
@@ -397,22 +397,30 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({ sections = DEFAULT_
                         {activeSectionHasCheckables && (
                           <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
                             {item.checked ? (
-                              <Check className="w-3 h-3 text-[var(--accent)]" />
+                              <Check className="w-3 h-3 text-ui-accent" />
                             ) : null}
                           </span>
                         )}
                         {item.icon && (
-                          <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+                          <span className="ui-icon-stroke w-3.5 h-3.5 flex items-center justify-center shrink-0">
                             {item.icon}
                           </span>
                         )}
                         <span className="truncate">{item.label}</span>
                       </span>
                       {hasSubmenu ? (
-                        <ChevronRight className="w-3 h-3 text-[#8a8a8a] ml-3 shrink-0" />
+                        <ChevronRight
+                          className={`w-3 h-3 ml-3 shrink-0 ${
+                            item.disabled ? 'text-ui-disabled' : 'text-ui-muted'
+                          }`}
+                        />
                       ) : (
                         item.shortcut && (
-                          <span className="ml-4 font-mono text-[10px] text-[#8a8a8a] shrink-0">
+                          <span
+                            className={`ml-4 font-ui-mono tabular-nums text-[10px] shrink-0 ${
+                              item.disabled ? 'text-ui-disabled' : 'text-ui-muted'
+                            }`}
+                          >
                             {item.shortcut}
                           </span>
                         )
@@ -473,11 +481,11 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({ sections = DEFAULT_
                 role="menu"
                 style={{ top: submenuPos.top, left: submenuPos.left }}
                 onMouseEnter={clearSubmenuTimer}
-                className="fixed min-w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-[#202020] border border-[#2f2f2f] rounded-md p-1 z-[9999] text-[11px] text-[#e5e5e5] shadow-[0_14px_36px_rgba(0,0,0,0.75)] select-none"
+                className="fixed min-w-[220px] max-h-[calc(100vh-16px)] overflow-y-auto bg-ui-elevated border border-ui-default rounded-ui-md p-1 z-[9999] text-[11px] text-ui-primary shadow-ui-popover select-none"
               >
                 {activeSubmenuParent.submenu.map((subItem, sIdx) => {
                   if (subItem.divider) {
-                    return <div key={`subdiv-${sIdx}`} className="my-1 h-px bg-[#2c2c2c]" />;
+                    return <div key={`subdiv-${sIdx}`} className="my-1 border-t border-ui-subtle" />;
                   }
                   const isSubFocused = focusedSubIndex === sIdx && !subItem.disabled;
                   return (
@@ -491,30 +499,34 @@ export const MenuBar: React.FC<MenuBarProps> = React.memo(({ sections = DEFAULT_
                         if (!subItem.disabled) setFocusedSubIndex(sIdx);
                       }}
                       onClick={() => handleItemClick(subItem)}
-                      className={`w-full flex items-center justify-between px-2 py-1.5 rounded text-left transition-colors ${
+                      className={`w-full flex items-center justify-between px-2 py-1.5 rounded-ui-sm text-left transition-colors ${
                         subItem.disabled
-                          ? 'text-[#8a8a8a]/40 cursor-not-allowed'
+                          ? 'text-ui-disabled cursor-not-allowed'
                           : isSubFocused
                           ? subItem.danger
-                            ? 'bg-red-500/15 text-red-300 cursor-pointer'
-                            : 'bg-[#2c2c2c] text-[#e5e5e5] cursor-pointer'
+                            ? 'bg-ui-danger/15 text-ui-danger cursor-pointer'
+                            : 'bg-ui-control-hover text-ui-primary cursor-pointer'
                           : subItem.danger
-                          ? 'text-red-400 hover:bg-red-500/15 hover:text-red-300 cursor-pointer'
-                          : 'text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer'
+                          ? 'text-ui-danger hover:bg-ui-danger/15 cursor-pointer'
+                          : 'text-ui-primary hover:bg-ui-control-hover cursor-pointer'
                       }`}
                     >
                       <span className="flex items-center gap-2 min-w-0">
                         {activeSubmenuHasCheckables && (
                           <span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
                             {subItem.checked ? (
-                              <Check className="w-3 h-3 text-[var(--accent)]" />
+                              <Check className="w-3 h-3 text-ui-accent" />
                             ) : null}
                           </span>
                         )}
                         <span className="truncate">{subItem.label}</span>
                       </span>
                       {subItem.shortcut && (
-                        <span className="ml-4 font-mono text-[10px] text-[#8a8a8a] shrink-0">
+                        <span
+                          className={`ml-4 font-ui-mono tabular-nums text-[10px] shrink-0 ${
+                            subItem.disabled ? 'text-ui-disabled' : 'text-ui-muted'
+                          }`}
+                        >
                           {subItem.shortcut}
                         </span>
                       )}

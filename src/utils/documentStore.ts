@@ -29,6 +29,7 @@ export class TileGridSession {
   public readonly undoCache: UndoCacheManager;
   public history: HistoryItem[] = [];
   public historyIndex: number = -1;
+  public localRedoStack: string[] = [];
   public lastAccessedAt: number;
   public isActive: boolean = false;
   private disposed: boolean = false;
@@ -73,6 +74,7 @@ export class TileGridSession {
   public async resetHistory(): Promise<void> {
     this.history = [];
     this.historyIndex = -1;
+    this.localRedoStack = [];
     await this.undoCache.clearCache();
   }
 
@@ -86,6 +88,7 @@ export class TileGridSession {
 
     this.history = [];
     this.historyIndex = -1;
+    this.localRedoStack = [];
 
     this.tileGrid.clearAll();
     const mm = this.tileGrid.getMemoryManager();

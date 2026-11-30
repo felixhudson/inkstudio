@@ -41,8 +41,9 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
   return (
     <div
       data-testid="document-tab-bar"
+      data-chrome-bar="tabs"
       data-theme-preset="modern"
-      className="h-7 flex items-center px-1.5 select-none z-20 shrink-0 overflow-x-auto no-scrollbar bg-[#1a1a1a] border-b border-white/[0.06]"
+      className="h-7 flex items-center px-1.5 select-none z-20 shrink-0 overflow-x-auto no-scrollbar bg-ui-header border-b border-ui-subtle"
     >
       <div className="flex items-center space-x-1 h-full py-0.5">
         {documents.map((doc) => {
@@ -55,15 +56,15 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
               onClick={() => onSelectDocument(doc.id)}
               onDoubleClick={(e) => handleStartRename(e, doc)}
               title={`${doc.name}${isDirty ? ' *' : ''} (${doc.dimensions.width}×${doc.dimensions.height}px)`}
-              className={`group relative h-full flex items-center space-x-1.5 px-2.5 rounded text-[11px] cursor-pointer transition-colors ${
+              className={`group relative h-full flex items-center space-x-1.5 px-2.5 rounded-ui-sm text-[11px] cursor-pointer transition-colors ${
                 isActive
-                  ? 'bg-[#262626] text-[#e5e5e5] font-medium border border-white/[0.08]'
-                  : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]/60 border border-transparent'
+                  ? 'bg-ui-control text-ui-primary font-medium border border-ui-default'
+                  : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover border border-transparent'
               }`}
             >
               <File
                 className={`w-3 h-3 shrink-0 ${
-                  isActive ? 'text-[var(--accent)]' : 'text-[#666666]'
+                  isActive ? 'text-ui-accent' : 'text-ui-icon-muted'
                 }`}
               />
 
@@ -79,7 +80,7 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
                   }}
                   autoFocus
                   onClick={(e) => e.stopPropagation()}
-                  className="bg-[#161616] text-[#e5e5e5] text-[11px] px-1 py-0.5 rounded-sm outline-none border border-[var(--accent)] w-28"
+                  className="bg-ui-input text-ui-primary text-[11px] px-1 py-0.5 rounded-ui-xs outline-none border border-ui-focus w-28"
                 />
               ) : (
                 <span className="truncate max-w-[160px] tracking-normal">
@@ -87,7 +88,7 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
                   {isDirty && (
                     <span
                       data-testid={`dirty-indicator-${doc.id}`}
-                      className="ml-0.5 text-[var(--accent)] font-bold"
+                      className="ml-0.5 text-ui-accent font-bold"
                       title="Unsaved changes"
                     >
                       *
@@ -104,17 +105,17 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
                 }}
                 aria-label={`Close ${doc.name}`}
                 title="Close file"
-                className={`p-0.5 rounded transition-colors cursor-pointer ${
+                className={`p-0.5 rounded-ui-xs transition-colors cursor-pointer ${
                   isActive
-                    ? 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-white/10'
-                    : 'text-transparent group-hover:text-[#8a8a8a] hover:!text-[#e5e5e5] hover:bg-white/10'
+                    ? 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
+                    : 'text-transparent group-hover:text-ui-muted hover:!text-ui-primary hover:bg-ui-control-hover'
                 }`}
               >
                 <X className="w-3 h-3" />
               </button>
 
               {isActive && (
-                <div className="absolute bottom-0 left-2 right-2 h-[2px] bg-[var(--accent)] rounded-full" />
+                <div className="absolute bottom-0 left-2 right-2 h-[2px] bg-ui-accent rounded-full" />
               )}
             </div>
           );
@@ -126,7 +127,7 @@ export const DocumentTabBar: React.FC<DocumentTabBarProps> = React.memo(({
         onClick={onNewDocument}
         aria-label="New Document"
         title="Create New File (Ctrl+N)"
-        className="ml-1 p-1 rounded transition-colors flex items-center justify-center shrink-0 cursor-pointer text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]"
+        className="ml-1 p-1 rounded-ui-sm transition-colors flex items-center justify-center shrink-0 cursor-pointer text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover"
       >
         <Plus className="w-3.5 h-3.5" />
       </button>

@@ -25,20 +25,20 @@ export const FirstTimeNameModal: React.FC<FirstTimeNameModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="first-time-name-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
     >
-      <div className="bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] w-full max-w-[400px] overflow-hidden text-xs text-[#e5e5e5]">
+      <div className="bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover w-full max-w-[400px] overflow-hidden text-xs text-ui-primary">
         {/* Title Bar */}
-        <div className="h-9 px-3.5 bg-[#161616] border-b border-[#2c2c2c] flex items-center gap-2">
-          <User className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-          <h2 id="first-time-name-title" className="text-xs font-medium text-[#e5e5e5] tracking-wide">
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center gap-2">
+          <User className="w-3.5 h-3.5 text-ui-accent shrink-0" />
+          <h2 id="first-time-name-title" className="text-xs font-medium text-ui-primary tracking-wide">
             Artist Profile
           </h2>
         </div>
 
         <form onSubmit={handleSubmit}>
           <div className="p-4 space-y-2">
-            <label htmlFor="user-name-input" className="block text-[11px] font-medium text-[#e5e5e5]">
+            <label htmlFor="user-name-input" className="block text-[11px] font-medium text-ui-primary">
               Display Name
             </label>
             <input
@@ -49,17 +49,17 @@ export const FirstTimeNameModal: React.FC<FirstTimeNameModalProps> = ({
               onChange={(e) => setName(e.target.value)}
               placeholder="Artist"
               maxLength={40}
-              className="w-full px-3 py-2 bg-[#161616] border border-[#2c2c2c] rounded text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/60 focus:border-[var(--accent-border)] outline-none"
+              className="w-full px-3 py-2 bg-ui-input border border-ui-default rounded-ui-sm text-xs text-ui-primary placeholder:text-ui-muted/60 focus:border-ui-focus outline-none"
             />
-            <p className="text-[11px] text-[#8a8a8a]">
+            <p className="text-[11px] text-ui-muted">
               Configures session metadata. Editable anytime in Preferences.
             </p>
           </div>
 
-          <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-end">
+          <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-end">
             <button
               type="submit"
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:bg-ui-accent-hover text-xs font-medium transition-colors cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
               <span>Continue</span>

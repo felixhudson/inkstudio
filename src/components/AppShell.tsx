@@ -7,6 +7,7 @@ import {
   HistoryItemMeta,
   LayerItem,
   MenuSection,
+  NewCanvasOptions,
   SpeechBalloon,
   TransformSession,
   ShapeDragPreview,
@@ -46,6 +47,7 @@ import {
   useToolStore,
   useUiStore,
   useWorkspaceStore,
+  workspaceStoreActions,
 } from '../stores';
 import { Header } from './Header';
 import { WelcomeScreen } from './WelcomeScreen';
@@ -55,6 +57,27 @@ import { StatusBar } from './StatusBar';
 import { DockWorkspace } from './DockWorkspace';
 import { WorkspaceCommandHandlers } from './CommandBar';
 import { CollabRoomOverlay, CollabRoomOverlayProps } from './CollabRoomOverlay';
+import { AppearanceStudioDrawer } from './AppearanceStudioDrawer';
+import { ToolOptionsBar } from './ToolOptionsBar';
+
+/**
+ * Isolated root CSS-token synchronizer so 60fps appearance slider scrubbing
+ * never triggers re-renders of AppShell, Header, or docked palettes.
+ */
+const AppearanceRootSync: React.FC = React.memo(() => {
+  const appearance = useUiStore((s) => s.appSettings.appearance);
+  const themePreset = useUiStore((s) => s.appSettings.themePreset);
+
+  useEffect(() => {
+    applyAppearanceTokens(document.documentElement, appearance, {
+      themePreset,
+      legacyAccent: appearance.accent,
+    });
+  }, [appearance, themePreset]);
+
+  return null;
+});
+AppearanceRootSync.displayName = 'AppearanceRootSync';
 
 interface CanvasAreaContainerProps {
   viewportRef: React.RefObject<HTMLDivElement | null>;
@@ -75,7 +98,7 @@ interface CanvasAreaContainerProps {
   startPan: (e: React.PointerEvent) => void;
   startRotate: (e: React.PointerEvent) => void;
   startZoomDrag?: (e: React.PointerEvent) => void;
-  onSampleColor?: (pt: { x: number; y: number }) => void;
+  onSampleColor?: (pt: { x: number; y: number }, commit?: boolean) => void;
   onUndo?: () => void;
   onRedo?: () => void;
   onFlipHorizontal?: () => void;
@@ -99,8 +122,10 @@ interface CanvasAreaContainerProps {
   draftCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   strokeCanvasRef: React.RefObject<HTMLCanvasElement | null>;
   peers: CollabPeer[];
+  peerCursorStore?: import('../utils/peerCursorStore').PeerCursorStore;
   activePings: Array<{ id: string; x: number; y: number; color: string; name: string }>;
   remoteDraftCanvasesRef: React.MutableRefObject<Map<string | number, HTMLCanvasElement>>;
+  remoteDraftManager?: import('../engine/RemoteDraftCanvasManager').RemoteDraftCanvasManager;
   selection: CanvasSelection | null;
   onDeselect: () => void;
   onTransformSelection: () => void;
@@ -278,8 +303,10 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       draftCanvasRef={props.draftCanvasRef}
       strokeCanvasRef={props.strokeCanvasRef}
       peers={props.peers}
+      peerCursorStore={props.peerCursorStore}
       activePings={props.activePings}
       remoteDraftCanvasesRef={props.remoteDraftCanvasesRef}
+      remoteDraftManager={props.remoteDraftManager}
       tool={tool}
       fillSettings={fillSettings}
       onUpdateFillSettings={toolStoreActions.updateFillSettings}
@@ -377,6 +404,7 @@ const StatusBarContainer: React.FC<StatusBarContainerProps> = React.memo(
   ({ zoom, rotation, onResetRotation, onResetZoomTo100 }) => {
     const tool = useToolStore((s) => s.tool);
     const brushSettings = useToolStore((s) => s.brushSettings);
+    const dimensions = useDocumentStore((s) => s.dimensions);
     const colorMode = useDocumentStore((s) => s.colorMode);
     const hasOpenDocument = useDocumentStore(selectHasOpenDocument);
     const softProofSettings = useDocumentStore((s) => s.softProofSettings);
@@ -384,6 +412,7 @@ const StatusBarContainer: React.FC<StatusBarContainerProps> = React.memo(
     const showCursorCoordinates = useUiStore((s) => s.appSettings.showCursorCoordinates);
     const showPressureInStatusBar = useUiStore((s) => s.appSettings.showPressureInStatusBar);
     const themePreset = useUiStore((s) => s.appSettings.themePreset);
+    const statusBarModules = useWorkspaceStore((s) => s.statusBarModules);
 
     const handleToggleValueCheck = useCallback(() => {
       documentStoreActions.toggleValueCheck();
@@ -393,6 +422,7 @@ const StatusBarContainer: React.FC<StatusBarContainerProps> = React.memo(
       <StatusBar
         tool={tool}
         brushSettings={brushSettings}
+        dimensions={dimensions}
         zoom={zoom}
         rotation={rotation}
         onResetRotation={onResetRotation}
@@ -400,6 +430,7 @@ const StatusBarContainer: React.FC<StatusBarContainerProps> = React.memo(
         colorMode={colorMode}
         showCursorCoordinates={showCursorCoordinates}
         showPressureInStatusBar={showPressureInStatusBar}
+        modules={statusBarModules}
         hasOpenDocument={hasOpenDocument}
         themePreset={themePreset}
         softProofSettings={softProofSettings}
@@ -451,6 +482,7 @@ export interface AppShellProps {
   // Welcome props
   handleTriggerOpenFile: () => void;
   handleSelectWelcomeDocument: (doc: RecentDocument) => void;
+  handleCreateNewCanvas?: (options: NewCanvasOptions) => void;
   showToast: (msg: string) => void;
   // Canvas & Drawing props
   canvasProps: CanvasAreaContainerProps;
@@ -551,6 +583,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     collabRoomOverlayProps,
     handleTriggerOpenFile,
     handleSelectWelcomeDocument,
+    handleCreateNewCanvas,
     showToast,
     canvasProps,
     historyList,
@@ -618,29 +651,35 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     const appView = useUiStore((s) => s.appView);
     const modernAccent = useUiStore((s) => s.appSettings.modernAccent || 'neutral');
     const themePreset = useUiStore((s) => s.appSettings.themePreset);
-    const appearance = useUiStore((s) => s.appSettings.appearance);
     const interfaceScale = useUiStore(
       (s) => s.appSettings.interfaceScale ?? DEFAULT_INTERFACE_SCALE
     );
     const showCheckerboard = useUiStore((s) => s.appSettings.showCheckerboard);
     const userName = useUiStore((s) => s.appSettings.userName);
     const isWebtoonMode = useUiStore((s) => s.isWebtoonMode);
+    const isAppearanceStudioOpen = useUiStore((s) => s.isAppearanceStudioOpen);
     const showStatusBar = useWorkspaceStore((s) => s.showStatusBar);
     const showDocumentTabs = useWorkspaceStore((s) => s.showDocumentTabs);
+    const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
+    const hideHeaderInFocus = useWorkspaceStore((s) => s.focusHud.hideHeaderInFocus);
 
-    useEffect(() => {
-      applyAppearanceTokens(document.documentElement, appearance, {
-        themePreset,
-        legacyAccent: modernAccent,
-      });
-    }, [appearance, themePreset, modernAccent]);
+    const isFocusModeActive = palettesHidden && hasOpenDocument && appView === 'workspace';
+    const hideHeaderNow = isFocusModeActive && hideHeaderInFocus;
 
     useEffect(() => {
       void applyInterfaceScale(interfaceScale);
     }, [interfaceScale]);
 
+    const handleToggleFocusMode = useCallback(() => {
+      workspaceStoreActions.togglePalettesHidden();
+    }, []);
+
     const handleOpenNewCanvas = useCallback(() => {
       uiStoreActions.setNewCanvasModalOpen(true);
+    }, []);
+
+    const handleToggleAppearanceStudio = useCallback(() => {
+      uiStoreActions.toggleAppearanceStudio();
     }, []);
 
     const handleOpenSettings = useCallback(() => {
@@ -963,6 +1002,7 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         className="flex flex-col w-full h-full overflow-hidden bg-ui-void text-ui-primary font-ui-sans gap-px app-root-container"
         data-theme={themePreset}
         data-accent={modernAccent}
+        data-focus-mode={String(isFocusModeActive)}
       >
         {/* Hidden File Inputs */}
         <input
@@ -987,53 +1027,79 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
           className="hidden"
         />
 
-        {/* Consolidated Single Slim 36px Header Bar */}
-        <Header
-          canUndo={hasOpenDocument && canUndo}
-          canRedo={hasOpenDocument && canRedo}
-          onUndo={handleUndo}
-          onRedo={redo}
-          zoom={zoom}
-          onZoomIn={zoomIn}
-          onZoomOut={zoomOut}
-          onResetZoom={resetZoomAndCenter}
-          rotation={rotation}
-          onResetRotation={resetRotation}
-          flipX={flipX}
-          flipY={flipY}
-          onToggleFlipHorizontal={toggleFlipHorizontal}
-          onToggleFlipVertical={toggleFlipVertical}
-          onResetViewFlip={resetViewFlip}
-          valueCheckEnabled={valueCheckEnabled}
-          onToggleValueCheck={handleToggleValueCheck}
-          dimensions={dimensions}
-          colorMode={colorMode}
-          menuSections={menuSections}
-          hasOpenDocument={hasOpenDocument}
-          documents={documents}
-          activeDocumentId={activeDocumentId}
-          onSelectDocument={handleSelectDocument}
-          onCloseDocument={handleCloseDocument}
-          onNewDocument={handleOpenNewCanvas}
-          onRenameDocument={handleRenameDocument}
-          commandHandlers={commandHandlers}
-          isCollabConnected={isCollabConnected}
-          isCollabReconnecting={isCollabReconnecting}
-          collabPeerCount={collabPeerCount}
-          onOpenCollabModal={onOpenCollabModal}
-          onOpenSettings={handleOpenSettings}
-          themePreset={themePreset}
-          softProofSettings={softProofSettings}
-          appView={appView}
-          onSelectAppView={handleSelectAppView}
-        />
+        <AppearanceRootSync />
+
+        {/* Consolidated Single Slim 36px Header Bar (retracted in Focus Mode when hideHeaderInFocus is on) */}
+        {!hideHeaderNow && (
+          <Header
+            canUndo={hasOpenDocument && canUndo}
+            canRedo={hasOpenDocument && canRedo}
+            onUndo={handleUndo}
+            onRedo={redo}
+            zoom={zoom}
+            onZoomIn={zoomIn}
+            onZoomOut={zoomOut}
+            onResetZoom={resetZoomAndCenter}
+            rotation={rotation}
+            onResetRotation={resetRotation}
+            flipX={flipX}
+            flipY={flipY}
+            onToggleFlipHorizontal={toggleFlipHorizontal}
+            onToggleFlipVertical={toggleFlipVertical}
+            onResetViewFlip={resetViewFlip}
+            valueCheckEnabled={valueCheckEnabled}
+            onToggleValueCheck={handleToggleValueCheck}
+            dimensions={dimensions}
+            colorMode={colorMode}
+            menuSections={menuSections}
+            hasOpenDocument={hasOpenDocument}
+            documents={documents}
+            activeDocumentId={activeDocumentId}
+            onSelectDocument={handleSelectDocument}
+            onCloseDocument={handleCloseDocument}
+            onNewDocument={handleOpenNewCanvas}
+            onRenameDocument={handleRenameDocument}
+            commandHandlers={commandHandlers}
+            isCollabConnected={isCollabConnected}
+            isCollabReconnecting={isCollabReconnecting}
+            collabPeerCount={collabPeerCount}
+            onOpenCollabModal={onOpenCollabModal}
+            isFocusMode={isFocusModeActive}
+            onToggleFocusMode={handleToggleFocusMode}
+            isAppearanceStudioOpen={isAppearanceStudioOpen}
+            onToggleAppearanceStudio={handleToggleAppearanceStudio}
+            onOpenSettings={handleOpenSettings}
+            themePreset={themePreset}
+            softProofSettings={softProofSettings}
+            appView={appView}
+            onSelectAppView={handleSelectAppView}
+          />
+        )}
+
+        {/* Optional Single-Row Contextual Tool Options Bar (retracted in Focus Mode) */}
+        {hasOpenDocument && appView === 'workspace' && !palettesHidden && (
+          <ToolOptionsBar
+            onDeselect={canvasProps.onDeselect}
+            onTransformSelection={canvasProps.onTransformSelection}
+            onInvertSelection={canvasProps.onInvertSelection}
+            onExpandSelection={canvasProps.onExpandSelection}
+            onFeatherSelection={canvasProps.onFeatherSelection}
+            onFlipHorizontal={toggleFlipHorizontal}
+            onFlipVertical={toggleFlipVertical}
+            onResetRotation={resetRotation}
+          />
+        )}
 
         {/* Main Workspace */}
-        <div className="flex flex-1 min-h-0 overflow-hidden relative gap-px bg-ui-void">
+        <div
+          data-chrome-workspace-frame="true"
+          className="flex flex-1 min-h-0 overflow-hidden relative gap-px bg-ui-void"
+        >
           {!hasOpenDocument || appView === 'home' ? (
             <WelcomeScreen
               userName={userName}
               onNewDocument={handleOpenNewCanvas}
+              onCreateQuickCanvas={handleCreateNewCanvas}
               onOpenFile={handleTriggerOpenFile}
               onSelectRecentDocument={handleSelectWelcomeDocument}
               showToast={showToast}
@@ -1060,8 +1126,18 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
               layerSidebarProps={layerSidebarProps}
               navigatorProps={navigatorProps}
               autoActionProps={autoActionProps}
+              statusBar={
+                showStatusBar && !palettesHidden ? (
+                  <StatusBarContainer
+                    zoom={zoom}
+                    rotation={rotation}
+                    onResetRotation={resetRotation}
+                    onResetZoomTo100={handleZoomActualSize}
+                  />
+                ) : null
+              }
             >
-              {showDocumentTabs && (
+              {showDocumentTabs && !palettesHidden && (
                 <DocumentTabBar
                   documents={documents}
                   activeDocumentId={activeDocumentId}
@@ -1073,7 +1149,10 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
                 />
               )}
 
-              <div className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden relative">
+              <div
+                data-chrome-canvas-stage="true"
+                className="flex flex-col flex-1 min-w-0 min-h-0 overflow-hidden relative bg-ui-canvas-matte"
+              >
                 <CanvasAreaContainer
                   {...canvasProps}
                   isExternalFileDropActive={
@@ -1094,18 +1173,11 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
                   />
                 )}
               </div>
-
-              {showStatusBar && (
-                <StatusBarContainer
-                  zoom={zoom}
-                  rotation={rotation}
-                  onResetRotation={resetRotation}
-                  onResetZoomTo100={handleZoomActualSize}
-                />
-              )}
             </DockWorkspace>
           )}
         </div>
+
+        <AppearanceStudioDrawer showToast={showToast} />
 
         {children}
       </div>

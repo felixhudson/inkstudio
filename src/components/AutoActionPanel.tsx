@@ -94,14 +94,14 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
     };
 
     return (
-      <div className="flex flex-col h-full w-full bg-[#202020] text-[#e5e5e5] select-none overflow-hidden">
+      <div className="flex flex-col h-full w-full bg-ui-panel text-ui-primary select-none overflow-hidden">
         {/* Set Selector & Toolbar */}
-        <div className="p-2 border-b border-[#2c2c2c] space-y-1.5 shrink-0">
+        <div className="p-2 border-b border-ui-subtle space-y-1.5 shrink-0">
           <div className="flex items-center gap-1">
             <select
               value={activeSet?.id ?? ''}
               onChange={(e) => autoActionStoreActions.selectSet(e.target.value)}
-              className="flex-1 bg-[#161616] text-[11px] text-[#e5e5e5] px-1.5 py-1 rounded border border-[#2c2c2c] min-w-0"
+              className="flex-1 bg-ui-input text-[11px] text-ui-primary px-1.5 py-1 rounded-ui-sm border border-ui-default min-w-0"
             >
               {sets.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -113,7 +113,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
               type="button"
               onClick={handleCreateSet}
               title="New Action Set"
-              className="p-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+              className="p-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-icon-muted hover:text-ui-primary cursor-pointer transition-colors"
             >
               <FolderPlus className="w-3.5 h-3.5" />
             </button>
@@ -121,7 +121,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
               type="button"
               onClick={handleImportJson}
               title="Import Action Sets (.json)"
-              className="p-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+              className="p-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-icon-muted hover:text-ui-primary cursor-pointer transition-colors"
             >
               <Upload className="w-3.5 h-3.5" />
             </button>
@@ -129,7 +129,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
               type="button"
               onClick={handleExportJson}
               title="Export Action Sets (.json)"
-              className="p-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+              className="p-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-icon-muted hover:text-ui-primary cursor-pointer transition-colors"
             >
               <Download className="w-3.5 h-3.5" />
             </button>
@@ -144,13 +144,13 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                 if (e.key === 'Enter') handleCreateAction();
               }}
               placeholder="New action name..."
-              className="flex-1 bg-[#161616] text-[11px] text-[#e5e5e5] px-2 py-1 rounded border border-[#2c2c2c] min-w-0 focus:outline-none focus:border-[var(--accent-border)]"
+              className="flex-1 bg-ui-input text-[11px] text-ui-primary placeholder:text-ui-muted px-2 py-1 rounded-ui-sm border border-ui-default min-w-0 focus:outline-none focus:border-ui-focus"
             />
             <button
               type="button"
               onClick={handleCreateAction}
               title="Create Auto Action"
-              className="p-1 rounded bg-[#161616] hover:bg-[#2c2c2c] text-[#e5e5e5] cursor-pointer"
+              className="p-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary cursor-pointer transition-colors"
             >
               <Plus className="w-3.5 h-3.5" />
             </button>
@@ -159,15 +159,15 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
 
         {/* Recording Status Banner */}
         {isRecording && (
-          <div className="px-2.5 py-1 bg-rose-500/15 border-b border-rose-500/30 flex items-center justify-between text-[10px] text-rose-300 shrink-0">
+          <div className="px-2.5 py-1 bg-ui-danger/15 border-b border-ui-danger/30 flex items-center justify-between text-[10px] text-ui-danger shrink-0">
             <div className="flex items-center gap-1.5">
-              <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse" />
+              <span className="w-2 h-2 rounded-full bg-ui-danger animate-pulse" />
               <span>Recording commands...</span>
             </div>
             <button
               type="button"
               onClick={() => autoActionStoreActions.stopRecording()}
-              className="px-1.5 py-0.5 rounded bg-rose-500/25 hover:bg-rose-500/40 text-rose-100 cursor-pointer"
+              className="px-1.5 py-0.5 rounded-ui-xs bg-ui-danger/20 hover:bg-ui-danger/35 text-ui-danger font-medium cursor-pointer transition-colors"
             >
               Stop
             </button>
@@ -177,7 +177,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
         {/* Action List */}
         <div className="flex-1 overflow-y-auto p-1.5 space-y-1">
           {!activeSet || activeSet.actions.length === 0 ? (
-            <div className="text-[11px] text-[#8a8a8a] text-center py-6">
+            <div className="text-[11px] text-ui-muted text-center py-6">
               No actions in this set. Click + to create one.
             </div>
           ) : (
@@ -189,10 +189,10 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
               return (
                 <div
                   key={action.id}
-                  className={`rounded border transition-colors ${
+                  className={`rounded-ui-sm border transition-colors ${
                     isSelected
-                      ? 'bg-[#2c2c2c] border-[#3a3a3a]'
-                      : 'bg-[#161616] border-[#262626] hover:border-[#2c2c2c]'
+                      ? 'bg-ui-control-active border-ui-default'
+                      : 'bg-ui-input border-ui-subtle hover:border-ui-default'
                   }`}
                 >
                   <div
@@ -205,7 +205,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                         e.stopPropagation();
                         toggleExpand(action.id);
                       }}
-                      className="text-[#8a8a8a] hover:text-[#e5e5e5] cursor-pointer"
+                      className="text-ui-icon-muted hover:text-ui-primary cursor-pointer"
                     >
                       {isExpanded ? (
                         <ChevronDown className="w-3 h-3" />
@@ -218,12 +218,12 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                       {action.name}
                     </span>
 
-                    <span className="text-[9px] font-mono text-[#8a8a8a] mr-1">
+                    <span className="text-[9px] font-ui-mono tabular-nums text-ui-muted mr-1">
                       {action.steps.length}
                     </span>
 
                     {isRecThis && (
-                      <span className="w-2 h-2 rounded-full bg-rose-500 animate-pulse mr-0.5" />
+                      <span className="w-2 h-2 rounded-full bg-ui-danger animate-pulse mr-0.5" />
                     )}
 
                     <button
@@ -234,7 +234,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                         onPlayAction(action);
                       }}
                       title="Play Auto Action"
-                      className="p-1 rounded bg-[#161616] hover:bg-[var(--accent)] hover:text-[var(--accent-contrast)] text-[#e5e5e5] disabled:opacity-35 cursor-pointer transition-colors"
+                      className="p-1 rounded-ui-xs bg-ui-control hover:bg-ui-accent hover:text-ui-accent-contrast text-ui-primary disabled:opacity-35 cursor-pointer transition-colors"
                     >
                       <Play className="w-3 h-3" />
                     </button>
@@ -246,23 +246,23 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                         autoActionStoreActions.deleteAction(action.id);
                       }}
                       title="Delete Action"
-                      className="p-1 rounded hover:bg-rose-500/20 text-[#8a8a8a] hover:text-rose-400 cursor-pointer"
+                      className="p-1 rounded-ui-xs hover:bg-ui-danger/15 text-ui-muted hover:text-ui-danger cursor-pointer transition-colors"
                     >
                       <Trash2 className="w-3 h-3" />
                     </button>
                   </div>
 
                   {isExpanded && (
-                    <div className="px-2 pb-1.5 pt-1 space-y-1 border-t border-[#2c2c2c]">
+                    <div className="px-2 pb-1.5 pt-1 space-y-1 border-t border-ui-subtle">
                       {action.steps.length === 0 ? (
-                        <div className="text-[10px] text-[#8a8a8a] italic py-1">
+                        <div className="text-[10px] text-ui-muted italic py-1">
                           Empty. Press Record and perform layer/filter commands.
                         </div>
                       ) : (
                         action.steps.map((step) => (
                           <div
                             key={step.id}
-                            className="flex items-center gap-1.5 text-[10px] text-[#d4d4d4] bg-[#202020] rounded px-1.5 py-1"
+                            className="flex items-center gap-1.5 text-[10px] text-ui-secondary bg-ui-panel border border-ui-subtle rounded-ui-xs px-1.5 py-1"
                           >
                             <input
                               type="checkbox"
@@ -284,7 +284,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
                               onClick={() =>
                                 autoActionStoreActions.deleteStep(action.id, step.id)
                               }
-                              className="text-[#777777] hover:text-rose-400 cursor-pointer"
+                              className="text-ui-muted hover:text-ui-danger cursor-pointer"
                               title="Remove step"
                             >
                               <Trash2 className="w-2.5 h-2.5" />
@@ -301,15 +301,15 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
         </div>
 
         {/* Bottom Transport Bar */}
-        <div className="p-2 border-t border-[#2c2c2c] flex items-center justify-between gap-1.5 shrink-0 bg-[#161616]">
+        <div className="p-2 border-t border-ui-subtle flex items-center justify-between gap-1.5 shrink-0 bg-ui-header">
           <button
             type="button"
             disabled={!hasOpenDocument || isPlaying}
             onClick={handleToggleRecord}
-            className={`flex-1 py-1.5 px-2 rounded text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40 ${
+            className={`flex-1 py-1.5 px-2 rounded-ui-sm text-[11px] font-medium flex items-center justify-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40 border ${
               isRecording
-                ? 'bg-red-500/90 hover:bg-red-500 text-white'
-                : 'bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5]'
+                ? 'bg-ui-danger/20 hover:bg-ui-danger/30 border-ui-danger/50 text-ui-danger'
+                : 'bg-ui-control hover:bg-ui-control-hover border-ui-subtle text-ui-primary'
             }`}
           >
             {isRecording ? (
@@ -319,7 +319,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
               </>
             ) : (
               <>
-                <Circle className="w-3 h-3 text-red-400 fill-red-400" />
+                <Circle className="w-3 h-3 text-ui-danger fill-ui-danger" />
                 <span>Record</span>
               </>
             )}
@@ -329,7 +329,7 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
             type="button"
             disabled={!hasOpenDocument || isPlaying || !selectedAction || selectedAction.steps.length === 0}
             onClick={() => selectedAction && onPlayAction(selectedAction)}
-            className="flex-1 py-1.5 px-2 rounded text-[11px] font-medium bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 flex items-center justify-center gap-1.5 cursor-pointer transition-opacity disabled:opacity-40"
+            className="flex-1 py-1.5 px-2 rounded-ui-sm text-[11px] font-medium bg-ui-accent text-ui-accent-contrast hover:opacity-90 flex items-center justify-center gap-1.5 cursor-pointer transition-opacity disabled:opacity-40"
           >
             <Play className="w-3 h-3 fill-current" />
             <span>Play</span>

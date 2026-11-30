@@ -124,18 +124,18 @@ export const FilterModal: React.FC<FilterModalProps> = ({
       aria-modal="true"
       aria-labelledby="filter-modal-title"
       data-testid="filter-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay/70 p-4 select-none"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[360px] max-w-[95vw] bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] flex flex-col overflow-hidden text-xs text-[#e5e5e5]"
+        className="w-[360px] max-w-[95vw] bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover flex flex-col overflow-hidden text-xs text-ui-primary"
       >
         {/* Title Bar */}
-        <div className="h-9 px-3.5 bg-[#161616] border-b border-[#2c2c2c] flex items-center justify-between">
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between">
           <div className="flex items-center gap-2 min-w-0">
-            <SlidersHorizontal className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-            <span id="filter-modal-title" className="text-xs font-medium text-[#e5e5e5] truncate">
+            <SlidersHorizontal className="w-3.5 h-3.5 text-ui-accent shrink-0" />
+            <span id="filter-modal-title" className="text-xs font-medium text-ui-primary truncate">
               {FILTER_TITLES[type]}
             </span>
           </div>
@@ -144,7 +144,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             onClick={onClose}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -155,7 +155,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
           {type === 'gaussian-blur' && (
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label htmlFor="filter-gaussian-radius" className="text-[11px] text-[#8a8a8a]">
+                <label htmlFor="filter-gaussian-radius" className="text-[11px] text-ui-muted">
                   Radius (px)
                 </label>
                 <input
@@ -168,7 +168,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                   onChange={(e) =>
                     setGaussianRadius(Math.max(1, Math.min(100, Number(e.target.value) || 1)))
                   }
-                  className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                  className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                 />
               </div>
               <input
@@ -187,7 +187,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="filter-motion-distance" className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor="filter-motion-distance" className="text-[11px] text-ui-muted">
                     Distance (px)
                   </label>
                   <input
@@ -199,7 +199,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     onChange={(e) =>
                       setMotionDistance(Math.max(1, Math.min(100, Number(e.target.value) || 1)))
                     }
-                    className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                    className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                   />
                 </div>
                 <input
@@ -214,7 +214,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="filter-motion-angle" className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor="filter-motion-angle" className="text-[11px] text-ui-muted">
                     Angle (°)
                   </label>
                   <input
@@ -226,7 +226,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     onChange={(e) =>
                       setMotionAngle(Math.max(0, Math.min(360, Number(e.target.value) || 0)))
                     }
-                    className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                    className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                   />
                 </div>
                 <input
@@ -245,7 +245,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="filter-unsharp-radius" className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor="filter-unsharp-radius" className="text-[11px] text-ui-muted">
                     Radius (px)
                   </label>
                   <input
@@ -258,7 +258,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     onChange={(e) =>
                       setUnsharpRadius(Math.max(0.5, Math.min(20, Number(e.target.value) || 0.5)))
                     }
-                    className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                    className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                   />
                 </div>
                 <input
@@ -274,7 +274,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="filter-unsharp-amount" className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor="filter-unsharp-amount" className="text-[11px] text-ui-muted">
                     Amount
                   </label>
                   <input
@@ -287,7 +287,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     onChange={(e) =>
                       setUnsharpAmount(Math.max(0.1, Math.min(5, Number(e.target.value) || 0.1)))
                     }
-                    className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                    className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                   />
                 </div>
                 <input
@@ -303,7 +303,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="filter-unsharp-threshold" className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor="filter-unsharp-threshold" className="text-[11px] text-ui-muted">
                     Threshold
                   </label>
                   <input
@@ -316,7 +316,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     onChange={(e) =>
                       setUnsharpThreshold(Math.max(0, Math.min(255, Number(e.target.value) || 0)))
                     }
-                    className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                    className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                   />
                 </div>
                 <input
@@ -336,7 +336,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             <div className="space-y-4">
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="filter-grain-intensity" className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor="filter-grain-intensity" className="text-[11px] text-ui-muted">
                     Intensity (%)
                   </label>
                   <input
@@ -348,7 +348,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     onChange={(e) =>
                       setGrainIntensity(Math.max(1, Math.min(100, Number(e.target.value) || 1)))
                     }
-                    className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                    className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                   />
                 </div>
                 <input
@@ -363,7 +363,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
 
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
-                  <label htmlFor="filter-grain-size" className="text-[11px] text-[#8a8a8a]">
+                  <label htmlFor="filter-grain-size" className="text-[11px] text-ui-muted">
                     Grain Size (px)
                   </label>
                   <input
@@ -376,7 +376,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                     onChange={(e) =>
                       setGrainSize(Math.max(1, Math.min(4, Number(e.target.value) || 1)))
                     }
-                    className="w-16 bg-[#161616] border border-[#2c2c2c] rounded px-2 py-0.5 text-right font-mono text-xs text-[#e5e5e5]"
+                    className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-right font-ui-mono tabular-nums text-xs text-ui-primary"
                   />
                 </div>
                 <input
@@ -390,8 +390,8 @@ export const FilterModal: React.FC<FilterModalProps> = ({
                 />
               </div>
 
-              <label className="flex items-center justify-between bg-[#161616] border border-[#2c2c2c] rounded px-3 py-2 cursor-pointer">
-                <span className="text-[11px] text-[#e5e5e5]">Monochromatic Grain</span>
+              <label className="flex items-center justify-between bg-ui-header border border-ui-subtle rounded-ui-sm px-3 py-2 cursor-pointer">
+                <span className="text-[11px] text-ui-primary">Monochromatic Grain</span>
                 <input
                   type="checkbox"
                   checked={grainMono}
@@ -404,11 +404,11 @@ export const FilterModal: React.FC<FilterModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-between">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between">
           <button
             type="button"
             onClick={resetCurrent}
-            className="text-[11px] text-[#8a8a8a] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+            className="text-[11px] text-ui-muted hover:text-ui-primary transition-colors cursor-pointer"
           >
             Reset
           </button>
@@ -417,7 +417,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] text-xs font-medium text-[#e5e5e5] transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-xs font-medium text-ui-primary transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -425,7 +425,7 @@ export const FilterModal: React.FC<FilterModalProps> = ({
               type="button"
               autoFocus
               onClick={handleConfirm}
-              className="px-4 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
+              className="px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
             >
               Apply
             </button>

@@ -39,6 +39,7 @@ import { resolveStrokePigmentStrength } from './strokeHelpers';
 import { StrokeSessionHelpers, StrokeSessionState } from './types';
 import { StrokeHistoryToolType } from './pointerUpSpecialCommit';
 import {
+  RasterPostPresentResult,
   commitDirectDraftToTiles,
   createRasterPostPresentWork,
 } from './pointerUpDirectCommit';
@@ -85,7 +86,7 @@ export interface CommitRasterStrokeParams {
 
 export function commitRasterStrokeToTiles(
   opts: CommitRasterStrokeParams
-): (() => void) | null {
+): (() => RasterPostPresentResult) | null {
   const {
     state,
     helpers,
@@ -213,32 +214,58 @@ export function commitRasterStrokeToTiles(
       string,
       { format: TileFormat; data: Uint8Array | null }
     >();
-    const natSelMaskOpts = buildStrokeSelectionMask(activeSelection, dirtyRect, dims);
-    const spans = helpers.buildTouchedTileSpans(sx, sy, dw, dh);
-    for (let i = 0; i < spans.length; i++) {
-      const sp = spans[i];
-      const rgba = new Uint8ClampedArray(sp.width * sp.height * 4);
-      natSession.shadeRectToBuffer(sp.x, sp.y, sp.width, sp.height, rgba);
-      const spanData =
-        typeof ImageData !== 'undefined'
-          ? new ImageData(rgba, sp.width, sp.height)
-          : ({ data: rgba, width: sp.width, height: sp.height } as ImageData);
-      grid.compositeStrokeToTiles({
-        layerId: currentLayerId,
-        strokeData: spanData,
-        destX: sp.x,
-        destY: sp.y,
-        format: targetFormat,
-        compositeOp,
-        brushCombineMode: effectiveBrushCombineMode,
-        opacity: bs.opacity ?? 1.0,
-        pigmentStrength,
-        pigmentWhiteGround,
-        monochrome: monoOpts,
-        selectionMask: natSelMaskOpts,
-        snapshotOut: beforeSnapshot,
-        suppressNotify: true,
-      });
+    const natBounds = natSession.getDirtyBounds();
+    if (natBounds) {
+      const natPad =
+        natSession.impasto.enabled && natSession.impasto.depth > 0.01
+          ? 12
+          : natSession.wetEdge > 0.01
+          ? 5
+          : 4;
+      const tightX0 = Math.max(sx, Math.floor(natBounds.minX) - natPad);
+      const tightY0 = Math.max(sy, Math.floor(natBounds.minY) - natPad);
+      const tightX1 = Math.min(sx + dw, Math.ceil(natBounds.maxX) + natPad);
+      const tightY1 = Math.min(sy + dh, Math.ceil(natBounds.maxY) + natPad);
+      const tightW = tightX1 - tightX0;
+      const tightH = tightY1 - tightY0;
+      if (tightW > 0 && tightH > 0) {
+        const natSelMaskOpts = buildStrokeSelectionMask(
+          activeSelection,
+          { x: tightX0, y: tightY0, width: tightW, height: tightH },
+          dims
+        );
+        const spans = helpers.buildTouchedTileSpans(tightX0, tightY0, tightW, tightH);
+        let spanRgbaPool = new Uint8ClampedArray(0);
+        for (let i = 0; i < spans.length; i++) {
+          const sp = spans[i];
+          const byteLen = sp.width * sp.height * 4;
+          if (spanRgbaPool.length < byteLen) {
+            spanRgbaPool = new Uint8ClampedArray(byteLen);
+          }
+          const rgba = spanRgbaPool.subarray(0, byteLen);
+          natSession.shadeRectToBuffer(sp.x, sp.y, sp.width, sp.height, rgba);
+          const spanData =
+            typeof ImageData !== 'undefined'
+              ? new ImageData(rgba, sp.width, sp.height)
+              : ({ data: rgba, width: sp.width, height: sp.height } as ImageData);
+          grid.compositeStrokeToTiles({
+            layerId: currentLayerId,
+            strokeData: spanData,
+            destX: sp.x,
+            destY: sp.y,
+            format: targetFormat,
+            compositeOp,
+            brushCombineMode: effectiveBrushCombineMode,
+            opacity: bs.opacity ?? 1.0,
+            pigmentStrength,
+            pigmentWhiteGround,
+            monochrome: monoOpts,
+            selectionMask: natSelMaskOpts,
+            snapshotOut: beforeSnapshot,
+            suppressNotify: true,
+          });
+        }
+      }
     }
 
     natSession.finishAndDispose();

@@ -1,4 +1,5 @@
 import { BrushPresetId, ToolType } from './editor';
+import type { AppearanceConfig } from './appearance';
 
 export type DockPanelId =
   | 'tools'
@@ -9,26 +10,138 @@ export type DockPanelId =
   | 'sub-view'
   | 'info'
   | 'color'
+  | 'color-sliders'
+  | 'color-sets'
+  | 'color-history'
   | 'layers'
   | 'history'
   | 'quick-access'
   | 'auto-actions';
 
-export type DockSide = 'left' | 'right';
+export type DockSide = 'left' | 'right' | 'bottom';
 
-export type WorkspacePresetId =
+export const BOTTOM_DOCK_COL_ID = 'dock-bottom' as const;
+export const BOTTOM_DOCK_MIN_HEIGHT = 96;
+export const BOTTOM_DOCK_MAX_HEIGHT = 420;
+export const BOTTOM_DOCK_DEFAULT_HEIGHT = 184;
+
+export interface WorkspaceLocks {
+  /** Disables horizontal column width and side-by-side split width resizers */
+  lockWidth: boolean;
+  /** Disables vertical row/group split height and bottom dock height resizers */
+  lockHeight: boolean;
+  /** Disables tab dragging, docking drops, and floating panel movement */
+  lockMove: boolean;
+}
+
+export type WorkspaceLockKey = keyof WorkspaceLocks;
+
+export const DEFAULT_WORKSPACE_LOCKS: WorkspaceLocks = {
+  lockWidth: false,
+  lockHeight: false,
+  lockMove: false,
+};
+
+export type BuiltInWorkspacePresetId =
   | 'default-illustration'
+  | 'photoshop-studio'
+  | 'clip-studio'
   | 'manga-studio'
-  | 'minimalist-tablet'
-  | 'custom';
+  | 'minimalist-tablet';
+
+export type WorkspacePresetId = BuiltInWorkspacePresetId | 'custom';
+
+export const BUILT_IN_WORKSPACE_PRESET_IDS: readonly BuiltInWorkspacePresetId[] = [
+  'default-illustration',
+  'photoshop-studio',
+  'clip-studio',
+  'manga-studio',
+  'minimalist-tablet',
+] as const;
+
+export interface StatusBarModulesConfig {
+  toolInfo: boolean;
+  canvasInfo: boolean;
+  valueCheck: boolean;
+  cursorCoords: boolean;
+  pressureMeter: boolean;
+  rotationZoom: boolean;
+}
+
+export type StatusBarModuleId = keyof StatusBarModulesConfig;
+
+export const DEFAULT_STATUS_BAR_MODULES: StatusBarModulesConfig = {
+  toolInfo: true,
+  canvasInfo: true,
+  valueCheck: true,
+  cursorCoords: true,
+  pressureMeter: true,
+  rotationZoom: true,
+};
+
+export interface SavedWorkspaceProfile {
+  id: string;
+  name: string;
+  createdAt: string;
+  updatedAt: string;
+  layout: WorkspaceLayout;
+  leftHandedMode: boolean;
+  showToolOptionsBar: boolean;
+  showStatusBar: boolean;
+  showDocumentTabs: boolean;
+  showCommandBar: boolean;
+  statusBarModules?: StatusBarModulesConfig;
+  workspaceLocks?: WorkspaceLocks;
+  /** Optional bundled Appearance Studio preset */
+  appearance?: AppearanceConfig;
+}
+
+export const INK_WORKSPACE_FORMAT_ID = 'ink-studio-workspace' as const;
+export const INK_WORKSPACE_SCHEMA_VERSION = 1 as const;
+
+export interface InkWorkspaceBundleFile {
+  format: typeof INK_WORKSPACE_FORMAT_ID;
+  version: typeof INK_WORKSPACE_SCHEMA_VERSION;
+  name: string;
+  author?: string;
+  createdAt?: string;
+  layout: WorkspaceLayout;
+  leftHandedMode: boolean;
+  showToolOptionsBar: boolean;
+  showStatusBar: boolean;
+  showDocumentTabs: boolean;
+  showCommandBar: boolean;
+  statusBarModules?: StatusBarModulesConfig;
+  workspaceLocks?: WorkspaceLocks;
+  appearance?: AppearanceConfig;
+}
+
+export type ParseWorkspaceBundleResult =
+  | { ok: true; bundle: InkWorkspaceBundleFile; warnings: string[] }
+  | { ok: false; error: string };
+
+export interface DockSplitCell {
+  id: string;
+  panelIds: DockPanelId[];
+  activePanelId: DockPanelId;
+  /** Horizontal width share within its equal-height split row or bottom dock (normalized to sum ~1) */
+  widthRatio: number;
+  /** Optional cell-level collapsed state */
+  collapsed?: boolean;
+}
 
 export interface DockGroup {
   id: string;
   panelIds: DockPanelId[];
   activePanelId: DockPanelId;
   heightRatio: number;
-  /** When true, the docked group collapses to its header bar */
+  /** When true, the docked group/row collapses to its header bar */
   collapsed?: boolean;
+  /**
+   * Optional horizontal side-by-side cells (2, 3, or more) sharing this row's exact equal height.
+   * When absent (legacy/single-cell groups), the group renders as one full-width cell.
+   */
+  splitCells?: DockSplitCell[];
 }
 
 export interface DockColumn {
@@ -38,10 +151,17 @@ export interface DockColumn {
   groups: DockGroup[];
 }
 
+export interface DockBottomZone {
+  height: number;
+  collapsed: boolean;
+  cells: DockSplitCell[];
+}
+
 export interface FloatingPanelLastDock {
   side: DockSide;
   colId?: string;
   groupId?: string;
+  cellId?: string;
 }
 
 export interface FloatingPanelState {
@@ -61,6 +181,8 @@ export interface FloatingPanelState {
 export interface WorkspaceLayout {
   leftDocks: DockColumn[];
   rightDocks: DockColumn[];
+  /** Optional bottom dock zone beneath the canvas viewport (supports side-by-side split palettes) */
+  bottomDock?: DockBottomZone;
   floatingPanels?: FloatingPanelState[];
 }
 
@@ -84,7 +206,43 @@ export type CommandActionId =
   | 'toggle-palettes'
   | 'toggle-quick-brushes'
   | 'swap-colors'
-  | 'transparent-ink';
+  | 'transparent-ink'
+  | 'eyedropper'
+  | 'selection'
+  | 'fullscreen';
+
+export type FocusHudPresetId = 'atelier-hud' | 'pure-canvas' | 'custom';
+
+export type FocusHudWidgetId = 'brushSliders' | 'quickActionDock' | 'colorWheel' | 'toolRail';
+
+export interface FocusHudPoint {
+  x: number;
+  y: number;
+}
+
+export type FocusHudPositions = Partial<Record<FocusHudWidgetId, FocusHudPoint>>;
+
+export interface FocusHudConfig {
+  preset: FocusHudPresetId;
+  /** Slim single-column floating/edge tool strip (respects leftHandedMode) */
+  showToolRail: boolean;
+  /** Draggable floating matte card with Brush Size, Opacity, Flow/Ink + Undo/Redo/Brush/Eraser */
+  showBrushSlidersHud: boolean;
+  /** Bottom-center draggable horizontal quick action capsule customizable from COMMAND_CATALOG */
+  showQuickActionDock: boolean;
+  /** Draggable & collapsible floating Color Wheel card */
+  showFloatingColorWheel: boolean;
+  /** Keep Quick Brush Panel visible during Focus Mode (synced with quickBrushPanel.keepVisibleWhenPalettesHidden) */
+  keepQuickBrushPanel: boolean;
+  /** Hide top Header bar when Focus Mode is active for full-bleed canvas */
+  hideHeaderInFocus: boolean;
+  /** Gently dims floating HUDs to 0.22 opacity during active stylus strokes without pointer blocking */
+  autoFadeWhileDrawing: boolean;
+  /** Ordered command IDs displayed in FocusQuickActionDock */
+  quickActionIds: CommandActionId[];
+  /** Custom dragged viewport coordinates per Focus HUD widget */
+  hudPositions: FocusHudPositions;
+}
 
 export type NavigatorPreviewMode = 'color' | 'bw' | 'split';
 
@@ -132,15 +290,22 @@ export interface QuickBrushPanelState {
 export interface PersistedWorkspaceState {
   version: 1;
   activePreset: WorkspacePresetId;
+  activeSavedWorkspaceId?: string | null;
   layout: WorkspaceLayout;
   savedCustomLayout: WorkspaceLayout | null;
+  savedWorkspaces?: SavedWorkspaceProfile[];
+  leftHandedMode?: boolean;
   quickAccessItems: QuickAccessItem[];
   quickAccessViewMode: QuickAccessViewMode;
   quickBrushPanel?: QuickBrushPanelState;
+  focusHud?: FocusHudConfig;
   commandBarIds: CommandActionId[];
   showStatusBar: boolean;
   showDocumentTabs: boolean;
   showCommandBar: boolean;
+  showToolOptionsBar?: boolean;
+  statusBarModules?: StatusBarModulesConfig;
+  workspaceLocks?: WorkspaceLocks;
   navigatorPreviewMode?: NavigatorPreviewMode;
   navigatorSplitRatio?: number;
   migratedPanels?: DockPanelId[];
@@ -169,6 +334,9 @@ export const ALL_DOCK_PANEL_IDS: DockPanelId[] = [
   'sub-view',
   'info',
   'color',
+  'color-sliders',
+  'color-sets',
+  'color-history',
   'layers',
   'history',
   'quick-access',
@@ -272,6 +440,42 @@ export const DOCK_PANEL_META: Record<DockPanelId, DockPanelMeta> = {
     defaultFloatHeight: 320,
     minFloatHeight: 200,
   },
+  'color-sliders': {
+    id: 'color-sliders',
+    title: 'Color Sliders',
+    shortTitle: 'Sliders',
+    defaultSide: 'right',
+    defaultWidth: 224,
+    minWidth: 168,
+    maxWidth: 380,
+    defaultFloatWidth: 264,
+    defaultFloatHeight: 272,
+    minFloatHeight: 184,
+  },
+  'color-sets': {
+    id: 'color-sets',
+    title: 'Color Sets',
+    shortTitle: 'Sets',
+    defaultSide: 'right',
+    defaultWidth: 224,
+    minWidth: 96,
+    maxWidth: 400,
+    defaultFloatWidth: 248,
+    defaultFloatHeight: 300,
+    minFloatHeight: 150,
+  },
+  'color-history': {
+    id: 'color-history',
+    title: 'Color History',
+    shortTitle: 'Recent',
+    defaultSide: 'right',
+    defaultWidth: 224,
+    minWidth: 72,
+    maxWidth: 380,
+    defaultFloatWidth: 236,
+    defaultFloatHeight: 240,
+    minFloatHeight: 130,
+  },
   layers: {
     id: 'layers',
     title: 'Layer',
@@ -348,13 +552,26 @@ export const COMMAND_CATALOG: CommandCatalogEntry[] = [
   { id: 'reset-rotation', label: 'Reset Rotation', shortLabel: '0°', shortcut: 'Ctrl+Alt+0' },
   { id: 'swap-colors', label: 'Swap Colors', shortLabel: 'Swap', shortcut: 'X' },
   { id: 'transparent-ink', label: 'Transparent Ink', shortLabel: 'Transp', shortcut: 'C' },
-  { id: 'toggle-palettes', label: 'Hide/Show Palettes', shortLabel: 'Palettes', shortcut: 'Tab' },
+  { id: 'eyedropper', label: 'Eyedropper', shortLabel: 'Pick', shortcut: 'I' },
+  { id: 'selection', label: 'Lasso Selection', shortLabel: 'Select', shortcut: 'L' },
+  { id: 'fullscreen', label: 'Toggle Fullscreen', shortLabel: 'Full', shortcut: 'F11' },
+  { id: 'toggle-palettes', label: 'Focus Mode (Hide Palettes)', shortLabel: 'Focus', shortcut: 'Tab' },
   { id: 'toggle-quick-brushes', label: 'Quick Brush Panel', shortLabel: 'Brushes', shortcut: 'Shift+B' },
 ];
 
 export const WORKSPACE_PRESET_LABELS: Record<WorkspacePresetId, string> = {
   'default-illustration': 'Default Illustration',
+  'photoshop-studio': 'Photoshop Studio',
+  'clip-studio': 'Clip Studio',
   'manga-studio': 'Manga Studio',
   'minimalist-tablet': 'Minimalist Tablet',
   custom: 'Custom',
+};
+
+export const WORKSPACE_PRESET_DESCRIPTIONS: Record<BuiltInWorkspacePresetId, string> = {
+  'default-illustration': 'Balanced Atelier layout with brushes left & color/layers right',
+  'photoshop-studio': 'Slim left tool rail, right Color/Brushes/Layers stack & top Options Bar',
+  'clip-studio': 'Classic CSP SubTool / Property / Size left + Navigator / Color / Layers right',
+  'manga-studio': 'Inking-first panels with dedicated Quick Access & Brush Size stack',
+  'minimalist-tablet': 'Collapsed icon rails for maximum pen-display canvas space',
 };

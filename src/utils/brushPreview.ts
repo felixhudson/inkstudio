@@ -146,7 +146,30 @@ export interface BrushPreviewOptions {
 }
 
 const previewCache = new Map<string, HTMLCanvasElement>();
-const MAX_CACHE_ENTRIES = 80;
+const MAX_CACHE_ENTRIES = 240;
+
+function isDarkHexColor(color: string): boolean {
+  const clean = color.trim().replace(/^#/, '');
+  let r = 255;
+  let g = 255;
+  let b = 255;
+  if (clean.length === 3 && /^[0-9a-fA-F]{3}$/.test(clean)) {
+    r = parseInt(clean[0] + clean[0], 16);
+    g = parseInt(clean[1] + clean[1], 16);
+    b = parseInt(clean[2] + clean[2], 16);
+  } else if (clean.length === 6 && /^[0-9a-fA-F]{6}$/.test(clean)) {
+    r = parseInt(clean.slice(0, 2), 16);
+    g = parseInt(clean.slice(2, 4), 16);
+    b = parseInt(clean.slice(4, 6), 16);
+  } else {
+    const rgbMatch = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)/i);
+    if (!rgbMatch) return false;
+    r = Number(rgbMatch[1]);
+    g = Number(rgbMatch[2]);
+    b = Number(rgbMatch[3]);
+  }
+  return 0.299 * r + 0.587 * g + 0.114 * b < 128;
+}
 
 function clamp(val: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, val));
@@ -187,7 +210,7 @@ export function renderBrushStrokePreview(
   options: BrushPreviewOptions = {},
   isLiveCard: boolean = false
 ) {
-  if (!canvas || cssWidth <= 0 || cssHeight <= 0) return;
+  if (!canvas || cssWidth <= 0 || cssHeight <= 0 || typeof canvas.getContext !== 'function') return;
 
   const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
   const targetWidth = Math.max(1, Math.round(cssWidth * dpr));
@@ -401,7 +424,9 @@ export function renderBrushStrokePreview(
 
   if (isEraser) {
     offCtx.save();
-    offCtx.fillStyle = 'rgba(255, 255, 255, 0.22)';
+    offCtx.fillStyle = isDarkHexColor(strokeColor)
+      ? 'rgba(18, 18, 22, 0.15)'
+      : 'rgba(255, 255, 255, 0.22)';
     offCtx.fillRect(padX - 4 * dpr, centerY - amp - 4 * dpr, strokeLength + 8 * dpr, (amp + 4 * dpr) * 2);
     offCtx.restore();
   }

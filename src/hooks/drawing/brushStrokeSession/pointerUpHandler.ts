@@ -5,6 +5,8 @@ import { get2DContext, getGpu2DContext, applyParametricTaper } from '../../../ut
 import { computeClampedBakeDirtyRect } from '../../../engine/StrokePipeline';
 import { CubicBezierSegment } from '../../../engine/SplineGenerator';
 import { recoveryService } from '../../../services/recoveryService';
+import { multiplayerService } from '../../../services/multiplayerService';
+import { toolStoreActions, uiStoreActions } from '../../../stores';
 import { DraftCanvasElement, isBackgroundLayerId } from '../types';
 import { commitVectorStrokeOrErase } from '../useVectorDrawing';
 import {
@@ -18,6 +20,7 @@ import {
   resolveStrokeHistoryLabel,
 } from './pointerUpSpecialCommit';
 import { commitRasterStrokeToTiles } from './pointerUpRasterCommit';
+import type { RasterPostPresentResult } from './pointerUpDirectCommit';
 import { renderInitialStrokeDot } from './pointerDownInitialStamp';
 import {
   resetAndClearOffscreenDraftCanvas,
@@ -274,7 +277,7 @@ export function runPointerUp(
     }
   }
   let createdVectorStroke: VectorStroke | undefined;
-  let postPresentWork: (() => void) | null = null;
+  let postPresentWork: (() => RasterPostPresentResult) | null = null;
 
   if (allPoints.length > 0 && !params.isMaskModeRef.current) {
     const finalPt = allPoints[allPoints.length - 1];
@@ -425,29 +428,47 @@ export function runPointerUp(
   helpers.clearPredictedCanvas();
 
   grid.notifyChange(true);
-  postPresentWork?.();
+  const postPresentResult = postPresentWork?.();
 
   if (state.currentStrokeId) {
-    params.onCollabStrokeFinishRef.current?.(
-      state.currentStrokeId,
-      currentLayerId,
-      endPoint,
-      mergedDirty
-        ? {
-            x: Math.max(0, Math.floor(mergedDirty.minX)),
-            y: Math.max(0, Math.floor(mergedDirty.minY)),
-            width: Math.max(
-              1,
-              Math.ceil(mergedDirty.maxX) - Math.max(0, Math.floor(mergedDirty.minX))
-            ),
-            height: Math.max(
-              1,
-              Math.ceil(mergedDirty.maxY) - Math.max(0, Math.floor(mergedDirty.minY))
-            ),
-          }
-        : undefined,
-      createdVectorStroke
-    );
+    const finishStrokeId = state.currentStrokeId;
+    const finishDirtyRect = mergedDirty
+      ? {
+          x: Math.max(0, Math.floor(mergedDirty.minX)),
+          y: Math.max(0, Math.floor(mergedDirty.minY)),
+          width: Math.max(
+            1,
+            Math.ceil(mergedDirty.maxX) - Math.max(0, Math.floor(mergedDirty.minX))
+          ),
+          height: Math.max(
+            1,
+            Math.ceil(mergedDirty.maxY) - Math.max(0, Math.floor(mergedDirty.minY))
+          ),
+        }
+      : undefined;
+
+    if (!postPresentResult && !createdVectorStroke && multiplayerService.isConnected()) {
+      multiplayerService.markStrokeTileCommit(finishStrokeId, 0, currentLayerId);
+    }
+
+    const emitStrokeFinish = () => {
+      params.onCollabStrokeFinishRef.current?.(
+        finishStrokeId,
+        currentLayerId,
+        endPoint,
+        finishDirtyRect,
+        createdVectorStroke
+      );
+    };
+
+    if (
+      postPresentResult?.pendingTileFlush &&
+      multiplayerService.enqueueAfterStrokeTiles(finishStrokeId, emitStrokeFinish)
+    ) {
+      // STROKE_FINISH will fire automatically right after all tiles for this stroke flush to transport
+    } else {
+      emitStrokeFinish();
+    }
     state.currentStrokeId = null;
   }
 
@@ -455,6 +476,7 @@ export function runPointerUp(
   state.frameGpuDabs.length = 0;
   params.isDrawingRef.current = false;
   recoveryService.setDrawingActive(false);
+  uiStoreActions.setIsDrawing(false);
   state.activePointerId = null;
   state.allStrokePoints = [];
   state.stabilizedPoint = null;
@@ -484,6 +506,10 @@ export function runPointerUp(
   state.straightSnapSession.endStroke();
   cleanupQuickShapeState(state, params);
   helpers.emitConstraintAxisChange(null);
+
+  if (!isEraser && !bs.isTransparentInk && !params.isMaskModeRef.current) {
+    toolStoreActions.addRecentColor(strokeColor);
+  }
 
   if (params.isMaskModeRef.current) {
     // commitMaskModeStroke already bumped maskVersion and grid.notifyChange(true) already presented it;

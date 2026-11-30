@@ -2289,13 +2289,13 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
 
         {webglError && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <div className="bg-[#202020]/95 border border-red-500/40 backdrop-blur-md rounded-lg px-5 py-4 flex flex-col items-center space-y-2.5 pointer-events-auto shadow-2xl text-center max-w-xs">
-              <p className="text-xs font-medium text-red-400">3D Viewport Unavailable</p>
-              <p className="text-[11px] text-[#8a8a8a] break-words">{webglError}</p>
+            <div className="bg-ui-floating border border-ui-danger/50 rounded-ui-lg px-5 py-4 flex flex-col items-center space-y-2.5 pointer-events-auto shadow-ui-popover text-center max-w-xs">
+              <p className="text-xs font-medium text-ui-danger">3D Viewport Unavailable</p>
+              <p className="text-[11px] text-ui-muted break-words">{webglError}</p>
               <button
                 type="button"
                 onClick={onClose}
-                className="px-3 py-1 bg-[#2c2c2c] hover:bg-[#383838] text-[#e5e5e5] rounded text-xs cursor-pointer"
+                className="px-3 py-1 bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary rounded-ui-sm text-xs transition-colors cursor-pointer"
               >
                 Close
               </button>
@@ -2307,28 +2307,28 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
         {!webglError && !loadedModelName && is3DToolActive && isReferenceVisible && (
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
             <div
-              className="bg-[#202020]/95 border border-white/[0.1] backdrop-blur-md rounded-lg px-5 py-4 flex flex-col items-center space-y-3 pointer-events-auto shadow-2xl text-center w-72"
+              className="bg-ui-floating border border-ui-default rounded-ui-lg px-5 py-4 flex flex-col items-center space-y-3 pointer-events-auto shadow-ui-popover text-center w-72"
               onPointerDown={(e) => e.stopPropagation()}
             >
-              <div className="w-9 h-9 rounded-md bg-[#161616] border border-white/[0.08] flex items-center justify-center text-[var(--accent)]">
+              <div className="w-9 h-9 rounded-ui-md bg-ui-input border border-ui-subtle flex items-center justify-center text-ui-accent">
                 <Box className="w-5 h-5" />
               </div>
               <div>
-                <p className="text-xs font-medium text-[#e5e5e5]">3D Reference Stage</p>
-                <p className="text-[11px] text-[#8a8a8a] mt-1">
+                <p className="text-xs font-medium text-ui-primary">3D Reference Stage</p>
+                <p className="text-[11px] text-ui-muted mt-1">
                   Drag &amp; drop a .glb, .gltf, or .obj model onto the canvas, or create a primitive.
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded text-xs font-medium transition-opacity cursor-pointer"
+                className="w-full flex items-center justify-center gap-1.5 px-3 py-1.5 bg-ui-accent text-ui-accent-contrast hover:opacity-90 rounded-ui-sm text-xs font-medium transition-opacity cursor-pointer"
               >
                 <Upload className="w-3.5 h-3.5" />
                 <span>Import 3D Model</span>
               </button>
-              <div className="w-full pt-2 border-t border-white/[0.08] space-y-1.5">
-                <p className="text-[10px] uppercase tracking-wider text-[#6e6e6e]">
+              <div className="w-full pt-2 border-t border-ui-subtle space-y-1.5">
+                <p className="text-[10px] uppercase tracking-wider text-ui-muted">
                   Create Primitive
                 </p>
                 <div className="grid grid-cols-5 gap-1">
@@ -2339,9 +2339,9 @@ export const Local3DContainer: React.FC<Local3DContainerProps> = ({
                       onClick={() => createPrimitive(item.type)}
                       title={item.description}
                       data-testid={`empty-3d-primitive-${item.type}`}
-                      className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded bg-[#161616] hover:bg-[#2c2c2c] border border-white/[0.06] text-[#cccccc] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+                      className="flex flex-col items-center justify-center gap-1 py-1.5 px-1 rounded-ui-xs bg-ui-input hover:bg-ui-control-hover border border-ui-subtle text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
                     >
-                      <Primitive3DIcon type={item.type} className="w-4 h-4 text-[var(--accent)]" />
+                      <Primitive3DIcon type={item.type} className="w-4 h-4 text-ui-accent" />
                       <span className="text-[9px] leading-none">{item.label}</span>
                     </button>
                   ))}

@@ -1057,6 +1057,8 @@ export interface HistoryItemMeta {
   timeFormatted: string;
   thumbnailUrl: string;
   layerId?: string;
+  /** True when selectively undone in collaborative mode (kept for redo instead of spliced out). */
+  undone?: boolean;
 }
 
 export interface DirtyRect {
@@ -1134,6 +1136,8 @@ export interface TileDelta {
   format: 'monochrome-1bit' | 'grayscale-8bit' | 'color-32bit';
   beforeData?: Uint8Array | null;
   afterData?: Uint8Array | null;
+  /** Remote mutation epoch of this tile at the moment the local delta was captured. */
+  remoteEpoch?: number;
 }
 
 export interface LayerTreeDeltaUpdate {
@@ -1172,6 +1176,10 @@ export interface HistoryItem extends HistoryItemMeta {
   peerId?: string | number;
   strokeId?: string;
   isMaskEdit?: boolean;
+  /** Collaborative selective undo tombstone: true when undone and available for collaborative redo. */
+  undone?: boolean;
+  /** Per-tile remote mutation epochs recorded when this step was captured (survives LRU offload). */
+  tileRemoteEpochs?: Record<string, number>;
 }
 
 export type ExpressionColor = 'color' | 'gray' | 'monochrome';

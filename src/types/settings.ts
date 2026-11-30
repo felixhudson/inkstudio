@@ -716,6 +716,7 @@ export function reconcileAppearanceSettings(
         nextAppearance = createAppearanceFromPreset('obsidian-oled', {
           accent: nextAppearance.accent,
           customAccentHex: nextAppearance.customAccentHex,
+          scrollbarSize: nextAppearance.scrollbarSize,
         });
       } else if (next.uiTone === 'slate') {
         nextAppearance = createAppearanceFromPreset('graphite-atelier', {
@@ -724,11 +725,13 @@ export function reconcileAppearanceSettings(
           surfaceWarmth: -24,
           accent: nextAppearance.accent,
           customAccentHex: nextAppearance.customAccentHex,
+          scrollbarSize: nextAppearance.scrollbarSize,
         });
       } else {
         nextAppearance = createAppearanceFromPreset('graphite-atelier', {
           accent: nextAppearance.accent,
           customAccentHex: nextAppearance.customAccentHex,
+          scrollbarSize: nextAppearance.scrollbarSize,
         });
       }
     }

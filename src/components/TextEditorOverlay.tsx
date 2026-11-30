@@ -128,7 +128,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
 
       {/* Floating Tool Panel */}
       <div
-        className="w-80 bg-[#202020]/95 backdrop-blur-md border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.8)] overflow-hidden flex flex-col"
+        className="w-80 bg-ui-floating border border-ui-default rounded-ui-lg shadow-ui-popover overflow-hidden flex flex-col text-ui-primary"
         style={{
           transform: `scale(${(flipX ? -1 : 1) * (zoom > 0 ? 1 / zoom : 1)}, ${(flipY ? -1 : 1) * (zoom > 0 ? 1 / zoom : 1)})`,
           transformOrigin: 'top left',
@@ -139,16 +139,16 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
           onPointerDown={handleDragDown}
           onPointerMove={handleDragMove}
           onPointerUp={handleDragUp}
-          className="bg-[#161616] px-3 py-1.5 border-b border-[#2c2c2c] flex items-center justify-between cursor-move text-xs text-[#8a8a8a]"
+          className="bg-ui-header px-3 py-1.5 border-b border-ui-subtle flex items-center justify-between cursor-move text-xs text-ui-muted"
         >
-          <span className="font-medium text-[#e5e5e5]">Text Tool</span>
+          <span className="font-medium text-ui-primary">Text Tool</span>
 
           <div className="flex items-center space-x-1">
             <button
               type="button"
               onClick={() => setActiveTab('text')}
-              className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                activeTab === 'text' ? 'bg-[#2c2c2c] text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+              className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium transition-colors cursor-pointer ${
+                activeTab === 'text' ? 'bg-ui-control-active text-ui-primary' : 'text-ui-muted hover:text-ui-primary'
               }`}
             >
               Content
@@ -156,8 +156,8 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
             <button
               type="button"
               onClick={() => setActiveTab('style')}
-              className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors cursor-pointer ${
-                activeTab === 'style' ? 'bg-[#2c2c2c] text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+              className={`px-2 py-0.5 rounded-ui-xs text-[11px] font-medium transition-colors cursor-pointer ${
+                activeTab === 'style' ? 'bg-ui-control-active text-ui-primary' : 'text-ui-muted hover:text-ui-primary'
               }`}
             >
               Style
@@ -174,7 +174,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
               onChange={(e) => onUpdateSettings((prev) => ({ ...prev, text: e.target.value }))}
               placeholder="Enter text (multiline supported)..."
               rows={3}
-              className="w-full bg-[#161616] text-[#e5e5e5] text-xs border border-[#2c2c2c] rounded p-2 focus:border-[var(--accent-border)] focus:outline-none resize-none font-mono"
+              className="w-full bg-ui-input text-ui-primary placeholder:text-ui-muted text-xs border border-ui-default rounded-ui-sm p-2 focus:border-ui-focus focus:outline-none resize-none font-ui-mono"
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                   e.preventDefault();
@@ -187,14 +187,14 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
             />
 
             <div className="flex items-center space-x-2">
-              <label className="text-[11px] text-[#8a8a8a] w-16 shrink-0">Font:</label>
+              <label className="text-[11px] text-ui-muted w-16 shrink-0">Font:</label>
               <select
                 value={settings.fontFamily}
                 onChange={(e) => onUpdateSettings((prev) => ({ ...prev, fontFamily: e.target.value }))}
-                className="flex-1 bg-[#161616] text-[#e5e5e5] text-xs border border-[#2c2c2c] rounded px-2 py-1 focus:border-[var(--accent-border)] focus:outline-none"
+                className="flex-1 bg-ui-input text-ui-primary text-xs border border-ui-default rounded-ui-sm px-2 py-1 focus:border-ui-focus focus:outline-none"
               >
                 {MANGA_FONTS.map((f) => (
-                  <option key={f.id} value={f.id}>
+                  <option key={f.id} value={f.id} className="bg-ui-elevated text-ui-primary">
                     {f.label}
                   </option>
                 ))}
@@ -202,7 +202,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
             </div>
 
             <div className="flex items-center space-x-2">
-              <label className="text-[11px] text-[#8a8a8a] w-16 shrink-0">Size: {settings.fontSize}px</label>
+              <label className="text-[11px] text-ui-muted tabular-nums w-16 shrink-0">Size: {settings.fontSize}px</label>
               <input
                 type="range"
                 min={10}
@@ -214,7 +214,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
             </div>
 
             <div className="flex items-center space-x-2">
-              <label className="text-[11px] text-[#8a8a8a] w-16 shrink-0">
+              <label className="text-[11px] text-ui-muted tabular-nums w-16 shrink-0">
                 Line: {(settings.lineSpacing ?? 1.25).toFixed(2)}
               </label>
               <input
@@ -229,12 +229,12 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
             </div>
 
             <div className="flex items-center justify-between">
-              <span className="text-[11px] text-[#8a8a8a]">Text Color:</span>
+              <span className="text-[11px] text-ui-muted">Text Color:</span>
               <input
                 type="color"
                 value={settings.color || '#000000'}
                 onChange={(e) => onUpdateSettings((prev) => ({ ...prev, color: e.target.value }))}
-                className="w-6 h-5 bg-transparent cursor-pointer border border-[#2c2c2c] rounded"
+                className="w-6 h-5 bg-transparent cursor-pointer border border-ui-default rounded-ui-xs"
               />
             </div>
           </div>
@@ -250,10 +250,10 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
                   type="button"
                   onClick={() => onUpdateSettings((prev) => ({ ...prev, bold: !prev.bold }))}
                   title="Bold"
-                  className={`p-1.5 rounded transition-colors cursor-pointer ${
+                  className={`p-1.5 rounded-ui-xs border transition-colors cursor-pointer ${
                     settings.bold
-                      ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border border-[var(--accent-border)]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                      ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border'
+                      : 'border-transparent text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
                 >
                   <Bold className="w-3.5 h-3.5" />
@@ -262,10 +262,10 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
                   type="button"
                   onClick={() => onUpdateSettings((prev) => ({ ...prev, italic: !prev.italic }))}
                   title="Italic"
-                  className={`p-1.5 rounded transition-colors cursor-pointer ${
+                  className={`p-1.5 rounded-ui-xs border transition-colors cursor-pointer ${
                     settings.italic
-                      ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border border-[var(--accent-border)]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                      ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border'
+                      : 'border-transparent text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
                 >
                   <Italic className="w-3.5 h-3.5" />
@@ -273,15 +273,15 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
               </div>
 
               {/* Writing Direction (Horizontal vs Vertical Manga Tate-gaki) */}
-              <div className="flex items-center space-x-1 bg-[#161616] p-0.5 rounded border border-[#2c2c2c]">
+              <div className="flex items-center space-x-1 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
                 <button
                   type="button"
                   onClick={() => onUpdateSettings((prev) => ({ ...prev, writingMode: 'horizontal-tb' }))}
                   title="Horizontal Layout (Left-to-Right)"
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                  className={`px-1.5 py-0.5 rounded-ui-xs text-[10px] font-medium transition-colors cursor-pointer ${
                     settings.writingMode !== 'vertical-rl'
-                      ? 'bg-[#2c2c2c] text-[#e5e5e5]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                      ? 'bg-ui-control-active text-ui-primary'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   Horiz
@@ -290,10 +290,10 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
                   type="button"
                   onClick={() => onUpdateSettings((prev) => ({ ...prev, writingMode: 'vertical-rl' }))}
                   title="Vertical Layout (Manga Tate-gaki: Right-to-Left columns)"
-                  className={`px-1.5 py-0.5 rounded text-[10px] font-medium transition-colors cursor-pointer ${
+                  className={`px-1.5 py-0.5 rounded-ui-xs text-[10px] font-medium transition-colors cursor-pointer ${
                     settings.writingMode === 'vertical-rl'
-                      ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border border-[var(--accent-border)]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                      ? 'bg-ui-accent-subtle text-ui-accent border border-ui-accent-border'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   Vert
@@ -301,12 +301,12 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
               </div>
 
               {/* Alignments */}
-              <div className="flex items-center space-x-1 bg-[#161616] p-0.5 rounded border border-[#2c2c2c]">
+              <div className="flex items-center space-x-1 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
                 <button
                   type="button"
                   onClick={() => onUpdateSettings((prev) => ({ ...prev, align: 'left' }))}
                   title="Align Left"
-                  className={`p-1 rounded cursor-pointer ${settings.align === 'left' ? 'bg-[#2c2c2c] text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#e5e5e5]'}`}
+                  className={`p-1 rounded-ui-xs cursor-pointer transition-colors ${settings.align === 'left' ? 'bg-ui-control-active text-ui-primary' : 'text-ui-icon-muted hover:text-ui-primary'}`}
                 >
                   <AlignLeft className="w-3 h-3" />
                 </button>
@@ -314,7 +314,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
                   type="button"
                   onClick={() => onUpdateSettings((prev) => ({ ...prev, align: 'center' }))}
                   title="Align Center"
-                  className={`p-1 rounded cursor-pointer ${settings.align === 'center' ? 'bg-[#2c2c2c] text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#e5e5e5]'}`}
+                  className={`p-1 rounded-ui-xs cursor-pointer transition-colors ${settings.align === 'center' ? 'bg-ui-control-active text-ui-primary' : 'text-ui-icon-muted hover:text-ui-primary'}`}
                 >
                   <AlignCenter className="w-3 h-3" />
                 </button>
@@ -322,7 +322,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
                   type="button"
                   onClick={() => onUpdateSettings((prev) => ({ ...prev, align: 'right' }))}
                   title="Align Right"
-                  className={`p-1 rounded cursor-pointer ${settings.align === 'right' ? 'bg-[#2c2c2c] text-[#e5e5e5]' : 'text-[#8a8a8a] hover:text-[#e5e5e5]'}`}
+                  className={`p-1 rounded-ui-xs cursor-pointer transition-colors ${settings.align === 'right' ? 'bg-ui-control-active text-ui-primary' : 'text-ui-icon-muted hover:text-ui-primary'}`}
                 >
                   <AlignRight className="w-3 h-3" />
                 </button>
@@ -330,9 +330,9 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
             </div>
 
             {/* Manga Outline Option */}
-            <div className="space-y-1.5 border-t border-[#2c2c2c] pt-2">
+            <div className="space-y-1.5 border-t border-ui-subtle pt-2">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] text-[#e5e5e5] font-medium">Manga Speech Bubble Outline</span>
+                <span className="text-[11px] text-ui-primary font-medium">Manga Speech Bubble Outline</span>
                 <input
                   type="checkbox"
                   checked={settings.outline}
@@ -344,7 +344,7 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
               {settings.outline && (
                 <div className="space-y-2 pt-1">
                   <div className="flex items-center justify-between text-xs">
-                    <span className="text-[11px] text-[#8a8a8a]">Outline Width: {settings.outlineWidth}px</span>
+                    <span className="text-[11px] text-ui-muted tabular-nums">Outline Width: {settings.outlineWidth}px</span>
                     <input
                       type="range"
                       min={1}
@@ -355,18 +355,18 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
                     />
                   </div>
                   <div className="flex items-center space-x-2">
-                    <span className="text-[11px] text-[#8a8a8a]">Outline Color:</span>
+                    <span className="text-[11px] text-ui-muted">Outline Color:</span>
                     <button
                       type="button"
                       onClick={() => onUpdateSettings((prev) => ({ ...prev, outlineColor: '#ffffff' }))}
-                      className={`w-5 h-5 rounded border cursor-pointer ${settings.outlineColor === '#ffffff' ? 'border-[var(--accent)] ring-1 ring-[var(--accent-border)]' : 'border-[#3a3a3a]'}`}
+                      className={`w-5 h-5 rounded-ui-xs border cursor-pointer ${settings.outlineColor === '#ffffff' ? 'border-ui-accent ring-1 ring-ui-accent-border' : 'border-ui-default hover:border-ui-strong'}`}
                       style={{ backgroundColor: '#ffffff' }}
                       title="White outline"
                     />
                     <button
                       type="button"
                       onClick={() => onUpdateSettings((prev) => ({ ...prev, outlineColor: '#000000' }))}
-                      className={`w-5 h-5 rounded border cursor-pointer ${settings.outlineColor === '#000000' ? 'border-[var(--accent)] ring-1 ring-[var(--accent-border)]' : 'border-[#3a3a3a]'}`}
+                      className={`w-5 h-5 rounded-ui-xs border cursor-pointer ${settings.outlineColor === '#000000' ? 'border-ui-accent ring-1 ring-ui-accent-border' : 'border-ui-default hover:border-ui-strong'}`}
                       style={{ backgroundColor: '#000000' }}
                       title="Black outline"
                     />
@@ -378,20 +378,20 @@ export const TextEditorOverlay: React.FC<TextEditorOverlayProps> = ({
         )}
 
         {/* Footer Confirm / Cancel */}
-        <div className="px-3 py-2 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-between">
-          <span className="text-[10px] text-[#8a8a8a]">Ctrl+Enter to Apply</span>
+        <div className="px-3 py-2 bg-ui-header border-t border-ui-subtle flex items-center justify-between">
+          <span className="text-[10px] text-ui-muted">Ctrl+Enter to Apply</span>
           <div className="flex items-center gap-2">
             <button
               type="button"
               onClick={onCancel}
-              className="px-2.5 py-1 bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5] rounded text-xs font-medium transition-colors cursor-pointer"
+              className="px-2.5 py-1 bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary rounded-ui-sm text-xs font-medium transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={onConfirm}
-              className="px-3 py-1 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded text-xs font-medium transition-opacity cursor-pointer"
+              className="px-3 py-1 bg-ui-accent text-ui-accent-contrast hover:opacity-90 rounded-ui-sm text-xs font-medium transition-opacity cursor-pointer"
             >
               Apply
             </button>

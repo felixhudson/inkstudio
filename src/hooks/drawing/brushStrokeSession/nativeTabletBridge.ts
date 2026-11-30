@@ -7,6 +7,12 @@ export const NATIVE_PEN_POINTER_ID = -1001;
 export interface NativeTabletBridgeState {
   nativeStrokeActive: boolean;
   prevToolBeforeEraserFlip: ToolType | null;
+  /**
+   * Set when stylus tip contact begins outside the drawable canvas viewport (e.g., on a dock tab,
+   * floating panel title bar, resize splitter, scrollbar, or while a workspace UI drag lock is held).
+   * Blocks phase=2 missed-down recovery from starting an accidental canvas stroke until genuine pen-up.
+   */
+  contactBlockedUntilPenUp?: boolean;
 }
 
 export interface NativeTabletBridgeCallbacks {
@@ -110,7 +116,10 @@ export function processNativeTabletBatch(
         }
       }
       if (!bridge.nativeStrokeActive) {
-        startStrokeFromSample(s);
+        bridge.contactBlockedUntilPenUp = false;
+        if (!startStrokeFromSample(s)) {
+          bridge.contactBlockedUntilPenUp = true;
+        }
       } else {
         // Already active (e.g. duplicate down): treat as drag point so we don't abort mid-stroke
         const evt = createSyntheticNativePenEvent(s, modKeys);
@@ -118,10 +127,13 @@ export function processNativeTabletBatch(
       }
       i++;
     } else if (s.phase === 2) {
-      // If a phase=1 was missed or dropped, cleanly recover on in-contact drag over the canvas viewport
-      if (!bridge.nativeStrokeActive && (s.buttons & 1) !== 0) {
+      // If a phase=1 was missed or dropped, cleanly recover on in-contact drag over the canvas viewport —
+      // UNLESS contact started outside the canvas or while UI chrome was locked (contactBlockedUntilPenUp).
+      if (!bridge.nativeStrokeActive && !bridge.contactBlockedUntilPenUp && (s.buttons & 1) !== 0) {
         if (startStrokeFromSample(s)) {
           i++;
+        } else {
+          bridge.contactBlockedUntilPenUp = true;
         }
       }
 
@@ -137,20 +149,31 @@ export function processNativeTabletBatch(
       }
     } else if (s.phase === 3) {
       // Genuine pen up
+      bridge.contactBlockedUntilPenUp = false;
       if (bridge.nativeStrokeActive) {
         endActiveStroke(s);
       }
       i++;
     } else if (s.phase === 4) {
-      // Leave: ONLY end stroke if the pen truly lost contact (not a child-HWND hover bounce!)
+      // Leave: ONLY end stroke / unblock if the pen truly lost contact (not a child-HWND hover bounce!)
       const stillInContact = (s.buttons & 1) !== 0 || s.pressure > 0.001;
-      if (bridge.nativeStrokeActive && !stillInContact) {
-        endActiveStroke(s);
+      if (!stillInContact) {
+        bridge.contactBlockedUntilPenUp = false;
+        if (bridge.nativeStrokeActive) {
+          endActiveStroke(s);
+        }
       }
       i++;
     } else {
       // Hover (phase 0)
-      if (!bridge.nativeStrokeActive && cb.isPointOverCanvasViewport(s.clientX, s.clientY)) {
+      if ((s.buttons & 1) === 0 && s.pressure <= 0.001) {
+        bridge.contactBlockedUntilPenUp = false;
+      }
+      if (
+        !bridge.nativeStrokeActive &&
+        !cb.isDisabled() &&
+        cb.isPointOverCanvasViewport(s.clientX, s.clientY)
+      ) {
         cb.onHover(createSyntheticNativePenEvent(s, modKeys));
       }
       i++;

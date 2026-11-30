@@ -13,7 +13,9 @@ import { createCanvasThumbnail, get2DContext } from '../../utils/canvasUtils';
 import {
   applyMaskDataToCanvas,
   applyRemoteLayerPatch,
+  areVectorStrokesEqual,
   deepEqualWireValue,
+  mergeRemoteLayerTree,
   mergeRemoteWireLayerIntoLocal,
 } from '../../utils/collabSyncUtils';
 import { documentStore } from '../../utils/documentStore';
@@ -223,7 +225,7 @@ export function useLayerCollabSync(
           if (
             updated.type === 'vector' &&
             patch.vectorStrokes !== undefined &&
-            !deepEqualWireValue(l.vectorStrokes, updated.vectorStrokes)
+            !areVectorStrokesEqual(l.vectorStrokes, updated.vectorStrokes)
           ) {
             needsVectorRender = updated;
           }
@@ -257,7 +259,7 @@ export function useLayerCollabSync(
     [activeTileGridRef, dimensionsRef, layersRef, setLayers, updateLayerThumbnail]
   );
 
-  // Apply an authoritative full layer tree sync (reorder, group, multi-delete, duplicate, mergeDown, split-folder, batch ops)
+  // Apply a conflict-safe layer tree sync (reorder, group, multi-delete, duplicate, mergeDown, split-folder, batch ops)
   const applyRemoteLayerTree = useCallback(
     (
       wireLayers: WireLayerItem[],
@@ -266,21 +268,14 @@ export function useLayerCollabSync(
     ) => {
       const grid = activeTileGridRef.current;
       const dims = dimensionsRef.current;
-      const toRenderTextBalloon: LayerItem[] = [];
-      const toRenderVector: LayerItem[] = [];
+      let toRenderTextBalloon: LayerItem[] = [];
+      let toRenderVector: LayerItem[] = [];
 
       setLayers((prev) => {
         const prevById = new Map(prev.map((l) => [l.id, l]));
-        const nextIds = new Set(wireLayers.map((l) => l.id));
+        const mergeResult = mergeRemoteLayerTree(prev, wireLayers, removedLayerIds, dims);
 
-        const removedSet = new Set<string>(removedLayerIds || []);
-        for (const oldLayer of prev) {
-          if (!nextIds.has(oldLayer.id)) {
-            removedSet.add(oldLayer.id);
-          }
-        }
-
-        for (const remId of removedSet) {
+        for (const remId of mergeResult.removedIds) {
           const timer = thumbDebounceTimersRef.current.get(remId);
           if (timer) {
             clearTimeout(timer);
@@ -293,37 +288,24 @@ export function useLayerCollabSync(
           grid.clearLayer(remId);
         }
 
-        const next: LayerItem[] = wireLayers.map((wire) => {
-          const existing = prevById.get(wire.id);
-          const merged = mergeRemoteWireLayerIntoLocal(existing, wire, dims);
-          if (!existing && hasTileBackedLayer(merged)) {
-            grid.setLayerFormat(merged.id, resolveTileFormatForLayer(merged));
-            grid.markLayerIngested(merged.id);
-          }
-          if (merged.maskCanvas && !existing?.maskCanvas) {
-            merged.maskThumbnailUrl = createCanvasThumbnail(merged.maskCanvas, false);
-          }
-          if (
-            (merged.type === 'text' &&
-              merged.textData &&
-              (!existing || !deepEqualWireValue(existing.textData, merged.textData))) ||
-            (merged.type === 'balloon' &&
-              merged.balloonData &&
-              (!existing || !deepEqualWireValue(existing.balloonData, merged.balloonData)))
-          ) {
-            toRenderTextBalloon.push(merged);
-          }
-          if (
-            merged.type === 'vector' &&
-            merged.vectorStrokes &&
-            (!existing || !deepEqualWireValue(existing.vectorStrokes, merged.vectorStrokes))
-          ) {
-            toRenderVector.push(merged);
-          }
-          return merged;
-        });
+        for (const addedLayer of mergeResult.newlyAddedTileLayers) {
+          grid.setLayerFormat(addedLayer.id, resolveTileFormatForLayer(addedLayer));
+          grid.markLayerIngested(addedLayer.id);
+        }
 
-        if (!nextIds.has(activeLayerIdRef.current)) {
+        for (const maskedLayer of mergeResult.newlyCreatedMaskLayers) {
+          if (maskedLayer.maskCanvas) {
+            maskedLayer.maskThumbnailUrl = createCanvasThumbnail(maskedLayer.maskCanvas, false);
+          }
+        }
+
+        toRenderTextBalloon = mergeResult.toRenderTextBalloon;
+        toRenderVector = mergeResult.toRenderVector;
+
+        const next = mergeResult.nextLayers;
+        const mergedIds = new Set(next.map((l) => l.id));
+
+        if (!mergedIds.has(activeLayerIdRef.current)) {
           const fallback =
             next.find((l) => l.type === 'raster' && !isBackgroundLayerId(l.id))?.id ||
             next[0]?.id ||
@@ -331,7 +313,7 @@ export function useLayerCollabSync(
           setActiveLayerId(fallback);
         } else {
           setSelectedLayerIds((prevSel) => {
-            const filtered = prevSel.filter((id) => nextIds.has(id));
+            const filtered = prevSel.filter((id) => mergedIds.has(id));
             return filtered.length > 0 ? filtered : [activeLayerIdRef.current];
           });
         }

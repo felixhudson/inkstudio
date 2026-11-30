@@ -112,11 +112,14 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
-    // Checkerboard background
+    // Checkerboard background (resolved from active theme surface tokens)
+    const rootStyle = typeof window !== 'undefined' ? getComputedStyle(document.documentElement) : null;
+    const checkerA = rootStyle?.getPropertyValue('--ui-bg-control').trim() || 'rgb(39, 39, 39)';
+    const checkerB = rootStyle?.getPropertyValue('--ui-bg-input').trim() || 'rgb(24, 24, 24)';
     const tileSize = 8;
     for (let y = 0; y < h; y += tileSize) {
       for (let x = 0; x < w; x += tileSize) {
-        ctx.fillStyle = ((x / tileSize + y / tileSize) % 2 === 0) ? '#28282b' : '#1f1f22';
+        ctx.fillStyle = ((x / tileSize + y / tileSize) % 2 === 0) ? checkerA : checkerB;
         ctx.fillRect(x, y, tileSize, tileSize);
       }
     }
@@ -271,12 +274,12 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="layer-styles-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onClose}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[640px] max-w-[95vw] bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] flex flex-col text-[#e5e5e5] overflow-hidden"
+        className="w-[640px] max-w-[95vw] bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover flex flex-col text-ui-primary overflow-hidden"
         style={{
           transform: `translate(${pos.x}px, ${pos.y}px)`,
         }}
@@ -286,9 +289,9 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          className="h-9 flex items-center justify-between px-3.5 bg-[#161616] border-b border-[#2c2c2c] cursor-move text-xs font-medium"
+          className="h-10 flex items-center justify-between px-4 bg-ui-header border-b border-ui-subtle cursor-move text-xs font-medium"
         >
-          <span id="layer-styles-modal-title" className="text-[#e5e5e5]">
+          <span id="layer-styles-modal-title" className="text-ui-primary">
             Layer Style — {layerName}
           </span>
           <button
@@ -296,7 +299,7 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
             onClick={onClose}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] rounded transition-colors cursor-pointer"
+            className="w-6 h-6 flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover rounded-ui-sm transition-colors cursor-pointer"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -305,19 +308,19 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
         {/* Modal Body: Left category sidebar + Right parameter panel */}
         <div className="flex flex-1 min-h-[380px] text-xs">
           {/* Left Column: Styles Checklist */}
-          <div className="w-48 bg-[#161616] border-r border-[#2c2c2c] p-2 flex flex-col justify-between">
+          <div className="w-48 bg-ui-header border-r border-ui-subtle p-2 flex flex-col justify-between">
             <div className="space-y-1">
-              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-[#8a8a8a]">
+              <div className="px-2 py-1 text-[10px] font-medium uppercase tracking-wider text-ui-muted">
                 Styles
               </div>
 
               {/* Stroke Item */}
               <div
                 onClick={() => setActiveTab('stroke')}
-                className={`flex items-center space-x-2 px-2.5 py-2 rounded cursor-pointer transition-colors ${
+                className={`flex items-center space-x-2 px-2.5 py-2 rounded-ui-sm cursor-pointer transition-colors border ${
                   activeTab === 'stroke'
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                    : 'hover:bg-[#202020] text-[#8a8a8a]'
+                    ? 'bg-ui-control text-ui-primary border-ui-default font-medium'
+                    : 'hover:bg-ui-control-hover text-ui-muted hover:text-ui-primary border-transparent'
                 }`}
               >
                 <input
@@ -335,10 +338,10 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
               {/* Drop Shadow Item */}
               <div
                 onClick={() => setActiveTab('dropShadow')}
-                className={`flex items-center space-x-2 px-2.5 py-2 rounded cursor-pointer transition-colors ${
+                className={`flex items-center space-x-2 px-2.5 py-2 rounded-ui-sm cursor-pointer transition-colors border ${
                   activeTab === 'dropShadow'
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                    : 'hover:bg-[#202020] text-[#8a8a8a]'
+                    ? 'bg-ui-control text-ui-primary border-ui-default font-medium'
+                    : 'hover:bg-ui-control-hover text-ui-muted hover:text-ui-primary border-transparent'
                 }`}
               >
                 <input
@@ -356,10 +359,10 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
               {/* Outer Glow Item */}
               <div
                 onClick={() => setActiveTab('outerGlow')}
-                className={`flex items-center space-x-2 px-2.5 py-2 rounded cursor-pointer transition-colors ${
+                className={`flex items-center space-x-2 px-2.5 py-2 rounded-ui-sm cursor-pointer transition-colors border ${
                   activeTab === 'outerGlow'
-                    ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                    : 'hover:bg-[#202020] text-[#8a8a8a]'
+                    ? 'bg-ui-control text-ui-primary border-ui-default font-medium'
+                    : 'hover:bg-ui-control-hover text-ui-muted hover:text-ui-primary border-transparent'
                 }`}
               >
                 <input
@@ -376,13 +379,13 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
             </div>
 
             {/* Interactive Swatch Preview Canvas */}
-            <div className="pt-2 border-t border-white/[0.06] flex flex-col items-center">
-              <span className="text-[10px] text-[#8a8a8a] mb-1 font-mono">Preview</span>
+            <div className="pt-2 border-t border-ui-subtle flex flex-col items-center">
+              <span className="text-[10px] text-ui-muted mb-1 font-ui-mono">Preview</span>
               <canvas
                 ref={previewCanvasRef}
                 width={100}
                 height={100}
-                className="w-24 h-24 rounded border border-white/[0.08] bg-[#202020]"
+                className="w-24 h-24 rounded-ui-sm border border-ui-default bg-ui-input"
               />
             </div>
           </div>
@@ -392,9 +395,9 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
             {/* --- STROKE OPTIONS --- */}
             {activeTab === 'stroke' && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-white/[0.06]">
-                  <span className="font-medium text-[#e5e5e5]">Stroke Options</span>
-                  <label className="flex items-center space-x-1.5 cursor-pointer text-[#8a8a8a]">
+                <div className="flex items-center justify-between pb-2 border-b border-ui-subtle">
+                  <span className="font-medium text-ui-primary">Stroke Options</span>
+                  <label className="flex items-center space-x-1.5 cursor-pointer text-ui-secondary">
                     <input
                       type="checkbox"
                       checked={stroke.enabled}
@@ -407,8 +410,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Structure / Size */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Size</span>
-                    <span className="font-mono text-[#e5e5e5]">{stroke.size} px</span>
+                    <span className="text-ui-muted">Size</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{stroke.size} px</span>
                   </div>
                   <input
                     type="range"
@@ -422,16 +425,17 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
 
                 {/* Position */}
                 <div className="space-y-1">
-                  <span className="text-[#8a8a8a] block">Position</span>
-                  <div className="grid grid-cols-3 gap-1 bg-[#161616] p-1 rounded border border-white/[0.06]">
+                  <span className="text-ui-muted block">Position</span>
+                  <div className="grid grid-cols-3 gap-1 bg-ui-input p-1 rounded-ui-sm border border-ui-subtle">
                     {(['outside', 'inside', 'center'] as const).map((pos) => (
                       <button
                         key={pos}
+                        type="button"
                         onClick={() => setStroke((s) => ({ ...s, position: pos }))}
-                        className={`py-1 text-center capitalize rounded transition-colors cursor-pointer ${
+                        className={`py-1 text-center capitalize rounded-ui-xs transition-colors cursor-pointer ${
                           stroke.position === pos
-                            ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-medium'
-                            : 'hover:bg-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5]'
+                            ? 'bg-ui-accent text-ui-accent-contrast font-medium'
+                            : 'hover:bg-ui-control-hover text-ui-secondary hover:text-ui-primary'
                         }`}
                       >
                         {pos}
@@ -443,8 +447,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Opacity */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Opacity</span>
-                    <span className="font-mono text-[#e5e5e5]">{Math.round(stroke.opacity * 100)}%</span>
+                    <span className="text-ui-muted">Opacity</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{Math.round(stroke.opacity * 100)}%</span>
                   </div>
                   <input
                     type="range"
@@ -459,19 +463,19 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
 
                 {/* Color */}
                 <div className="space-y-1">
-                  <span className="text-[#8a8a8a] block">Color</span>
+                  <span className="text-ui-muted block">Color</span>
                   <div className="flex items-center space-x-2">
                     <input
                       type="color"
                       value={stroke.color}
                       onChange={(e) => setStroke((s) => ({ ...s, color: e.target.value }))}
-                      className="w-7 h-7 rounded border border-white/[0.1] bg-transparent cursor-pointer"
+                      className="w-7 h-7 rounded-ui-xs border border-ui-default bg-transparent cursor-pointer"
                     />
                     <input
                       type="text"
                       value={stroke.color}
                       onChange={(e) => setStroke((s) => ({ ...s, color: e.target.value }))}
-                      className="w-24 px-2 py-1 bg-[#161616] border border-white/[0.08] rounded font-mono text-xs text-[#e5e5e5]"
+                      className="w-24 px-2 py-1 bg-ui-input border border-ui-default rounded-ui-sm font-ui-mono text-xs text-ui-primary"
                     />
                   </div>
                 </div>
@@ -481,9 +485,9 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
             {/* --- DROP SHADOW OPTIONS --- */}
             {activeTab === 'dropShadow' && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-white/[0.06]">
-                  <span className="font-medium text-[#e5e5e5]">Drop Shadow Options</span>
-                  <label className="flex items-center space-x-1.5 cursor-pointer text-[#8a8a8a]">
+                <div className="flex items-center justify-between pb-2 border-b border-ui-subtle">
+                  <span className="font-medium text-ui-primary">Drop Shadow Options</span>
+                  <label className="flex items-center space-x-1.5 cursor-pointer text-ui-secondary">
                     <input
                       type="checkbox"
                       checked={dropShadow.enabled}
@@ -496,27 +500,27 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Color & Opacity */}
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <span className="text-[#8a8a8a] block">Color</span>
+                    <span className="text-ui-muted block">Color</span>
                     <div className="flex items-center space-x-2">
                       <input
                         type="color"
                         value={dropShadow.color}
                         onChange={(e) => setDropShadow((s) => ({ ...s, color: e.target.value }))}
-                        className="w-7 h-7 rounded border border-white/[0.1] bg-transparent cursor-pointer"
+                        className="w-7 h-7 rounded-ui-xs border border-ui-default bg-transparent cursor-pointer"
                       />
                       <input
                         type="text"
                         value={dropShadow.color}
                         onChange={(e) => setDropShadow((s) => ({ ...s, color: e.target.value }))}
-                        className="w-20 px-2 py-1 bg-[#161616] border border-white/[0.08] rounded font-mono text-xs text-[#e5e5e5]"
+                        className="w-20 px-2 py-1 bg-ui-input border border-ui-default rounded-ui-sm font-ui-mono text-xs text-ui-primary"
                       />
                     </div>
                   </div>
 
                   <div className="space-y-1">
                     <div className="flex justify-between">
-                      <span className="text-[#8a8a8a]">Opacity</span>
-                      <span className="font-mono text-[#e5e5e5]">{Math.round(dropShadow.opacity * 100)}%</span>
+                      <span className="text-ui-muted">Opacity</span>
+                      <span className="font-ui-mono tabular-nums text-ui-primary">{Math.round(dropShadow.opacity * 100)}%</span>
                     </div>
                     <input
                       type="range"
@@ -533,8 +537,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Angle */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Angle</span>
-                    <span className="font-mono text-[#e5e5e5]">{dropShadow.angle}°</span>
+                    <span className="text-ui-muted">Angle</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{dropShadow.angle}°</span>
                   </div>
                   <input
                     type="range"
@@ -549,8 +553,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Distance */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Distance</span>
-                    <span className="font-mono text-[#e5e5e5]">{dropShadow.distance} px</span>
+                    <span className="text-ui-muted">Distance</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{dropShadow.distance} px</span>
                   </div>
                   <input
                     type="range"
@@ -565,8 +569,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Spread */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Spread</span>
-                    <span className="font-mono text-[#e5e5e5]">{dropShadow.spread}%</span>
+                    <span className="text-ui-muted">Spread</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{dropShadow.spread}%</span>
                   </div>
                   <input
                     type="range"
@@ -581,8 +585,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Size / Blur */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Size (Blur)</span>
-                    <span className="font-mono text-[#e5e5e5]">{dropShadow.blur} px</span>
+                    <span className="text-ui-muted">Size (Blur)</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{dropShadow.blur} px</span>
                   </div>
                   <input
                     type="range"
@@ -599,9 +603,9 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
             {/* --- OUTER GLOW OPTIONS --- */}
             {activeTab === 'outerGlow' && (
               <div className="space-y-4">
-                <div className="flex items-center justify-between pb-2 border-b border-white/[0.06]">
-                  <span className="font-medium text-[#e5e5e5]">Outer Glow Options</span>
-                  <label className="flex items-center space-x-1.5 cursor-pointer text-[#8a8a8a]">
+                <div className="flex items-center justify-between pb-2 border-b border-ui-subtle">
+                  <span className="font-medium text-ui-primary">Outer Glow Options</span>
+                  <label className="flex items-center space-x-1.5 cursor-pointer text-ui-secondary">
                     <input
                       type="checkbox"
                       checked={outerGlow.enabled}
@@ -614,27 +618,27 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Color & Opacity */}
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1">
-                    <span className="text-[#8a8a8a] block">Color</span>
+                    <span className="text-ui-muted block">Color</span>
                     <div className="flex items-center space-x-2">
                       <input
                         type="color"
                         value={outerGlow.color}
                         onChange={(e) => setOuterGlow((s) => ({ ...s, color: e.target.value }))}
-                        className="w-7 h-7 rounded border border-white/[0.1] bg-transparent cursor-pointer"
+                        className="w-7 h-7 rounded-ui-xs border border-ui-default bg-transparent cursor-pointer"
                       />
                       <input
                         type="text"
                         value={outerGlow.color}
                         onChange={(e) => setOuterGlow((s) => ({ ...s, color: e.target.value }))}
-                        className="w-20 px-2 py-1 bg-[#161616] border border-white/[0.08] rounded font-mono text-xs text-[#e5e5e5]"
+                        className="w-20 px-2 py-1 bg-ui-input border border-ui-default rounded-ui-sm font-ui-mono text-xs text-ui-primary"
                       />
                     </div>
                   </div>
 
                   <div className="space-y-1">
                     <div className="flex justify-between">
-                      <span className="text-[#8a8a8a]">Opacity</span>
-                      <span className="font-mono text-[#e5e5e5]">{Math.round(outerGlow.opacity * 100)}%</span>
+                      <span className="text-ui-muted">Opacity</span>
+                      <span className="font-ui-mono tabular-nums text-ui-primary">{Math.round(outerGlow.opacity * 100)}%</span>
                     </div>
                     <input
                       type="range"
@@ -651,8 +655,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Spread */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Spread</span>
-                    <span className="font-mono text-[#e5e5e5]">{outerGlow.spread}%</span>
+                    <span className="text-ui-muted">Spread</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{outerGlow.spread}%</span>
                   </div>
                   <input
                     type="range"
@@ -667,8 +671,8 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
                 {/* Size / Blur */}
                 <div className="space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#8a8a8a]">Size (Blur)</span>
-                    <span className="font-mono text-[#e5e5e5]">{outerGlow.blur} px</span>
+                    <span className="text-ui-muted">Size (Blur)</span>
+                    <span className="font-ui-mono tabular-nums text-ui-primary">{outerGlow.blur} px</span>
                   </div>
                   <input
                     type="range"
@@ -685,11 +689,11 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
         </div>
 
         {/* Footer Actions */}
-        <div className="flex items-center justify-between px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c]">
+        <div className="flex items-center justify-between px-4 py-2.5 bg-ui-header border-t border-ui-subtle">
           <button
             type="button"
             onClick={handleResetDefaults}
-            className="px-3 py-1.5 text-xs text-[#8a8a8a] hover:text-[#e5e5e5] bg-[#202020] hover:bg-[#2c2c2c] rounded border border-[#2c2c2c] transition-colors cursor-pointer"
+            className="px-3 py-1.5 text-xs text-ui-secondary hover:text-ui-primary bg-ui-control hover:bg-ui-control-hover rounded-ui-sm border border-ui-subtle transition-colors cursor-pointer"
           >
             Reset Category
           </button>
@@ -698,14 +702,14 @@ export const LayerStylesModal: React.FC<LayerStylesModalProps> = ({
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 text-xs font-medium text-[#e5e5e5] bg-[#2a2a2a] hover:bg-[#363636] rounded transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 text-xs font-medium text-ui-primary bg-ui-control hover:bg-ui-control-hover border border-ui-default rounded-ui-sm transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleConfirm}
-              className="px-4 py-1.5 text-xs font-medium bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 rounded transition-opacity cursor-pointer"
+              className="px-4 py-1.5 text-xs font-medium bg-ui-accent text-ui-accent-contrast hover:opacity-90 rounded-ui-sm transition-opacity cursor-pointer"
             >
               OK
             </button>

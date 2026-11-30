@@ -168,23 +168,24 @@ export class BristleRibbonEngine {
   private readonly prevArcU = new Float32Array(MAX_BRISTLE_CHANNELS);
   private readonly bristleLagX = new Float32Array(MAX_BRISTLE_CHANNELS);
   private readonly bristleLagY = new Float32Array(MAX_BRISTLE_CHANNELS);
+  private readonly lastDepositArc = new Float32Array(MAX_BRISTLE_CHANNELS);
 
-  // 7-band flat-ribbon cohesive under-bed state (zero circular endcap halo + spatial color fidelity!)
-  private static readonly BED_BANDS = 7;
-  private readonly prevBedX = new Float32Array(7);
-  private readonly prevBedY = new Float32Array(7);
-  private readonly prevBedR = new Float32Array(7);
-  private readonly prevBedG = new Float32Array(7);
-  private readonly prevBedB = new Float32Array(7);
-  private readonly prevBedA = new Float32Array(7);
-  private readonly prevBedLoad = new Float32Array(7);
-  private readonly prevBedRad = new Float32Array(7);
-  private readonly bandR = new Float32Array(7);
-  private readonly bandG = new Float32Array(7);
-  private readonly bandB = new Float32Array(7);
-  private readonly bandLoad = new Float32Array(7);
-  private readonly bandAlpha = new Float32Array(7);
-  private readonly bandCount = new Int32Array(7);
+  // 5-band flat-ribbon cohesive under-bed state (zero circular endcap halo + spatial color fidelity!)
+  private static readonly BED_BANDS = 5;
+  private readonly prevBedX = new Float32Array(5);
+  private readonly prevBedY = new Float32Array(5);
+  private readonly prevBedR = new Float32Array(5);
+  private readonly prevBedG = new Float32Array(5);
+  private readonly prevBedB = new Float32Array(5);
+  private readonly prevBedA = new Float32Array(5);
+  private readonly prevBedLoad = new Float32Array(5);
+  private readonly prevBedRad = new Float32Array(5);
+  private readonly bandR = new Float32Array(5);
+  private readonly bandG = new Float32Array(5);
+  private readonly bandB = new Float32Array(5);
+  private readonly bandLoad = new Float32Array(5);
+  private readonly bandAlpha = new Float32Array(5);
+  private readonly bandCount = new Int32Array(5);
   private bedInitialized: boolean = false;
 
   // Reusable segment output buffer
@@ -367,6 +368,7 @@ export class BristleRibbonEngine {
       this.prevLoad[i] = startAtZero ? 0 : initLoad;
       this.prevHeight[i] = startAtZero ? 0 : stepOut.height * entryFade;
       this.prevArcU[i] = 0;
+      this.lastDepositArc[i] = -9999;
 
       // Only emit a single-tap dot if explicitly requested (avoids detached start stub before drag!)
       if (emitDot && initAlpha > 0.01 && !initialDir) {
@@ -458,15 +460,50 @@ export class BristleRibbonEngine {
     }
 
     const avgW = Math.max(2, (p0.width + p3.width) * 0.5 || this.config.size);
-    // Continuous capsules connect prev->cur seamlessly, so 1.4..4.8px stepping stays smooth without over-rasterizing
-    const targetStep = Math.max(1.4, Math.min(4.8, avgW * Math.max(0.05, this.config.spacing * 0.85)));
-    const slices = Math.max(1, Math.min(64, Math.ceil(polyLen / targetStep)));
+    const profile = this.config.bristle.profile;
+    const isKnife = profile === 'knife';
+    const isRake = profile === 'rake';
+    const isFan = profile === 'fan';
+    const initEntryZone = isKnife ? avgW * 0.2 : Math.max(18, avgW * 0.95);
+    // Continuous capsules connect prev->cur seamlessly, so step scales linearly with brush width on
+    // smooth paths (O(1) overdraw at all sizes) while width-proportional Bezier flatness subdivides curves!
+    const widthStep = Math.max(4.5, Math.min(34.0, avgW * Math.max(0.14, this.config.spacing * 2.8)));
+    let targetStep =
+      this.arcLength < initEntryZone * 1.4
+        ? Math.min(widthStep, Math.max(4.0, initEntryZone * 0.18))
+        : widthStep;
+    const pressureDelta = Math.abs(p3.pressure - p0.pressure);
+    if (pressureDelta > 0.14) {
+      targetStep = Math.min(targetStep, Math.max(4.0, polyLen / Math.ceil(pressureDelta * 10)));
+    }
+    const chordDx = p3.x - p0.x;
+    const chordDy = p3.y - p0.y;
+    const d1x = c1.x - (p0.x + chordDx * (1 / 3));
+    const d1y = c1.y - (p0.y + chordDy * (1 / 3));
+    const d2x = c2.x - (p0.x + chordDx * (2 / 3));
+    const d2y = c2.y - (p0.y + chordDy * (2 / 3));
+    const curveDev = Math.max(Math.sqrt(d1x * d1x + d1y * d1y), Math.sqrt(d2x * d2x + d2y * d2y));
+    const chordTol = Math.max(0.5, avgW * 0.014);
+    const curveSlices =
+      curveDev > chordTol * 0.5 ? Math.ceil(Math.sqrt((curveDev * 0.75) / chordTol)) : 1;
+    const slices = Math.max(1, Math.min(48, Math.max(Math.ceil(polyLen / targetStep), curveSlices)));
 
     const n = this.reservoir.count;
     const stiffness = Math.max(0.05, Math.min(1.0, this.config.bristle.stiffness));
-    // Higher stiffness follows brush frame crisply; lower stiffness trails gently like long soft hair
-    const followRate = 0.42 + stiffness * 0.58;
+    // Step-size-invariant bristle follow rate (higher stiffness tracks crisply; lower trails gently)
+    const baseFollow = 0.42 + stiffness * 0.58;
+    const followRateK = baseFollow >= 0.995 ? 10.0 : -Math.log(1.0 - baseFollow) * 0.42;
     const baseAngleRad = (this.config.angleDeg * Math.PI) / 180;
+    const pigmentStrength = this.config.naturalPaint.pigmentMixingStrength;
+    const usePigmentSample = pigmentStrength > 0.005;
+    const isFullFreshStroke =
+      this.config.amountOfPaint >= 0.995 && this.config.mixingMode !== 'smear';
+    const needsSpatialSample = Boolean(
+      sampler && this.config.naturalPaint.spatialMixing && !isFullFreshStroke
+    );
+    const tuftWidthBoost = isRake ? 1.38 : isFan ? 1.24 : isKnife ? 1.18 : 1.82;
+    const irreg = this.config.bristle.irregularity;
+    const BED_BANDS = BristleRibbonEngine.BED_BANDS;
 
     let segCount = 0;
     let minX = Infinity;
@@ -488,10 +525,11 @@ export class BristleRibbonEngine {
       const cy = it3 * p0.y + b1 * c1.y + b2 * c2.y + t3 * p3.y;
       const dx = cx - this.prevCenterX;
       const dy = cy - this.prevCenterY;
-      const stepDist = Math.hypot(dx, dy);
+      const stepDist = Math.sqrt(dx * dx + dy * dy);
       if (stepDist < 0.12) continue;
 
       this.arcLength += stepDist;
+      const sliceFollow = baseFollow >= 0.995 ? 1.0 : 1.0 - Math.exp(-followRateK * stepDist);
       const pressure = Math.max(
         0.05,
         Math.min(1.0, it3 * p0.pressure + b1 * c1.pressure + b2 * c2.pressure + t3 * p3.pressure)
@@ -502,8 +540,8 @@ export class BristleRibbonEngine {
 
       const tiltX = this.config.useTilt ? it * (p0.tiltX ?? 0) + t * (p3.tiltX ?? 0) : 0;
       const tiltY = this.config.useTilt ? it * (p0.tiltY ?? 0) + t * (p3.tiltY ?? 0) : 0;
-      const tiltDeg = Math.min(90, Math.hypot(tiltX, tiltY));
-      const tiltMag = Math.sin((tiltDeg * Math.PI) / 180);
+      const tiltDeg = Math.min(90, Math.sqrt(tiltX * tiltX + tiltY * tiltY));
+      const tiltMag = tiltDeg > 0 ? Math.sin((tiltDeg * Math.PI) / 180) : 0;
       const twistDeg = it * (p0.twist ?? 0) + t * (p3.twist ?? 0);
 
       // Physical hand-held brush head orientation:
@@ -511,7 +549,6 @@ export class BristleRibbonEngine {
       const instTx = dx / stepDist;
       const instTy = dy / stepDist;
       const instAngle = Math.atan2(instTy, instTx);
-      const isKnife = this.config.bristle.profile === 'knife';
       const entryZone = isKnife ? width * 0.2 : Math.max(18, width * 0.95);
 
       let signedTurn = 0;
@@ -582,18 +619,11 @@ export class BristleRibbonEngine {
       const kappa = signedTurn / Math.max(0.5, stepDist);
       const absKappa = Math.abs(kappa);
       const maxInnerRadius = absKappa > 1e-4 ? Math.max(3.0, 0.85 / absKappa) : Infinity;
-      const irreg = this.config.bristle.irregularity;
 
-      const BED_BANDS = BristleRibbonEngine.BED_BANDS;
       this.ensureSegCapacity(segCount + n + BED_BANDS);
       const out = this.segBuffer;
-      const profile = this.config.bristle.profile;
-      const isRake = profile === 'rake';
-      const isFan = profile === 'fan';
-      // Wider overlapping tuft base for lush cohesive oil/filbert/acrylic bodies;
-      // crisp expressive strands for rake/fan with richer clumped center for Prussian blue overlaps (Photo 2!)
-      const tuftWidthBoost = isRake ? 1.38 : isFan ? 1.24 : isKnife ? 1.85 : 1.82;
-      const hasUnderBed = !isRake && !isFan && stepDist > 0.05;
+      // Knife's 16 overlapping flat strands already form a 100% solid continuous blade with zero gaps
+      const hasUnderBed = !isRake && !isFan && !isKnife && stepDist > 0.05;
       const bedSlotStart = hasUnderBed ? segCount : -1;
       if (hasUnderBed) segCount += BED_BANDS;
 
@@ -635,12 +665,14 @@ export class BristleRibbonEngine {
         const targetY = cy + this.ny * localSpan + this.ty * longOffset;
 
         // Bristle flexibility lag: outer/longer hairs follow with subtle organic sweep
-        const bx = this.bristleLagX[i] + (targetX - this.bristleLagX[i]) * followRate;
-        const by = this.bristleLagY[i] + (targetY - this.bristleLagY[i]) * followRate;
+        const bx = this.bristleLagX[i] + (targetX - this.bristleLagX[i]) * sliceFollow;
+        const by = this.bristleLagY[i] + (targetY - this.bristleLagY[i]) * sliceFollow;
         this.bristleLagX[i] = bx;
         this.bristleLagY[i] = by;
 
-        const strandDist = Math.hypot(bx - this.prevX[i], by - this.prevY[i]);
+        const bdx = bx - this.prevX[i];
+        const bdy = by - this.prevY[i];
+        const strandDist = Math.sqrt(bdx * bdx + bdy * bdy);
         // Natural bristle width undulation along stroke length
         const widthBreath = isKnife
           ? 1.0
@@ -652,9 +684,7 @@ export class BristleRibbonEngine {
           this.reservoir.radii[i] * halfW * tuftWidthBoost * rakeCenterBoost * widthBreath
         );
 
-        const pigmentStrength = this.config.naturalPaint.pigmentMixingStrength;
-        const usePigmentSample = pigmentStrength > 0.005;
-        if (sampler && this.config.naturalPaint.spatialMixing) {
+        if (needsSpatialSample && sampler) {
           sampler.samplePointFast(bx, by, strandRad, this.scratchSample, usePigmentSample);
         } else {
           this.scratchSample.a = 0;
@@ -757,22 +787,28 @@ export class BristleRibbonEngine {
           if (yMax > maxY) maxY = yMax;
 
           // Deposit behind the bristle's 5-tap sample cross so forward motion reads true underlying
-          // canvas pigment without self-dilution, while loops/reversals pick up earlier passes
-          if (sampler && this.config.naturalPaint.spatialMixing && effAlpha > 0.02 && strandDist > 0.45) {
+          // canvas pigment without self-dilution, while loops/reversals pick up earlier passes.
+          // Distance-throttled per bristle so consecutive overlapping footprints don't churn pixels.
+          if (needsSpatialSample && sampler && effAlpha > 0.02 && strandDist > 0.45) {
             const depRad = Math.max(1, effRad * 0.35);
-            const trailOff = Math.min(6, effRad * 0.65) + depRad + 0.5;
-            const sTx = (bx - this.prevX[i]) / strandDist;
-            const sTy = (by - this.prevY[i]) / strandDist;
-            sampler.depositPointFast(
-              this.prevX[i] - sTx * trailOff,
-              this.prevY[i] - sTy * trailOff,
-              depRad,
-              stepOut.r,
-              stepOut.g,
-              stepOut.b,
-              effAlpha * 0.35,
-              pigmentStrength
-            );
+            const minDepositInterval = Math.max(2.5, depRad * 1.15);
+            if (this.arcLength - this.lastDepositArc[i] >= minDepositInterval) {
+              this.lastDepositArc[i] = this.arcLength;
+              const trailOff = Math.min(6, effRad * 0.65) + depRad + 0.5;
+              const invSD = 1.0 / strandDist;
+              const sTx = bdx * invSD;
+              const sTy = bdy * invSD;
+              sampler.depositPointFast(
+                this.prevX[i] - sTx * trailOff,
+                this.prevY[i] - sTy * trailOff,
+                depRad,
+                stepOut.r,
+                stepOut.g,
+                stepOut.b,
+                effAlpha * 0.35,
+                pigmentStrength
+              );
+            }
           }
         }
 
@@ -788,11 +824,11 @@ export class BristleRibbonEngine {
         this.prevArcU[i] = this.arcLength;
       }
 
-      // Fill reserved 7-band flat-ribbon under-bed slots (rasterize BEFORE the slice's bristles!)
+      // Fill reserved 5-band flat-ribbon under-bed slots (rasterize BEFORE the slice's bristles!)
       // Eliminates circular endcap halos & muddying while creating a solid spatial oil body!
       if (bedSlotStart >= 0) {
-        const bedSpanMax = isKnife ? 0.88 : 0.72;
-        const bandRad = Math.max(1.2, halfW * (isKnife ? 0.22 : 0.19));
+        const bedSpanMax = isKnife ? 0.86 : 0.70;
+        const bandRad = Math.max(1.2, halfW * (isKnife ? 0.27 : 0.22));
         for (let b = 0; b < BED_BANDS; b++) {
           const uBand = (b / (BED_BANDS - 1)) * 2 - 1; // [-1..+1]
           const rawBandOff = uBand * bedSpanMax;

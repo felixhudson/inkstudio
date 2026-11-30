@@ -125,13 +125,13 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
                   cx={end.x}
                   cy={end.y}
                   r={5 * invZoom}
-                  fill="var(--accent, #38bdf8)"
+                  fill="var(--ui-accent, #38bdf8)"
                   stroke="#000000"
                   strokeWidth={1.5 * invZoom}
                 />
               </svg>
               <div
-                className="absolute pointer-events-none z-35 px-1.5 py-0.5 rounded bg-[#161616]/90 border border-white/15 text-[#e5e5e5] font-mono text-[10px] whitespace-nowrap"
+                className="absolute pointer-events-none z-35 px-1.5 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-default text-ui-primary shadow-ui-floating font-ui-mono tabular-nums text-[10px] whitespace-nowrap"
                 style={{
                   left: `${end.x}px`,
                   top: `${end.y}px`,
@@ -314,10 +314,10 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
                     e.stopPropagation();
                     onStartRotateMesh(e);
                   }}
-                  className={`absolute z-36 pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center bg-[#181818]/95 border text-[#38bdf8] shadow-md transition-colors ${
+                  className={`absolute z-36 pointer-events-auto w-6 h-6 rounded-full flex items-center justify-center bg-ui-floating border text-ui-accent shadow-ui-floating transition-colors ${
                     isRotatingMesh
-                      ? 'border-[#38bdf8] bg-[#0c4a6e]/90 cursor-grabbing'
-                      : 'border-white/30 hover:border-[#38bdf8] hover:bg-[#222222] cursor-grab'
+                      ? 'border-ui-accent bg-ui-accent-subtle cursor-grabbing'
+                      : 'border-ui-default hover:border-ui-accent hover:bg-ui-control-hover cursor-grab'
                   }`}
                   style={{
                     left: `${handleX}px`,
@@ -335,7 +335,7 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
               {/* Live Rotation Angle Badge while dragging rotation handle */}
               {isRotatingMesh && (
                 <div
-                  className="absolute pointer-events-none z-40 px-1.5 py-0.5 rounded bg-[#161616]/95 border border-[#38bdf8]/50 text-[#e5e5e5] font-mono text-[10px] whitespace-nowrap shadow"
+                  className="absolute pointer-events-none z-40 px-1.5 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-accent-border text-ui-primary font-ui-mono tabular-nums text-[10px] whitespace-nowrap shadow-ui-floating"
                   style={{
                     left: `${handleX}px`,
                     top: `${handleY - 20 * invZoom}px`,
@@ -353,7 +353,7 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
               {mesh.nodes.length > 0 && (
                 <div
                   onPointerDown={(e) => e.stopPropagation()}
-                  className="absolute z-40 pointer-events-auto flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
+                  className="absolute z-40 pointer-events-auto flex items-center gap-1 px-1.5 py-1 rounded-ui-sm bg-ui-floating border border-ui-default shadow-ui-floating text-ui-primary"
                   style={{
                     left: `${bounds.minX}px`,
                     top: `${barTop}px`,
@@ -361,7 +361,7 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
                     transformOrigin: 'top left',
                   }}
                 >
-                  <span className="text-[10px] text-[#8a8a8a] px-1 whitespace-nowrap">
+                  <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted px-1 whitespace-nowrap">
                     Mesh ({mesh.cols}×{mesh.rows})
                     {selectedIndices.length > 0 ? ` · ${selectedIndices.length} sel` : ''}
                     {rotationDeg !== 0 ? ` · ${rotationDeg}°` : ''}
@@ -369,14 +369,14 @@ export const GradientOverlay: React.FC<GradientOverlayProps> = React.memo(
                   <button
                     type="button"
                     onClick={onApplyMesh}
-                    className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] text-[10px] font-medium cursor-pointer"
+                    className="px-2 py-0.5 rounded-ui-xs bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-[10px] font-medium transition-opacity cursor-pointer"
                   >
                     Apply
                   </button>
                   <button
                     type="button"
                     onClick={onCancelMesh}
-                    className="px-2 py-0.5 rounded bg-[#2c2c2c] text-[#e5e5e5] text-[10px] hover:bg-[#3a3a3a] cursor-pointer"
+                    className="px-2 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary text-[10px] transition-colors cursor-pointer"
                   >
                     Cancel
                   </button>

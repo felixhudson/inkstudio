@@ -113,28 +113,28 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="crash-recovery-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
     >
-      <div className="bg-[#202020] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.8)] border border-[#2c2c2c] w-full max-w-[660px] flex flex-col overflow-hidden text-xs text-[#e5e5e5]">
+      <div className="bg-ui-panel rounded-ui-lg shadow-ui-popover border border-ui-default w-full max-w-[660px] flex flex-col overflow-hidden text-xs text-ui-primary">
         {/* Header Bar */}
-        <div className="h-10 px-4 flex items-center justify-between gap-3 bg-[#161616] border-b border-[#2c2c2c] shrink-0">
+        <div className="h-10 px-4 flex items-center justify-between gap-3 bg-ui-header border-b border-ui-subtle shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <AlertTriangle className="w-3.5 h-3.5 text-ui-warning shrink-0" />
             <h2
               id="crash-recovery-title"
-              className="text-xs font-medium text-[#e5e5e5] truncate"
+              className="text-xs font-medium text-ui-primary truncate"
             >
               Restore Unsaved Session
             </h2>
-            <span className="inline-flex items-center gap-1.5 font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#202020] border border-[#2c2c2c] text-[#a0a0a0] shrink-0">
-              <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)]" />
+            <span className="inline-flex items-center gap-1.5 font-ui-mono text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-panel border border-ui-subtle text-ui-secondary shrink-0">
+              <span className="w-1.5 h-1.5 rounded-full bg-ui-accent" />
               WAL Protected
             </span>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
             {sessions.length > 1 && (
-              <span className="text-[10px] font-mono text-[#8a8a8a] bg-[#262626] px-1.5 py-0.5 rounded">
+              <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted bg-ui-control px-1.5 py-0.5 rounded-ui-xs">
                 {safeIndex + 1} / {sessions.length}
               </span>
             )}
@@ -144,7 +144,7 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
                 onClick={onClose}
                 aria-label="Close recovery dialog"
                 title="Close (Esc)"
-                className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+                className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -154,11 +154,11 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
 
         {/* Multiple Sessions Selector */}
         {sessions.length > 1 && (
-          <div className="px-4 py-2 bg-[#1a1a1a] border-b border-[#2c2c2c] flex items-center gap-3 overflow-x-auto no-scrollbar shrink-0">
-            <span className="text-[10px] text-[#8a8a8a] font-medium uppercase tracking-wider shrink-0">
+          <div className="px-4 py-2 bg-ui-header border-b border-ui-subtle flex items-center gap-3 overflow-x-auto no-scrollbar shrink-0">
+            <span className="text-[10px] text-ui-muted font-medium uppercase tracking-wider shrink-0">
               Sessions
             </span>
-            <div className="inline-flex items-center gap-0.5 bg-[#161616] p-0.5 rounded border border-[#2c2c2c]">
+            <div className="inline-flex items-center gap-0.5 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
               {sessions.map((s, idx) => {
                 const isActive = idx === safeIndex;
                 const sessionManifest = parseSessionManifest(s.manifest_json);
@@ -170,14 +170,14 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
                     disabled={isBusy}
                     title={sessionTitle}
                     onClick={() => setSelectedIndex(idx)}
-                    className={`px-2.5 py-1 rounded text-[11px] transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1.5 disabled:opacity-50 ${
+                    className={`px-2.5 py-1 rounded-ui-xs text-[11px] tabular-nums transition-colors cursor-pointer shrink-0 inline-flex items-center gap-1.5 disabled:opacity-50 ${
                       isActive
-                        ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                        : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                        ? 'bg-ui-control-active text-ui-primary font-medium'
+                        : 'text-ui-muted hover:text-ui-primary'
                     }`}
                   >
                     {isActive && (
-                      <span className="w-1.5 h-1.5 rounded-full bg-[var(--accent)] shrink-0" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-ui-accent shrink-0" />
                     )}
                     <span>Session {idx + 1}</span>
                   </button>
@@ -188,8 +188,8 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
         )}
 
         {/* Modal Main Content */}
-        <div className="p-5 space-y-4 bg-[#202020]">
-          <p className="text-[11px] text-[#8a8a8a] leading-relaxed">
+        <div className="p-5 space-y-4 bg-ui-panel">
+          <p className="text-[11px] text-ui-muted leading-relaxed">
             Ink Studio detected an unexpected shutdown. Your progress can be restored from the recovery journal below.
           </p>
 
@@ -198,12 +198,12 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
             {/* Visual Thumbnail Preview (5 cols) */}
             <div className="md:col-span-5 flex flex-col">
               <div
-                className="w-full aspect-square bg-[#161616] border border-[#2c2c2c] rounded overflow-hidden relative flex items-center justify-center"
+                className="w-full aspect-square bg-ui-void border border-ui-subtle rounded-ui-md overflow-hidden relative flex items-center justify-center"
                 style={
                   currentSession.thumbnail_data_url
                     ? {
                         backgroundImage:
-                          'conic-gradient(#1f1f1f 90deg, #161616 90deg 180deg, #1f1f1f 180deg 270deg, #161616 270deg)',
+                          'conic-gradient(var(--ui-bg-panel) 90deg, var(--ui-bg-void) 90deg 180deg, var(--ui-bg-panel) 180deg 270deg, var(--ui-bg-void) 270deg)',
                         backgroundSize: '12px 12px',
                       }
                     : undefined
@@ -217,16 +217,16 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
                   />
                 ) : (
                   <div className="flex flex-col items-center justify-center p-4 text-center">
-                    <Layers className="w-8 h-8 mb-2 text-[#525252]" />
-                    <span className="text-[11px] font-medium text-[#8a8a8a]">
+                    <Layers className="w-8 h-8 mb-2 text-ui-disabled" />
+                    <span className="text-[11px] font-medium text-ui-secondary">
                       No Snapshot Preview
                     </span>
-                    <span className="text-[10px] text-[#737373] mt-0.5">
+                    <span className="text-[10px] text-ui-muted mt-0.5">
                       WAL journal entries intact
                     </span>
                   </div>
                 )}
-                <div className="absolute bottom-2 left-2 bg-[#161616]/90 border border-[#2c2c2c] px-1.5 py-0.5 rounded text-[10px] font-mono text-[#b5b5b5]">
+                <div className="absolute bottom-2 left-2 bg-ui-floating border border-ui-default px-1.5 py-0.5 rounded-ui-xs text-[10px] font-ui-mono tabular-nums text-ui-primary">
                   {width} × {height}
                 </div>
               </div>
@@ -236,16 +236,16 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
             <div className="md:col-span-7 flex flex-col justify-between gap-3 min-w-0">
               <div className="min-w-0">
                 <div className="flex items-center gap-2 min-w-0">
-                  <FileText className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
+                  <FileText className="w-3.5 h-3.5 text-ui-accent shrink-0" />
                   <h3
-                    className="text-sm font-semibold text-[#e5e5e5] truncate"
+                    className="text-sm font-semibold text-ui-primary truncate"
                     title={documentName}
                   >
                     {documentName}
                   </h3>
                 </div>
                 <p
-                  className="text-[10px] text-[#737373] font-mono mt-0.5 truncate select-text"
+                  className="text-[10px] text-ui-muted font-ui-mono mt-0.5 truncate select-text"
                   title={currentSession.session_id}
                 >
                   ID: {currentSession.session_id}
@@ -253,40 +253,40 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
               </div>
 
               <div className="grid grid-cols-2 gap-1.5">
-                <div className="bg-[#161616] border border-[#2c2c2c] rounded px-2.5 py-2">
-                  <span className="text-[10px] text-[#8a8a8a] block">Canvas Size</span>
-                  <span className="text-xs font-medium font-mono text-[#e5e5e5]">
+                <div className="bg-ui-header border border-ui-subtle rounded-ui-sm px-2.5 py-2">
+                  <span className="text-[10px] text-ui-muted block">Canvas Size</span>
+                  <span className="text-xs font-medium font-ui-mono tabular-nums text-ui-primary">
                     {width} × {height}
                   </span>
                 </div>
 
-                <div className="bg-[#161616] border border-[#2c2c2c] rounded px-2.5 py-2">
-                  <span className="text-[10px] text-[#8a8a8a] block">Resolution</span>
-                  <span className="text-xs font-medium font-mono text-[#e5e5e5]">{dpi} DPI</span>
+                <div className="bg-ui-header border border-ui-subtle rounded-ui-sm px-2.5 py-2">
+                  <span className="text-[10px] text-ui-muted block">Resolution</span>
+                  <span className="text-xs font-medium font-ui-mono tabular-nums text-ui-primary">{dpi} DPI</span>
                 </div>
 
-                <div className="bg-[#161616] border border-[#2c2c2c] rounded px-2.5 py-2">
-                  <span className="text-[10px] text-[#8a8a8a] block">Layer Tree</span>
-                  <span className="text-xs font-medium text-[#e5e5e5]">
+                <div className="bg-ui-header border border-ui-subtle rounded-ui-sm px-2.5 py-2">
+                  <span className="text-[10px] text-ui-muted block">Layer Tree</span>
+                  <span className="text-xs font-medium tabular-nums text-ui-primary">
                     {layerCount} {layerCount === 1 ? 'Layer' : 'Layers'}
                   </span>
                 </div>
 
-                <div className="bg-[#161616] border border-[#2c2c2c] rounded px-2.5 py-2">
-                  <span className="text-[10px] text-[#8a8a8a] block">Color Mode</span>
-                  <span className="text-xs font-medium text-[#e5e5e5] capitalize">{colorMode}</span>
+                <div className="bg-ui-header border border-ui-subtle rounded-ui-sm px-2.5 py-2">
+                  <span className="text-[10px] text-ui-muted block">Color Mode</span>
+                  <span className="text-xs font-medium text-ui-primary capitalize">{colorMode}</span>
                 </div>
               </div>
 
               {/* Timestamp & Process Info */}
-              <div className="bg-[#161616] rounded border border-[#2c2c2c] divide-y divide-[#252525] text-[11px]">
+              <div className="bg-ui-header rounded-ui-sm border border-ui-subtle divide-y divide-ui-subtle text-[11px]">
                 <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                  <span className="text-[#8a8a8a]">Terminated At</span>
-                  <span className="text-[#d4d4d4] font-mono">{crashDate}</span>
+                  <span className="text-ui-muted">Terminated At</span>
+                  <span className="text-ui-primary font-ui-mono tabular-nums">{crashDate}</span>
                 </div>
                 <div className="px-2.5 py-1.5 flex items-center justify-between gap-2">
-                  <span className="text-[#8a8a8a]">Previous PID</span>
-                  <span className="text-[#a0a0a0] font-mono">{currentSession.pid}</span>
+                  <span className="text-ui-muted">Previous PID</span>
+                  <span className="text-ui-secondary font-ui-mono tabular-nums">{currentSession.pid}</span>
                 </div>
               </div>
             </div>
@@ -294,12 +294,12 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
         </div>
 
         {/* Modal Action Footer */}
-        <div className="px-4 py-3 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-between gap-2 shrink-0">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between gap-2 shrink-0">
           <button
             type="button"
             disabled={isBusy}
             onClick={handleDiscardClick}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium bg-[#202020] hover:bg-red-500/15 border border-[#2c2c2c] hover:border-red-500/30 text-red-400/90 hover:text-red-300 transition-colors disabled:opacity-50 cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-control hover:bg-ui-danger/15 border border-ui-default hover:border-ui-danger/40 text-ui-danger transition-colors disabled:opacity-50 cursor-pointer"
           >
             {isDiscarding ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />
@@ -314,7 +314,7 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
             autoFocus
             disabled={isBusy}
             onClick={handleRestoreClick}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded text-xs font-medium bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-accent text-ui-accent-contrast hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
           >
             {isRestoring ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

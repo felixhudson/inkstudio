@@ -741,7 +741,163 @@ export class LayerPixelSampler {
       return out;
     }
 
-    // Collect 5-tap cross into local scalars so we only pay 7-channel pigment encoding when taps truly differ in color
+    // Fast path: all 5 cross taps strictly inside document bounds AND same 256x256 tile (zero closure, 1 tile lookup!)
+    const xL = ix - rOff;
+    const xR = ix + rOff;
+    const yU = iy - rOff;
+    const yD = iy + rOff;
+    const inv255 = 1 / 255;
+
+    if (
+      xL >= 0 &&
+      xR < w &&
+      yU >= 0 &&
+      yD < h &&
+      (!this.useLazyTiles || ((xL >> 8) === (xR >> 8) && (yU >> 8) === (yD >> 8)))
+    ) {
+      let buf: Uint8ClampedArray;
+      let iC: number, iL: number, iR: number, iU: number, iD: number;
+      if (this.useLazyTiles) {
+        buf = this.getOrLoadTile(ix >> 8, iy >> 8);
+        const ly = iy & 255;
+        const lx = ix & 255;
+        iC = ((ly << 8) + lx) << 2;
+        iL = ((ly << 8) + (xL & 255)) << 2;
+        iR = ((ly << 8) + (xR & 255)) << 2;
+        iU = (((yU & 255) << 8) + lx) << 2;
+        iD = (((yD & 255) << 8) + lx) << 2;
+      } else {
+        buf = this.data;
+        const rowC = iy * w;
+        iC = (rowC + ix) << 2;
+        iL = (rowC + xL) << 2;
+        iR = (rowC + xR) << 2;
+        iU = (yU * w + ix) << 2;
+        iD = (yD * w + ix) << 2;
+      }
+
+      const aC = buf[iC + 3];
+      const aL = buf[iL + 3];
+      const aR = buf[iR + 3];
+      const aU = buf[iU + 3];
+      const aD = buf[iD + 3];
+      if ((aC | aL | aR | aU | aD) <= 4) {
+        out.r = 255;
+        out.g = 255;
+        out.b = 255;
+        out.a = 0;
+        return out;
+      }
+
+      const tapR = _sample5TapR;
+      const tapG = _sample5TapG;
+      const tapB = _sample5TapB;
+      const tapW = _sample5TapW;
+      let tapCount = 0;
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let weightSum = 0;
+      let refR = -1;
+      let refG = 0;
+      let refB = 0;
+      let differs = false;
+
+      // Unrolled 5-tap accumulation (weights: center=2, arms=1, totalSamples=6)
+      if (aC > 4) {
+        const aw = 2.0 * aC * inv255;
+        const tr = buf[iC], tg = buf[iC + 1], tb = buf[iC + 2];
+        sumR += tr * aw; sumG += tg * aw; sumB += tb * aw; weightSum += aw;
+        if (usePigment) {
+          tapR[0] = tr; tapG[0] = tg; tapB[0] = tb; tapW[0] = aw;
+          refR = tr; refG = tg; refB = tb; tapCount = 1;
+        }
+      }
+      if (aL > 4) {
+        const aw = aL * inv255;
+        const tr = buf[iL], tg = buf[iL + 1], tb = buf[iL + 2];
+        sumR += tr * aw; sumG += tg * aw; sumB += tb * aw; weightSum += aw;
+        if (usePigment) {
+          tapR[tapCount] = tr; tapG[tapCount] = tg; tapB[tapCount] = tb; tapW[tapCount] = aw;
+          if (refR < 0) { refR = tr; refG = tg; refB = tb; }
+          else if (!differs && Math.abs(tr - refR) + Math.abs(tg - refG) + Math.abs(tb - refB) > 12) differs = true;
+          tapCount++;
+        }
+      }
+      if (aR > 4) {
+        const aw = aR * inv255;
+        const tr = buf[iR], tg = buf[iR + 1], tb = buf[iR + 2];
+        sumR += tr * aw; sumG += tg * aw; sumB += tb * aw; weightSum += aw;
+        if (usePigment) {
+          tapR[tapCount] = tr; tapG[tapCount] = tg; tapB[tapCount] = tb; tapW[tapCount] = aw;
+          if (refR < 0) { refR = tr; refG = tg; refB = tb; }
+          else if (!differs && Math.abs(tr - refR) + Math.abs(tg - refG) + Math.abs(tb - refB) > 12) differs = true;
+          tapCount++;
+        }
+      }
+      if (aU > 4) {
+        const aw = aU * inv255;
+        const tr = buf[iU], tg = buf[iU + 1], tb = buf[iU + 2];
+        sumR += tr * aw; sumG += tg * aw; sumB += tb * aw; weightSum += aw;
+        if (usePigment) {
+          tapR[tapCount] = tr; tapG[tapCount] = tg; tapB[tapCount] = tb; tapW[tapCount] = aw;
+          if (refR < 0) { refR = tr; refG = tg; refB = tb; }
+          else if (!differs && Math.abs(tr - refR) + Math.abs(tg - refG) + Math.abs(tb - refB) > 12) differs = true;
+          tapCount++;
+        }
+      }
+      if (aD > 4) {
+        const aw = aD * inv255;
+        const tr = buf[iD], tg = buf[iD + 1], tb = buf[iD + 2];
+        sumR += tr * aw; sumG += tg * aw; sumB += tb * aw; weightSum += aw;
+        if (usePigment) {
+          tapR[tapCount] = tr; tapG[tapCount] = tg; tapB[tapCount] = tb; tapW[tapCount] = aw;
+          if (refR < 0) { refR = tr; refG = tg; refB = tb; }
+          else if (!differs && Math.abs(tr - refR) + Math.abs(tg - refG) + Math.abs(tb - refB) > 12) differs = true;
+          tapCount++;
+        }
+      }
+
+      if (weightSum > 0.001) {
+        const invW = 1 / weightSum;
+        if (usePigment && differs && tapCount > 1) {
+          _samplerLatAcc.fill(0);
+          for (let k = 0; k < tapCount; k++) {
+            const tw = tapW[k];
+            srgbToPigmentLatentOut(tapR[k], tapG[k], tapB[k], _samplerLatTmp, 0);
+            _samplerLatAcc[0] += _samplerLatTmp[0] * tw;
+            _samplerLatAcc[1] += _samplerLatTmp[1] * tw;
+            _samplerLatAcc[2] += _samplerLatTmp[2] * tw;
+            _samplerLatAcc[3] += _samplerLatTmp[3] * tw;
+            _samplerLatAcc[4] += _samplerLatTmp[4] * tw;
+            _samplerLatAcc[5] += _samplerLatTmp[5] * tw;
+            _samplerLatAcc[6] += _samplerLatTmp[6] * tw;
+          }
+          _samplerLatAcc[0] *= invW;
+          _samplerLatAcc[1] *= invW;
+          _samplerLatAcc[2] *= invW;
+          _samplerLatAcc[3] *= invW;
+          _samplerLatAcc[4] *= invW;
+          _samplerLatAcc[5] *= invW;
+          _samplerLatAcc[6] *= invW;
+          pigmentLatentToSrgbOut(_samplerLatAcc, 0, out);
+        } else {
+          out.r = sumR * invW;
+          out.g = sumG * invW;
+          out.b = sumB * invW;
+        }
+        const avgA = weightSum * (1 / 6);
+        out.a = avgA > 1.0 ? 1.0 : avgA;
+      } else {
+        out.r = 255;
+        out.g = 255;
+        out.b = 255;
+        out.a = 0;
+      }
+      return out;
+    }
+
+    // Slow boundary path (cross straddles tile or document edge)
     const tapR = _sample5TapR;
     const tapG = _sample5TapG;
     const tapB = _sample5TapB;
@@ -757,29 +913,23 @@ export class LayerPixelSampler {
     let refB = 0;
     let differs = false;
 
-    const readTap = (px: number, py: number, geomW: number) => {
-      if (px < 0 || px >= w || py < 0 || py >= h) return;
+    for (let k = 0; k < 5; k++) {
+      const px = k === 1 ? xL : k === 2 ? xR : ix;
+      const py = k === 3 ? yU : k === 4 ? yD : iy;
+      if (px < 0 || px >= w || py < 0 || py >= h) continue;
+      const geomW = k === 0 ? 2.0 : 1.0;
       totalSamples += geomW;
-      let alpha = 0;
-      let tr = 0;
-      let tg = 0;
-      let tb = 0;
+      let alpha = 0, tr = 0, tg = 0, tb = 0;
       if (this.useLazyTiles) {
         const tile = this.getOrLoadTile(px >> 8, py >> 8);
         const idx = (((py & 255) << 8) + (px & 255)) << 2;
-        tr = tile[idx];
-        tg = tile[idx + 1];
-        tb = tile[idx + 2];
-        alpha = tile[idx + 3];
+        tr = tile[idx]; tg = tile[idx + 1]; tb = tile[idx + 2]; alpha = tile[idx + 3];
       } else {
         const idx = (py * w + px) << 2;
-        tr = this.data[idx];
-        tg = this.data[idx + 1];
-        tb = this.data[idx + 2];
-        alpha = this.data[idx + 3];
+        tr = this.data[idx]; tg = this.data[idx + 1]; tb = this.data[idx + 2]; alpha = this.data[idx + 3];
       }
       if (alpha > 4) {
-        const aw = geomW * (alpha * (1 / 255));
+        const aw = geomW * (alpha * inv255);
         sumR += tr * aw;
         sumG += tg * aw;
         sumB += tb * aw;
@@ -790,9 +940,7 @@ export class LayerPixelSampler {
           tapB[tapCount] = tb;
           tapW[tapCount] = aw;
           if (refR < 0) {
-            refR = tr;
-            refG = tg;
-            refB = tb;
+            refR = tr; refG = tg; refB = tb;
           } else if (!differs) {
             const l1 = Math.abs(tr - refR) + Math.abs(tg - refG) + Math.abs(tb - refB);
             if (l1 > 12) differs = true;
@@ -800,13 +948,7 @@ export class LayerPixelSampler {
           tapCount++;
         }
       }
-    };
-
-    readTap(ix, iy, 2.0);
-    readTap(ix - rOff, iy, 1.0);
-    readTap(ix + rOff, iy, 1.0);
-    readTap(ix, iy - rOff, 1.0);
-    readTap(ix, iy + rOff, 1.0);
+    }
 
     if (weightSum > 0.001 && totalSamples > 0) {
       const invW = 1 / weightSum;
@@ -1210,15 +1352,21 @@ export class LayerPixelSampler {
     const radSq = Math.max(1, rad * rad);
     const invRadSqP1 = 0.65 / (radSq + 1);
     const usePigment = pigmentStrength > 0.005;
-    for (let y = y0; y <= y1; y++) {
+    // Step 2x2 blocks only for large footprints (rad >= 6) so small radii stay exact
+    const step = rad >= 6 ? 2 : 1;
+    const inv255 = 1 / 255;
+
+    for (let y = y0; y <= y1; y += step) {
       const dy = y - iy;
       const dySq = dy * dy;
       const ty = y >> 8;
-      const lyOff = (y & 255) << 8;
+      const ly = y & 255;
+      const lyOff = ly << 8;
       const rowOff = y * w;
+      const canDupY = step === 2 && y + 1 <= y1 && (!this.useLazyTiles || ly < 255);
       let cachedTx = -1;
       let cachedTile: Uint8ClampedArray | null = null;
-      for (let x = x0; x <= x1; x++) {
+      for (let x = x0; x <= x1; x += step) {
         const dx = x - ix;
         const dSq = dx * dx + dySq;
         if (dSq > radSq) continue;
@@ -1230,50 +1378,105 @@ export class LayerPixelSampler {
             cachedTx = tx;
           }
           const tile = cachedTile!;
-          const idx = (lyOff + (x & 255)) << 2;
-          const dstA = tile[idx + 3] * (1 / 255);
+          const lx = x & 255;
+          const idx = (lyOff + lx) << 2;
+          const dstA = tile[idx + 3] * inv255;
           const outA = effA + dstA * (1 - effA);
           if (outA > 0.001) {
             const dr = tile[idx];
             const dg = tile[idx + 1];
             const db = tile[idx + 2];
             const diffSq = (r - dr) * (r - dr) + (g - dg) * (g - dg) + (b - db) * (b - db);
-            if (usePigment && dstA > 0.002 && diffSq > 64) {
+            let nr: number, ng: number, nb: number;
+            if (usePigment && dstA > 0.002 && diffSq > 144) {
               pigmentMixRgbOut(dr, dg, db, r, g, b, effA / outA, pigmentStrength, _samplerRgbScratch);
-              tile[idx] = (_samplerRgbScratch.r + 0.5) | 0;
-              tile[idx + 1] = (_samplerRgbScratch.g + 0.5) | 0;
-              tile[idx + 2] = (_samplerRgbScratch.b + 0.5) | 0;
+              nr = (_samplerRgbScratch.r + 0.5) | 0;
+              ng = (_samplerRgbScratch.g + 0.5) | 0;
+              nb = (_samplerRgbScratch.b + 0.5) | 0;
             } else {
               const inv = 1 / outA;
               const dstW = dstA * (1 - effA);
-              tile[idx] = ((r * effA + dr * dstW) * inv + 0.5) | 0;
-              tile[idx + 1] = ((g * effA + dg * dstW) * inv + 0.5) | 0;
-              tile[idx + 2] = ((b * effA + db * dstW) * inv + 0.5) | 0;
+              nr = ((r * effA + dr * dstW) * inv + 0.5) | 0;
+              ng = ((g * effA + dg * dstW) * inv + 0.5) | 0;
+              nb = ((b * effA + db * dstW) * inv + 0.5) | 0;
             }
-            tile[idx + 3] = outA >= 1 ? 255 : (outA * 255 + 0.5) | 0;
+            const na = outA >= 1 ? 255 : (outA * 255 + 0.5) | 0;
+            tile[idx] = nr;
+            tile[idx + 1] = ng;
+            tile[idx + 2] = nb;
+            tile[idx + 3] = na;
+            if (step === 2) {
+              const canDupX = x + 1 <= x1 && lx < 255;
+              if (canDupX) {
+                tile[idx + 4] = nr;
+                tile[idx + 5] = ng;
+                tile[idx + 6] = nb;
+                tile[idx + 7] = na;
+              }
+              if (canDupY) {
+                const idxY = idx + 1024;
+                tile[idxY] = nr;
+                tile[idxY + 1] = ng;
+                tile[idxY + 2] = nb;
+                tile[idxY + 3] = na;
+                if (canDupX) {
+                  tile[idxY + 4] = nr;
+                  tile[idxY + 5] = ng;
+                  tile[idxY + 6] = nb;
+                  tile[idxY + 7] = na;
+                }
+              }
+            }
           }
         } else {
           const idx = (rowOff + x) << 2;
-          const dstA = this.data[idx + 3] * (1 / 255);
+          const dstA = this.data[idx + 3] * inv255;
           const outA = effA + dstA * (1 - effA);
           if (outA > 0.001) {
             const dr = this.data[idx];
             const dg = this.data[idx + 1];
             const db = this.data[idx + 2];
             const diffSq = (r - dr) * (r - dr) + (g - dg) * (g - dg) + (b - db) * (b - db);
-            if (usePigment && dstA > 0.002 && diffSq > 64) {
+            let nr: number, ng: number, nb: number;
+            if (usePigment && dstA > 0.002 && diffSq > 144) {
               pigmentMixRgbOut(dr, dg, db, r, g, b, effA / outA, pigmentStrength, _samplerRgbScratch);
-              this.data[idx] = (_samplerRgbScratch.r + 0.5) | 0;
-              this.data[idx + 1] = (_samplerRgbScratch.g + 0.5) | 0;
-              this.data[idx + 2] = (_samplerRgbScratch.b + 0.5) | 0;
+              nr = (_samplerRgbScratch.r + 0.5) | 0;
+              ng = (_samplerRgbScratch.g + 0.5) | 0;
+              nb = (_samplerRgbScratch.b + 0.5) | 0;
             } else {
               const inv = 1 / outA;
               const dstW = dstA * (1 - effA);
-              this.data[idx] = ((r * effA + dr * dstW) * inv + 0.5) | 0;
-              this.data[idx + 1] = ((g * effA + dg * dstW) * inv + 0.5) | 0;
-              this.data[idx + 2] = ((b * effA + db * dstW) * inv + 0.5) | 0;
+              nr = ((r * effA + dr * dstW) * inv + 0.5) | 0;
+              ng = ((g * effA + dg * dstW) * inv + 0.5) | 0;
+              nb = ((b * effA + db * dstW) * inv + 0.5) | 0;
             }
-            this.data[idx + 3] = outA >= 1 ? 255 : (outA * 255 + 0.5) | 0;
+            const na = outA >= 1 ? 255 : (outA * 255 + 0.5) | 0;
+            this.data[idx] = nr;
+            this.data[idx + 1] = ng;
+            this.data[idx + 2] = nb;
+            this.data[idx + 3] = na;
+            if (step === 2) {
+              const canDupX = x + 1 <= x1;
+              if (canDupX) {
+                this.data[idx + 4] = nr;
+                this.data[idx + 5] = ng;
+                this.data[idx + 6] = nb;
+                this.data[idx + 7] = na;
+              }
+              if (canDupY) {
+                const idxY = idx + (w << 2);
+                this.data[idxY] = nr;
+                this.data[idxY + 1] = ng;
+                this.data[idxY + 2] = nb;
+                this.data[idxY + 3] = na;
+                if (canDupX) {
+                  this.data[idxY + 4] = nr;
+                  this.data[idxY + 5] = ng;
+                  this.data[idxY + 6] = nb;
+                  this.data[idxY + 7] = na;
+                }
+              }
+            }
           }
         }
       }

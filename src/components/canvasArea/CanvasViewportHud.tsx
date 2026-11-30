@@ -318,10 +318,10 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
 
           {/* Floating HUD Tooltip Card */}
           <div
-            className="absolute top-full mt-3 bg-[#202020] text-[#e5e5e5] px-3 py-1.5 rounded-md shadow-[0_8px_24px_rgba(0,0,0,0.65)] flex flex-col items-center pointer-events-none whitespace-nowrap min-w-36"
+            className="absolute top-full mt-3 bg-ui-floating border border-ui-default text-ui-primary px-3 py-1.5 rounded-ui-md shadow-ui-floating flex flex-col items-center pointer-events-none whitespace-nowrap min-w-36"
             style={{ zIndex: 60 }}
           >
-            <div className="flex items-center gap-2 text-[11px] font-mono font-medium text-[#e5e5e5]">
+            <div className="flex items-center gap-2 text-[11px] font-ui-mono tabular-nums font-medium text-ui-primary">
               <span>
                 Size{' '}
                 {tool === 'liquify' && liquifySettings
@@ -336,7 +336,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
               {!(tool === 'fill' && fillSettings?.method === 'paint-unfilled') &&
                 tool !== 'liquify' && (
                   <>
-                    <span className="text-[#8a8a8a]">·</span>
+                    <span className="text-ui-muted">·</span>
                     <span>
                       Hard{' '}
                       {tool === 'retouch' && retouchSettings
@@ -356,15 +356,15 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
         <div
           onPointerDown={(e) => e.stopPropagation()}
           onContextMenu={(e) => e.preventDefault()}
-          className="absolute z-50 bg-[#202020] border border-white/10 rounded-md shadow-[0_12px_32px_rgba(0,0,0,0.75)] p-2.5 w-48 space-y-2 text-[11px] text-[#e5e5e5] select-none"
+          className="absolute z-50 bg-ui-floating border border-ui-default rounded-ui-md shadow-ui-popover p-2.5 w-48 space-y-2 text-[11px] text-ui-primary select-none"
           style={{ left: `${quickPalettePos.x}px`, top: `${quickPalettePos.y}px` }}
         >
-          <div className="flex items-center justify-between text-[10px] text-[#8a8a8a] uppercase tracking-wider">
+          <div className="flex items-center justify-between text-[10px] text-ui-muted uppercase tracking-wider">
             <span>Quick Palette</span>
             <button
               type="button"
               onClick={() => setQuickPalettePos(null)}
-              className="hover:text-[#e5e5e5] cursor-pointer px-1"
+              className="hover:text-ui-primary cursor-pointer px-1"
             >
               ×
             </button>
@@ -378,16 +378,16 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
                   toolStoreActions.setPrimaryColor(hex);
                   setQuickPalettePos(null);
                 }}
-                className="w-6 h-6 rounded border border-white/15 cursor-pointer"
+                className="w-6 h-6 rounded-ui-xs border border-ui-default hover:border-ui-strong cursor-pointer"
                 style={{ backgroundColor: hex }}
                 title={hex}
               />
             ))}
           </div>
           <div className="space-y-1">
-            <div className="flex items-center justify-between text-[10px] text-[#8a8a8a]">
+            <div className="flex items-center justify-between text-[10px] text-ui-muted">
               <span>Size</span>
-              <span className="font-mono text-[#e5e5e5]">{brushSettings.size}px</span>
+              <span className="font-ui-mono tabular-nums text-ui-primary">{brushSettings.size}px</span>
             </div>
             <input
               type="range"
@@ -405,7 +405,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
                 onUndo?.();
                 setQuickPalettePos(null);
               }}
-              className="px-1.5 py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] cursor-pointer"
+              className="px-1.5 py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary transition-colors cursor-pointer"
             >
               Undo
             </button>
@@ -415,7 +415,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
                 onRedo?.();
                 setQuickPalettePos(null);
               }}
-              className="px-1.5 py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] cursor-pointer"
+              className="px-1.5 py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary transition-colors cursor-pointer"
             >
               Redo
             </button>
@@ -425,7 +425,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
                 onFlipHorizontal?.();
                 setQuickPalettePos(null);
               }}
-              className="px-1.5 py-1 rounded bg-[#161616] hover:bg-[#2c2c2c] cursor-pointer"
+              className="px-1.5 py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary transition-colors cursor-pointer"
             >
               Flip H
             </button>
@@ -438,20 +438,20 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
         <div className="absolute top-3 right-3 z-40 flex items-center gap-1.5 select-none">
           <button
             onClick={onToggleWebtoonMode}
-            className="px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1.5 bg-[#202020] hover:bg-[#2c2c2c] text-[#e5e5e5] shadow-lg transition-colors cursor-pointer"
+            className="px-2.5 py-1 rounded-full text-[11px] font-medium flex items-center gap-1.5 bg-ui-floating hover:bg-ui-control-hover border border-ui-default text-ui-primary shadow-ui-floating transition-colors cursor-pointer"
             title="Exit Webtoon Studio Mode"
           >
-            <Smartphone className="w-3.5 h-3.5 text-[var(--accent)]" />
+            <Smartphone className="w-3.5 h-3.5 text-ui-accent" />
             <span>Exit Webtoon</span>
           </button>
 
           {onOpenWebtoonExport && (
             <button
               onClick={onOpenWebtoonExport}
-              className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-[#202020] hover:bg-[#2c2c2c] text-[#e5e5e5] flex items-center gap-1.5 shadow-lg transition-colors cursor-pointer"
+              className="px-2.5 py-1 rounded-full text-[11px] font-medium bg-ui-floating hover:bg-ui-control-hover border border-ui-default text-ui-primary flex items-center gap-1.5 shadow-ui-floating transition-colors cursor-pointer"
               title="Export Chapter Slices (.zip)"
             >
-              <Archive className="w-3.5 h-3.5 text-[#8a8a8a]" />
+              <Archive className="w-3.5 h-3.5 text-ui-icon-muted" />
               <span>Export Slices</span>
             </button>
           )}
@@ -462,7 +462,7 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
       {false && (showCursorCoordinates || showPressureInStatusBar) && (
         <div
           ref={pointerStatRef}
-          className="pointer-events-none absolute bottom-2 right-3 z-30 text-[10px] font-mono text-[#8a8a8a]/70 select-none"
+          className="pointer-events-none absolute bottom-2 right-3 z-30 text-[10px] font-ui-mono tabular-nums text-ui-muted select-none"
         />
       )}
 
@@ -491,9 +491,9 @@ export const CanvasViewportHud: React.FC<CanvasViewportHudProps> = ({
       {isExternalFileDropActive && (
         <div
           data-testid="canvas-file-drop-overlay"
-          className="pointer-events-none absolute inset-2 z-50 rounded-md border-2 border-dashed border-[var(--accent)] bg-[var(--accent)]/8 flex items-center justify-center"
+          className="pointer-events-none absolute inset-2 z-50 rounded-ui-md border-2 border-dashed border-ui-accent bg-ui-accent-subtle flex items-center justify-center"
         >
-          <div className="px-3.5 py-2 rounded-md bg-[#161616]/95 border border-[var(--accent)]/60 text-xs font-medium text-[#f5f5f5] shadow-xl">
+          <div className="px-3.5 py-2 rounded-ui-md bg-ui-floating border border-ui-accent-border text-xs font-medium text-ui-primary shadow-ui-popover">
             {externalFileDropKind === '3d-model'
               ? 'Drop 3D model (.glb, .gltf, .obj) to load'
               : externalFileDropKind === 'any-3d'

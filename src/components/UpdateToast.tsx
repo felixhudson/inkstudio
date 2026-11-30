@@ -21,21 +21,21 @@ export const UpdateToast: React.FC = () => {
       aria-live="polite"
       className="fixed bottom-12 right-5 z-50 animate-in fade-in slide-in-from-bottom-4 duration-200 select-none"
     >
-      <div className="flex items-center gap-3 rounded-lg border border-[var(--accent-border)] bg-[#202020]/95 backdrop-blur-md px-3.5 py-2.5 shadow-[0_12px_36px_rgba(0,0,0,0.7)] text-[#e5e5e5]">
-        <div className="flex items-center justify-center w-7 h-7 rounded-md bg-[#161616] text-[var(--accent)] shrink-0">
+      <div className="flex items-center gap-3 rounded-ui-lg border border-ui-accent-border bg-ui-floating px-3.5 py-2.5 shadow-ui-popover text-ui-primary">
+        <div className="flex items-center justify-center w-7 h-7 rounded-ui-md bg-ui-header border border-ui-subtle text-ui-accent shrink-0">
           <ArrowDownToLine className="w-3.5 h-3.5" />
         </div>
 
         <div className="min-w-0">
           <div className="flex items-center gap-1.5">
-            <span className="text-[11px] font-semibold text-[#e5e5e5]">
+            <span className="text-[11px] font-semibold text-ui-primary">
               Update Available
             </span>
-            <span className="px-1.5 py-0.5 rounded bg-[#161616] font-mono text-[10px] text-[var(--accent)]">
+            <span className="px-1.5 py-0.5 rounded-ui-xs bg-ui-header border border-ui-subtle font-ui-mono tabular-nums text-[10px] text-ui-accent">
               v{availableVersion}
             </span>
           </div>
-          <div className="text-[10px] text-[#8a8a8a] mt-0.5">
+          <div className="text-[10px] text-ui-muted mt-0.5">
             A new version of Ink Studio is ready to install
           </div>
         </div>
@@ -44,7 +44,7 @@ export const UpdateToast: React.FC = () => {
           <button
             type="button"
             onClick={() => updaterService.openUpdateModal()}
-            className="flex items-center gap-1 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 px-2.5 py-1.5 text-[11px] font-medium transition-opacity cursor-pointer"
+            className="flex items-center gap-1 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:bg-ui-accent-hover px-2.5 py-1.5 text-[11px] font-medium transition-colors cursor-pointer"
           >
             <span>View &amp; Install</span>
             <ArrowRight className="w-3 h-3" />
@@ -53,7 +53,7 @@ export const UpdateToast: React.FC = () => {
           <button
             type="button"
             onClick={() => updaterService.dismissBanner()}
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:bg-[#2c2c2c] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary transition-colors cursor-pointer"
             title="Dismiss notification"
             aria-label="Dismiss update notification"
           >

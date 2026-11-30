@@ -134,25 +134,25 @@ export const WebLandingModal: React.FC<WebLandingModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="web-landing-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={onDismiss}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-lg border border-[#2c2c2c] bg-[#202020] shadow-[0_24px_64px_rgba(0,0,0,0.8)] flex flex-col overflow-hidden text-xs text-[#e5e5e5]"
+        className="w-full max-w-md rounded-ui-lg border border-ui-default bg-ui-panel shadow-ui-popover flex flex-col overflow-hidden text-xs text-ui-primary"
       >
         {/* Header */}
-        <div className="h-10 px-4 flex items-center justify-between bg-[#161616] border-b border-[#2c2c2c] shrink-0">
+        <div className="h-10 px-4 flex items-center justify-between bg-ui-header border-b border-ui-subtle shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <Users className="w-3.5 h-3.5 text-[var(--accent)] shrink-0" />
-            <h2 id="web-landing-modal-title" className="text-xs font-medium text-[#e5e5e5] truncate">
+            <Users className="w-3.5 h-3.5 text-ui-accent shrink-0" />
+            <h2 id="web-landing-modal-title" className="text-xs font-medium text-ui-primary truncate">
               Ink Studio Collab
             </h2>
           </div>
           <button
             type="button"
             onClick={onDismiss}
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer shrink-0"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer shrink-0"
             title="Close (Esc)"
             aria-label="Close connection dialog"
           >
@@ -163,22 +163,22 @@ export const WebLandingModal: React.FC<WebLandingModalProps> = ({
         {/* Body */}
         <div className="p-5 space-y-4">
           {/* Room Info Card */}
-          <div className="rounded border border-[#2c2c2c] bg-[#161616] p-3.5 space-y-1">
+          <div className="rounded-ui-md border border-ui-subtle bg-ui-header p-3.5 space-y-1">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[10px] uppercase tracking-wider text-[#8a8a8a]">
+              <span className="text-[10px] uppercase tracking-wider text-ui-muted">
                 Connecting to Canvas
               </span>
               {(p2pMode || isSecureWs) && (
-                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-[#202020] border border-[#2c2c2c] text-[#a0a0a0]">
+                <span className="font-ui-mono text-[10px] px-1.5 py-0.5 rounded-ui-xs bg-ui-control border border-ui-subtle text-ui-secondary">
                   {p2pMode ? 'WEBRTC · P2P' : 'HTTPS · WSS'}
                 </span>
               )}
             </div>
-            <div className="text-sm font-semibold text-[#e5e5e5] truncate" title={invite.roomName}>
+            <div className="text-sm font-semibold text-ui-primary truncate" title={invite.roomName}>
               {invite.roomName}
             </div>
             <div
-              className="text-[11px] text-[#8a8a8a] font-mono truncate select-text"
+              className="text-[11px] text-ui-muted font-ui-mono tabular-nums truncate select-text"
               title={hostDisplay}
             >
               Host: {hostDisplay}
@@ -190,10 +190,10 @@ export const WebLandingModal: React.FC<WebLandingModalProps> = ({
             <div className="space-y-1.5">
               <label
                 htmlFor="web-landing-nickname"
-                className="flex items-center justify-between text-[11px] font-medium text-[#e5e5e5]"
+                className="flex items-center justify-between text-[11px] font-medium text-ui-primary"
               >
                 <span>Choose a Nickname</span>
-                <span className="font-normal text-[#8a8a8a]">Optional</span>
+                <span className="font-normal text-ui-muted">Optional</span>
               </label>
               <input
                 id="web-landing-nickname"
@@ -203,7 +203,7 @@ export const WebLandingModal: React.FC<WebLandingModalProps> = ({
                 value={userName}
                 onChange={(e) => setUserName(e.target.value)}
                 placeholder="Enter nickname..."
-                className="w-full rounded bg-[#161616] px-3 py-2 text-xs text-[#e5e5e5] placeholder-[#8a8a8a]/50"
+                className="w-full rounded-ui-sm bg-ui-input border border-ui-default px-3 py-2 text-xs text-ui-primary placeholder:text-ui-muted/60 focus:border-ui-focus outline-none"
               />
             </div>
 
@@ -211,7 +211,7 @@ export const WebLandingModal: React.FC<WebLandingModalProps> = ({
             <div className="space-y-2">
               <button
                 type="submit"
-                className="w-full flex items-center justify-between gap-2 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 px-3.5 py-2 text-xs font-medium transition-opacity cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:bg-ui-accent-hover px-3.5 py-2 text-xs font-medium transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-2 min-w-0">
                   <Globe className="w-3.5 h-3.5 shrink-0" />
@@ -225,33 +225,33 @@ export const WebLandingModal: React.FC<WebLandingModalProps> = ({
               <button
                 type="button"
                 onClick={handlePlayAsGuest}
-                className="w-full flex items-center justify-between gap-2 rounded bg-[#161616] hover:bg-[#2c2c2c] border border-[#2c2c2c] px-3.5 py-2 text-xs font-medium text-[#e5e5e5] transition-colors cursor-pointer"
+                className="w-full flex items-center justify-between gap-2 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default px-3.5 py-2 text-xs font-medium text-ui-primary transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-2">
-                  <User className="w-3.5 h-3.5 text-[#8a8a8a]" />
+                  <User className="w-3.5 h-3.5 text-ui-icon-muted" />
                   <span>Play as Guest</span>
                 </span>
-                <ArrowRight className="w-3.5 h-3.5 text-[#8a8a8a]" />
+                <ArrowRight className="w-3.5 h-3.5 text-ui-icon-muted" />
               </button>
 
               <button
                 type="button"
                 onClick={handleOpenInApp}
-                className="w-full min-h-[44px] flex items-center justify-between gap-2 rounded bg-[#161616] hover:bg-[#2c2c2c] border border-[#2c2c2c] px-3.5 py-2 text-xs font-medium text-[#d4d4d4] hover:text-[#e5e5e5] transition-colors cursor-pointer"
+                className="w-full min-h-[44px] flex items-center justify-between gap-2 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default px-3.5 py-2 text-xs font-medium text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
               >
                 <span className="flex items-center gap-2">
-                  <Monitor className="w-3.5 h-3.5 text-[var(--accent)]" />
+                  <Monitor className="w-3.5 h-3.5 text-ui-accent" />
                   <span>Open in Ink Studio App</span>
                 </span>
-                <ArrowRight className="w-3.5 h-3.5 text-[#8a8a8a]" />
+                <ArrowRight className="w-3.5 h-3.5 text-ui-icon-muted" />
               </button>
             </div>
           </form>
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] text-center">
-          <span className="text-[10px] text-[#737373]">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle text-center">
+          <span className="text-[10px] text-ui-muted">
             Supports graphic tablets, stylus pressure, and real-time synchronization.
           </span>
         </div>

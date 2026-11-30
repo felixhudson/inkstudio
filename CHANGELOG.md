@@ -1,5 +1,89 @@
 # Changelog
 
+## v1.2.0
+
+### New
+- Added a floating Collaborative Room Overlay directly on the canvas with quick Participants and Chat tabs, plus a compact minimized bar with live unread message counts
+- Added built-in Room Text Chat so desktop users and browser guests can talk right inside the drawing room without switching to another app
+- Added Follow Camera in collaborative sessions
+- Added 1-click "Try Brush" buttons next to every participant so you can immediately grab and paint with another artist's brush (including its custom tips and paper textures) without changing your own saved brush presets
+- Added a 1-click "Share Brush" button to share your current brush into the room chat for everyone to try, plus a Save button to permanently add any grabbed brush to your Custom Brushes
+- Added a live, non-blocking Appearance Studio drawer (accessible from the top bar, `Window` -> `Appearance Studio`, or `Preferences` -> `Appearance`)
+- Added 6 curated studio themes with automatic readability/contrast protection: `Graphite Atelier`, `Obsidian OLED`, `Studio Neutral 18%` (mid-grey for unbiased color and value judgment), `Warm Paper Light`, `Daylight Crisp`, and `Sumi Sepia`
+- Added live surface controls for Brightness, Contrast & Seams, Surface Warmth (cool slate to neutral to warm paper), artist accent pigments (Neutral, Vermilion, Prussian, Matcha, Ochre, Plum, or custom hex), and an independent Canvas Surround (`Matte`) color (`Linked`, `Dark`, `Mid 18%`, `Light`, or custom)
+- Added deep UI geometry and style customization
+- Added Mix / Surprise, Undo, Reset, and hold-to-preview Compare Original controls inside Appearance Studio
+- Added `.inktheme` file import/export and 1-click Copy / Paste Theme Code for sharing custom themes
+- Added `Photoshop Studio` and `Clip Studio` workspace presets
+- Added unlimited Named Custom Workspaces (save, rename, delete) with `.inkworkspace` import/export
+- Added a 1-click Left-Handed Workspace Mirror
+- Added an optional single-row Contextual Tool Options Bar
+- Added customizable Status Bar modules so you can toggle everything
+- Added a customizable Focus Mode (`Tab`) with floating, draggable HUD widgets
+- Added Atelier HUD and Pure Canvas Focus Mode presets
+- Added 1-click Quick-Start Canvas presets on the Welcome Screen
+- Added a dedicated Color Sets panel with 4 starter artist palettes (you can enable it in `Window` -> `Color Sets`)
+- Added full Color Set management: create, rename, duplicate, and delete sets, add your current color
+- Added a dedicated Color History panel that automatically saves up to 96 recently picked, sampled, and painted colors across sessions
+- Added a standalone Color Sliders panel that can be docked, tabbed, or floated anywhere
+- Added a "Show Sliders Below Wheel" toggle in the Color panel
+- Added a compact recent-color strip and dropdown history button
+- Added side-by-side split palettes so you can place 2, 3, or more panels next to each other at equal height inside any dock column, with draggable dividers to adjust each panel's width
+- Added drag-and-drop split previews (left, right, top, bottom, or center to group as tabs) along with right-click and `...` menu options to split panels side-by-side or send them to the bottom dock
+- Added a Bottom Dock beneath the canvas so you can dock one or more panels side-by-side under your artwork
+- Added separate Palette Locks (`Lock Width`, `Lock Height`, `Lock Position` / `Move`, and one-click `Lock All`)
+- Added a Scrollbar Size option (`Slim`, `Standard`, `Pen Display`, and `Large`) in Appearance Studio
+- Added a live connection quality indicator in the Collaborative Room panel showing your current ping and connection details on hover
+- Added automatic background sync checks in collaborative sessions to quietly detect and fix any canvas mismatches between participants
+
+### Improvements
+- Bleed manga frames that extend past the edge of the page now clip cleanly at the paper border without leaking white fills or black frame lines into the background area
+- Tool cursors and brush outlines now stay visible and move smoothly when crossing outside the edges of the canvas
+- Added `Esc` support to cancel creating or dividing a manga frame mid-drag
+- Greatly improved drawing, panning, zooming, and rotating speed on large and high-resolution (600 DPI) manga canvases
+- Significantly reduced lag when drawing inside Frame Border Folders, multi-layer projects, screentone layers, and vector layers on big pages
+- Made pen and brush strokes feel smoother and more responsive (closer to Clip Studio Paint), with lower delay
+- Reduced brief stutters and end-of-stroke pauses when sketching quickly, undoing, or recording time-lapses on large canvases
+- Improved Windows drawing tablet responsiveness for steadier, lower-lag pen input
+- Navigator previews, Info panel updates, and background autosave checks no longer slow down your brush while you are actively drawing
+- Removed the pre-added brushes from the Quick Brush panel so it now starts empty for new users
+- Reworked the entire UI (panels, docks, floating windows, menus, overlays, and modals)
+- Replaced standard browser sliders and inputs with tactile Bar Scrubber controls (with a Classic Track option in Appearance Studio)
+- Improved the Sub Tool / Brush List with switchable Stroke Preview, Compact, and Grid view modes and cleaner category headers
+- Improved the Layers Panel with configurable thumbnail sizes (`Compact`, `Standard`, `Large`)
+- Refined the Welcome Screen
+- Refined Brush Studio
+- Added a compact `Home|Workspace` switcher and a Workspace Presets menu
+- Made all Natural Paint brushes much faster and smoother to draw with (and in the Brush Studio scratchpad)
+- Improved eyedropper color sampling so dragging across the canvas previews smoothly without flooding Color History
+- Separated panel scrollbars from dock and floating window resize edges so grabbing a scrollbar with a stylus no longer accidentally resizes the panel
+- Saved palette locks, side-by-side splits, and Bottom Dock layouts automatically in custom workspaces, Left-Handed Mode mirroring, and `.inkworkspace` exports
+- Greatly improved Collaborative Drawing performance when multiple artists draw at the same time
+- Dramatically reduced memory usage during collaborative sessions on large high-DPI canvases
+- Removed stutters and frame drops when joining large canvases or receiving big edits like fills, filters, and transforms
+- Made joining an active collaborative room feel much faster by loading visible layers and the center of the artwork first while hidden layers finish loading in the background
+- Significantly reduced network data usage while drawing together
+- Improved Worldwide Room Code (peer-to-peer) rooms so cursors and live camera following stay smooth even while large canvas edits or custom brushes are transferring
+- Brief connection drops in peer-to-peer and hosted rooms now catch up on missed changes
+- Improved stability on slower or mobile connections so temporary network hiccups no longer disconnect participants from the room
+- Made dragging layer opacity and property sliders smoother during collaborative sessions without flooding the connection
+- Joining a new artist to a room no longer forces everyone else to re-send their custom brushes, and newly joined artists receive shared brushes faster directly from the host
+
+### Bug Fixes
+- Fixed manga frame previews, selections, and other drag tools getting cut off or freezing flat at the canvas edge when dragging outside the page
+- Fixed strokes started outside the edge of the canvas failing to draw cleanly onto the page
+- Fixed accidental drags completely outside the canvas creating hidden empty frames or selections
+- Fixed 3D models slightly shifting or resizing when baking to a 2D layer (Bake, Stamp, or Line & Tone extraction), especially on large high-resolution canvases
+- Fixed the 3D stage appearing misaligned or offset from the canvas when using a custom Interface Size (anything other than 100%)
+- Fixed Line & Tone extraction producing slightly enlarged or shifted outlines when Manga Outline Preview is turned on
+- Fixed lag and stuttering while drawing with Heavy Body Acrylic and other Natural Paint brushes
+- Fixed accidental strokes painting on the canvas when dragging palette tabs, floating windows, resize borders, sliders, or scrollbars across the canvas with a pen tablet or pen display
+- Fixed large strokes briefly flickering or disappearing right when another artist finishes drawing them
+- Fixed Undo (`Ctrl+Z`) in collaborative rooms accidentally erasing another artist's newer strokes drawn in the same area
+- Fixed Redo (`Ctrl+Y`) not restoring undone strokes properly during collaborative sessions
+- Fixed newly added layers occasionally disappearing when two artists add and reorder layers at the same time
+- Fixed occasional missed or out-of-order brush strokes when multiple artists edit the same canvas simultaneously
+
 ## v1.1.0
 
 ### New

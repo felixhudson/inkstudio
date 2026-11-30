@@ -3,17 +3,42 @@ import { migrateLegacyPresetId } from './brushPresetManager';
 import { clampNavigatorSplitRatio, DEFAULT_NAVIGATOR_SPLIT_RATIO } from './valueCheck';
 import { BrushPresetId } from '../types/editor';
 import {
+  AppearanceConfig,
+  INK_THEME_FORMAT_ID,
+  INK_THEME_SCHEMA_VERSION,
+  sanitizeAppearanceConfig,
+} from '../types/appearance';
+import { parseThemePreset } from './themeEngine';
+import {
   ALL_DOCK_PANEL_IDS,
+  BOTTOM_DOCK_COL_ID,
+  BOTTOM_DOCK_DEFAULT_HEIGHT,
+  BOTTOM_DOCK_MAX_HEIGHT,
+  BOTTOM_DOCK_MIN_HEIGHT,
+  BUILT_IN_WORKSPACE_PRESET_IDS,
+  BuiltInWorkspacePresetId,
   COMMAND_CATALOG,
   CommandActionId,
+  DEFAULT_STATUS_BAR_MODULES,
+  DEFAULT_WORKSPACE_LOCKS,
   DOCK_PANEL_META,
+  DockBottomZone,
   DockColumn,
   DockGroup,
   DockPanelId,
   DockSide,
+  DockSplitCell,
   FloatingPanelLastDock,
   FloatingPanelState,
+  FocusHudConfig,
+  FocusHudPositions,
+  FocusHudPresetId,
+  FocusHudWidgetId,
+  INK_WORKSPACE_FORMAT_ID,
+  INK_WORKSPACE_SCHEMA_VERSION,
+  InkWorkspaceBundleFile,
   NavigatorPreviewMode,
+  ParseWorkspaceBundleResult,
   PersistedWorkspaceState,
   QuickAccessItem,
   QuickAccessViewMode,
@@ -21,7 +46,10 @@ import {
   QuickBrushPanelState,
   QuickBrushPreviewStyle,
   QuickBrushTileSize,
+  SavedWorkspaceProfile,
+  StatusBarModulesConfig,
   WorkspaceLayout,
+  WorkspaceLocks,
   WorkspacePresetId,
 } from '../types/workspace';
 
@@ -98,7 +126,7 @@ export const DEFAULT_ILLUSTRATION_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-color',
-          panelIds: ['color'],
+          panelIds: ['color', 'color-sliders', 'color-sets', 'color-history'],
           activePanelId: 'color',
           heightRatio: 0.26,
         },
@@ -175,7 +203,7 @@ export const MANGA_STUDIO_LAYOUT: WorkspaceLayout = {
         },
         {
           id: 'grp-manga-color',
-          panelIds: ['color'],
+          panelIds: ['color', 'color-sliders', 'color-sets', 'color-history'],
           activePanelId: 'color',
           heightRatio: 0.35,
         },
@@ -231,7 +259,7 @@ export const MINIMALIST_TABLET_LAYOUT: WorkspaceLayout = {
       groups: [
         {
           id: 'grp-tablet-brush',
-          panelIds: ['subtool', 'tool-property', 'brush-size', 'color'],
+          panelIds: ['subtool', 'tool-property', 'brush-size', 'color', 'color-sliders', 'color-sets', 'color-history'],
           activePanelId: 'subtool',
           heightRatio: 1,
         },
@@ -249,6 +277,157 @@ export const MINIMALIST_TABLET_LAYOUT: WorkspaceLayout = {
           panelIds: ['navigator', 'sub-view', 'info', 'layers', 'history', 'auto-actions', 'quick-access'],
           activePanelId: 'layers',
           heightRatio: 1,
+        },
+      ],
+    },
+  ],
+};
+
+/**
+ * Photoshop Studio archetype:
+ * Slim left tool rail + collapsed secondary utility strip + right Color / Brushes / Layers stack.
+ * Pairs with the top Contextual Tool Options Bar enabled by default.
+ */
+export const PHOTOSHOP_STUDIO_LAYOUT: WorkspaceLayout = {
+  leftDocks: [
+    {
+      id: 'col-ps-tools',
+      width: 46,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-ps-tools',
+          panelIds: ['tools'],
+          activePanelId: 'tools',
+          heightRatio: 1,
+        },
+      ],
+    },
+  ],
+  rightDocks: [
+    {
+      id: 'col-ps-util-strip',
+      width: 204,
+      collapsed: true,
+      groups: [
+        {
+          id: 'grp-ps-util',
+          panelIds: ['navigator', 'sub-view', 'info', 'history', 'quick-access', 'auto-actions'],
+          activePanelId: 'navigator',
+          heightRatio: 1,
+        },
+      ],
+    },
+    {
+      id: 'col-ps-main',
+      width: 244,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-ps-color',
+          panelIds: ['color', 'color-sets', 'color-sliders', 'color-history'],
+          activePanelId: 'color',
+          heightRatio: 0.3,
+        },
+        {
+          id: 'grp-ps-brushes',
+          panelIds: ['subtool', 'tool-property', 'brush-size'],
+          activePanelId: 'subtool',
+          heightRatio: 0.28,
+        },
+        {
+          id: 'grp-ps-layers',
+          panelIds: ['layers'],
+          activePanelId: 'layers',
+          heightRatio: 0.42,
+        },
+      ],
+    },
+  ],
+};
+
+/**
+ * Classic Clip Studio Paint archetype:
+ * Left Tool rail + stacked Sub Tool / Tool Property / Brush Size,
+ * Right collapsed History/Quick/Actions rail + Navigator / Color / dedicated Layers stack.
+ */
+export const CLIP_STUDIO_LAYOUT: WorkspaceLayout = {
+  leftDocks: [
+    {
+      id: 'col-csp-tools',
+      width: 46,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-csp-tools',
+          panelIds: ['tools'],
+          activePanelId: 'tools',
+          heightRatio: 1,
+        },
+      ],
+    },
+    {
+      id: 'col-csp-brushes',
+      width: 204,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-csp-subtool',
+          panelIds: ['subtool'],
+          activePanelId: 'subtool',
+          heightRatio: 0.35,
+        },
+        {
+          id: 'grp-csp-prop',
+          panelIds: ['tool-property'],
+          activePanelId: 'tool-property',
+          heightRatio: 0.4,
+        },
+        {
+          id: 'grp-csp-size',
+          panelIds: ['brush-size'],
+          activePanelId: 'brush-size',
+          heightRatio: 0.25,
+        },
+      ],
+    },
+  ],
+  rightDocks: [
+    {
+      id: 'col-csp-util',
+      width: 196,
+      collapsed: true,
+      groups: [
+        {
+          id: 'grp-csp-util',
+          panelIds: ['history', 'quick-access', 'auto-actions'],
+          activePanelId: 'history',
+          heightRatio: 1,
+        },
+      ],
+    },
+    {
+      id: 'col-csp-main',
+      width: 232,
+      collapsed: false,
+      groups: [
+        {
+          id: 'grp-csp-navigator',
+          panelIds: ['navigator', 'sub-view', 'info'],
+          activePanelId: 'navigator',
+          heightRatio: 0.26,
+        },
+        {
+          id: 'grp-csp-color',
+          panelIds: ['color', 'color-sliders', 'color-sets', 'color-history'],
+          activePanelId: 'color',
+          heightRatio: 0.28,
+        },
+        {
+          id: 'grp-csp-layers',
+          panelIds: ['layers'],
+          activePanelId: 'layers',
+          heightRatio: 0.46,
         },
       ],
     },
@@ -281,6 +460,66 @@ export const DEFAULT_COMMAND_BAR_IDS: CommandActionId[] = [
   'toggle-palettes',
   'toggle-quick-brushes',
 ];
+
+export const DEFAULT_FOCUS_QUICK_ACTION_IDS: CommandActionId[] = [
+  'eyedropper',
+  'selection',
+  'flip-h',
+  'value-check',
+  'new-layer',
+  'reset-zoom',
+  'fullscreen',
+];
+
+export const FOCUS_HUD_WIDGET_IDS: readonly FocusHudWidgetId[] = [
+  'brushSliders',
+  'quickActionDock',
+  'colorWheel',
+  'toolRail',
+] as const;
+
+export function createFocusHudPresetPatch(
+  preset: 'atelier-hud' | 'pure-canvas'
+): Pick<
+  FocusHudConfig,
+  | 'preset'
+  | 'showToolRail'
+  | 'showBrushSlidersHud'
+  | 'showQuickActionDock'
+  | 'showFloatingColorWheel'
+  | 'keepQuickBrushPanel'
+  | 'hideHeaderInFocus'
+> {
+  if (preset === 'pure-canvas') {
+    return {
+      preset: 'pure-canvas',
+      showToolRail: false,
+      showBrushSlidersHud: false,
+      showQuickActionDock: false,
+      showFloatingColorWheel: false,
+      keepQuickBrushPanel: false,
+      hideHeaderInFocus: true,
+    };
+  }
+  return {
+    preset: 'atelier-hud',
+    showToolRail: false,
+    showBrushSlidersHud: true,
+    showQuickActionDock: true,
+    showFloatingColorWheel: true,
+    keepQuickBrushPanel: true,
+    hideHeaderInFocus: true,
+  };
+}
+
+export function createDefaultFocusHudConfig(): FocusHudConfig {
+  return {
+    ...createFocusHudPresetPatch('atelier-hud'),
+    autoFadeWhileDrawing: true,
+    quickActionIds: [...DEFAULT_FOCUS_QUICK_ACTION_IDS],
+    hudPositions: {},
+  };
+}
 
 export const DEFAULT_QUICK_BRUSH_IDS: BrushPresetId[] = [];
 
@@ -343,8 +582,10 @@ export function getFloatingSizeBounds(panelIds: DockPanelId[]): {
       maxHeight: FLOATING_MAX_HEIGHT,
     };
   }
-  let minWidth = 176;
-  let minHeight = 140;
+  const isSlimSwatchOnly =
+    panelIds.length > 0 && panelIds.every((pid) => pid === 'color-history' || pid === 'color-sets');
+  let minWidth = isSlimSwatchOnly ? 72 : 176;
+  let minHeight = isSlimSwatchOnly ? 130 : 140;
   for (const pid of panelIds) {
     const meta = DOCK_PANEL_META[pid];
     if (!meta) continue;
@@ -405,32 +646,147 @@ function normalizeFloatingZIndices(panels: FloatingPanelState[]): FloatingPanelS
   }));
 }
 
-export function cloneLayout(layout: WorkspaceLayout): WorkspaceLayout {
+export function getGroupCells(group: DockGroup): DockSplitCell[] {
+  if (group.splitCells && group.splitCells.length > 1) {
+    return group.splitCells;
+  }
+  return [
+    {
+      id: group.id,
+      panelIds: group.panelIds,
+      activePanelId: group.activePanelId,
+      widthRatio: 1,
+      collapsed: group.collapsed,
+    },
+  ];
+}
+
+export function isGroupSplit(group: DockGroup): boolean {
+  return Boolean(group.splitCells && group.splitCells.length > 1);
+}
+
+function normalizeSplitCells(cells: DockSplitCell[]): DockSplitCell[] {
+  const nonEmpty = cells
+    .filter((c) => c.panelIds.length > 0)
+    .map((c) => ({
+      ...c,
+      panelIds: [...c.panelIds],
+      activePanelId: c.panelIds.includes(c.activePanelId) ? c.activePanelId : c.panelIds[0],
+      widthRatio:
+        typeof c.widthRatio === 'number' && Number.isFinite(c.widthRatio) && c.widthRatio > 0
+          ? c.widthRatio
+          : 1,
+    }));
+  if (nonEmpty.length === 0) return [];
+  const total = nonEmpty.reduce((acc, c) => acc + c.widthRatio, 0) || 1;
+  return nonEmpty.map((c) => ({
+    ...c,
+    widthRatio: Math.max(0.08, c.widthRatio / total),
+  }));
+}
+
+function syncGroupFromSplitCells(group: DockGroup, rawCells: DockSplitCell[]): DockGroup | null {
+  const cells = normalizeSplitCells(rawCells);
+  if (cells.length === 0) return null;
+  if (cells.length === 1) {
+    const only = cells[0];
+    const nextGroup: DockGroup = {
+      id: only.id || group.id,
+      panelIds: [...only.panelIds],
+      activePanelId: only.activePanelId,
+      heightRatio: group.heightRatio,
+    };
+    if (group.collapsed || only.collapsed) {
+      nextGroup.collapsed = Boolean(group.collapsed ?? only.collapsed);
+    }
+    return nextGroup;
+  }
+  const allPids = cells.flatMap((c) => c.panelIds);
+  const nextGroup: DockGroup = {
+    id: group.id,
+    panelIds: allPids,
+    activePanelId: cells[0].activePanelId,
+    heightRatio: group.heightRatio,
+    splitCells: cells,
+  };
+  if (group.collapsed !== undefined) {
+    nextGroup.collapsed = group.collapsed;
+  }
+  return nextGroup;
+}
+
+function cloneGroup(g: DockGroup): DockGroup {
+  const copy: DockGroup = {
+    ...g,
+    panelIds: [...g.panelIds],
+  };
+  if (g.splitCells && g.splitCells.length > 1) {
+    copy.splitCells = g.splitCells.map((c) => ({
+      ...c,
+      panelIds: [...c.panelIds],
+    }));
+  } else {
+    delete copy.splitCells;
+  }
+  return copy;
+}
+
+function cloneBottomDock(bottomDock?: DockBottomZone): DockBottomZone | undefined {
+  if (!bottomDock || bottomDock.cells.length === 0) return undefined;
   return {
-    leftDocks: layout.leftDocks.map((col) => ({
-      ...col,
-      groups: col.groups.map((g) => ({
-        ...g,
-        panelIds: [...g.panelIds],
-      })),
-    })),
-    rightDocks: layout.rightDocks.map((col) => ({
-      ...col,
-      groups: col.groups.map((g) => ({
-        ...g,
-        panelIds: [...g.panelIds],
-      })),
-    })),
-    floatingPanels: (layout.floatingPanels ?? []).map((fp) => ({
-      ...fp,
-      panelIds: [...fp.panelIds],
-      lastDock: fp.lastDock ? { ...fp.lastDock } : undefined,
+    height: Math.max(
+      BOTTOM_DOCK_MIN_HEIGHT,
+      Math.min(BOTTOM_DOCK_MAX_HEIGHT, Math.round(bottomDock.height))
+    ),
+    collapsed: Boolean(bottomDock.collapsed),
+    cells: bottomDock.cells.map((c) => ({
+      ...c,
+      panelIds: [...c.panelIds],
     })),
   };
 }
 
-export function getPresetLayout(preset: Exclude<WorkspacePresetId, 'custom'>): WorkspaceLayout {
+function withOptionalBottomDock(
+  base: {
+    leftDocks: DockColumn[];
+    rightDocks: DockColumn[];
+    floatingPanels?: FloatingPanelState[];
+  },
+  bottomDock?: DockBottomZone
+): WorkspaceLayout {
+  if (bottomDock && bottomDock.cells.length > 0) {
+    return { ...base, bottomDock };
+  }
+  return base;
+}
+
+export function cloneLayout(layout: WorkspaceLayout): WorkspaceLayout {
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks.map((col) => ({
+        ...col,
+        groups: col.groups.map(cloneGroup),
+      })),
+      rightDocks: layout.rightDocks.map((col) => ({
+        ...col,
+        groups: col.groups.map(cloneGroup),
+      })),
+      floatingPanels: (layout.floatingPanels ?? []).map((fp) => ({
+        ...fp,
+        panelIds: [...fp.panelIds],
+        lastDock: fp.lastDock ? { ...fp.lastDock } : undefined,
+      })),
+    },
+    cloneBottomDock(layout.bottomDock)
+  );
+}
+
+export function getPresetLayout(preset: BuiltInWorkspacePresetId): WorkspaceLayout {
   switch (preset) {
+    case 'photoshop-studio':
+      return cloneLayout(PHOTOSHOP_STUDIO_LAYOUT);
+    case 'clip-studio':
+      return cloneLayout(CLIP_STUDIO_LAYOUT);
     case 'manga-studio':
       return cloneLayout(MANGA_STUDIO_LAYOUT);
     case 'minimalist-tablet':
@@ -441,13 +797,71 @@ export function getPresetLayout(preset: Exclude<WorkspacePresetId, 'custom'>): W
   }
 }
 
+export function getPresetDefaultToolOptionsBar(preset: BuiltInWorkspacePresetId): boolean {
+  return preset === 'photoshop-studio';
+}
+
+function mirrorColumnSplitRows(col: DockColumn): DockColumn {
+  return {
+    ...col,
+    groups: col.groups.map((g) => {
+      if (!g.splitCells || g.splitCells.length <= 1) return g;
+      const reversed = [...g.splitCells].reverse();
+      return {
+        ...g,
+        panelIds: reversed.flatMap((c) => c.panelIds),
+        activePanelId: reversed[0].activePanelId,
+        splitCells: reversed,
+      };
+    }),
+  };
+}
+
+/**
+ * Pure, strictly reversible horizontal mirror of a WorkspaceLayout for left-handed pen-display ergonomics.
+ * Swaps `leftDocks` <-> `rightDocks` while reversing column order AND side-by-side split cell order so the
+ * outermost narrow `tools` rail cleanly moves to the far right outer edge, while stacked/split palettes dock
+ * mirrored on the opposite side. Preserves `bottomDock` and flips `floatingPanels[].lastDock.side` (`left` <-> `right`).
+ */
+export function mirrorWorkspaceLayout(layout: WorkspaceLayout): WorkspaceLayout {
+  const cloned = cloneLayout(layout);
+  return withOptionalBottomDock(
+    {
+      leftDocks: cloned.rightDocks.reverse().map(mirrorColumnSplitRows),
+      rightDocks: cloned.leftDocks.reverse().map(mirrorColumnSplitRows),
+      floatingPanels: (cloned.floatingPanels ?? []).map((fp) => ({
+        ...fp,
+        lastDock: fp.lastDock
+          ? {
+              ...fp.lastDock,
+              side:
+                fp.lastDock.side === 'left'
+                  ? 'right'
+                  : fp.lastDock.side === 'right'
+                    ? 'left'
+                    : 'bottom',
+            }
+          : undefined,
+      })),
+    },
+    cloned.bottomDock
+  );
+}
+
 export function listVisiblePanelIds(layout: WorkspaceLayout): Set<DockPanelId> {
   const out = new Set<DockPanelId>();
   for (const col of [...layout.leftDocks, ...layout.rightDocks]) {
     for (const grp of col.groups) {
-      for (const pid of grp.panelIds) {
-        out.add(pid);
+      for (const cell of getGroupCells(grp)) {
+        for (const pid of cell.panelIds) {
+          out.add(pid);
+        }
       }
+    }
+  }
+  for (const cell of layout.bottomDock?.cells ?? []) {
+    for (const pid of cell.panelIds) {
+      out.add(pid);
     }
   }
   for (const fp of layout.floatingPanels ?? []) {
@@ -458,17 +872,42 @@ export function listVisiblePanelIds(layout: WorkspaceLayout): Set<DockPanelId> {
   return out;
 }
 
+export interface PanelLocation {
+  side: DockSide;
+  colId: string;
+  groupId: string;
+  cellId?: string;
+}
+
 export function findPanelLocation(
   layout: WorkspaceLayout,
   panelId: DockPanelId
-): { side: DockSide; colId: string; groupId: string } | null {
+): PanelLocation | null {
   for (const side of ['left', 'right'] as const) {
     const cols = side === 'left' ? layout.leftDocks : layout.rightDocks;
     for (const col of cols) {
       for (const grp of col.groups) {
-        if (grp.panelIds.includes(panelId)) {
+        if (grp.splitCells && grp.splitCells.length > 1) {
+          for (const cell of grp.splitCells) {
+            if (cell.panelIds.includes(panelId)) {
+              return { side, colId: col.id, groupId: grp.id, cellId: cell.id };
+            }
+          }
+        } else if (grp.panelIds.includes(panelId)) {
           return { side, colId: col.id, groupId: grp.id };
         }
+      }
+    }
+  }
+  if (layout.bottomDock) {
+    for (const cell of layout.bottomDock.cells) {
+      if (cell.panelIds.includes(panelId)) {
+        return {
+          side: 'bottom',
+          colId: BOTTOM_DOCK_COL_ID,
+          groupId: cell.id,
+          cellId: cell.id,
+        };
       }
     }
   }
@@ -490,12 +929,20 @@ export function findFloatingPanelLocation(
 function pruneEmptyContainers(columns: DockColumn[]): DockColumn[] {
   return columns
     .map((col) => {
-      const nonEmptyGroups = col.groups
-        .filter((g) => g.panelIds.length > 0)
-        .map((g) => ({
-          ...g,
-          activePanelId: g.panelIds.includes(g.activePanelId) ? g.activePanelId : g.panelIds[0],
-        }));
+      const nonEmptyGroups: DockGroup[] = [];
+      for (const g of col.groups) {
+        if (g.splitCells && g.splitCells.length > 0) {
+          const synced = syncGroupFromSplitCells(g, g.splitCells);
+          if (synced) nonEmptyGroups.push(synced);
+        } else if (g.panelIds.length > 0) {
+          const nextGrp: DockGroup = {
+            ...g,
+            activePanelId: g.panelIds.includes(g.activePanelId) ? g.activePanelId : g.panelIds[0],
+          };
+          delete nextGrp.splitCells;
+          nonEmptyGroups.push(nextGrp);
+        }
+      }
       if (nonEmptyGroups.length === 0) return null;
       const totalRatio = nonEmptyGroups.reduce((acc, g) => acc + (g.heightRatio || 1), 0) || 1;
       return {
@@ -507,6 +954,20 @@ function pruneEmptyContainers(columns: DockColumn[]): DockColumn[] {
       };
     })
     .filter((c): c is DockColumn => c !== null);
+}
+
+function pruneBottomDock(bottomDock?: DockBottomZone): DockBottomZone | undefined {
+  if (!bottomDock) return undefined;
+  const cells = normalizeSplitCells(bottomDock.cells);
+  if (cells.length === 0) return undefined;
+  return {
+    height: Math.max(
+      BOTTOM_DOCK_MIN_HEIGHT,
+      Math.min(BOTTOM_DOCK_MAX_HEIGHT, Math.round(bottomDock.height || BOTTOM_DOCK_DEFAULT_HEIGHT))
+    ),
+    collapsed: Boolean(bottomDock.collapsed),
+    cells,
+  };
 }
 
 function pruneEmptyFloatingPanels(panels: FloatingPanelState[]): FloatingPanelState[] {
@@ -530,12 +991,34 @@ export function removePanelFromLayout(
     pruneEmptyContainers(
       cols.map((col) => ({
         ...col,
-        groups: col.groups.map((g) => ({
-          ...g,
-          panelIds: g.panelIds.filter((id) => id !== panelId),
-        })),
+        groups: col.groups.map((g) => {
+          if (g.splitCells && g.splitCells.length > 1) {
+            return {
+              ...g,
+              panelIds: g.panelIds.filter((id) => id !== panelId),
+              splitCells: g.splitCells.map((c) => ({
+                ...c,
+                panelIds: c.panelIds.filter((id) => id !== panelId),
+              })),
+            };
+          }
+          return {
+            ...g,
+            panelIds: g.panelIds.filter((id) => id !== panelId),
+          };
+        }),
       }))
     );
+
+  const nextBottom = layout.bottomDock
+    ? pruneBottomDock({
+        ...layout.bottomDock,
+        cells: layout.bottomDock.cells.map((c) => ({
+          ...c,
+          panelIds: c.panelIds.filter((id) => id !== panelId),
+        })),
+      })
+    : undefined;
 
   const nextFloating = pruneEmptyFloatingPanels(
     (layout.floatingPanels ?? []).map((fp) => ({
@@ -544,11 +1027,14 @@ export function removePanelFromLayout(
     }))
   );
 
-  return {
-    leftDocks: stripCols(layout.leftDocks),
-    rightDocks: stripCols(layout.rightDocks),
-    floatingPanels: nextFloating,
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: stripCols(layout.leftDocks),
+      rightDocks: stripCols(layout.rightDocks),
+      floatingPanels: nextFloating,
+    },
+    nextBottom
+  );
 }
 
 let uidSeq = 1;
@@ -559,14 +1045,37 @@ function makeUid(prefix: string): string {
 
 export interface MovePanelTarget {
   side: DockSide;
-  /** Target existing column id, or omit to create a new column on `side` */
+  /** Target existing column id, or omit to create a new column on `side` (or dock into bottom dock) */
   targetColId?: string;
-  /** Target existing group id to merge as a tab */
+  /** Target existing group/row id to merge as a tab (or split horizontally within) */
   targetGroupId?: string;
+  /** Target specific cell id inside a side-by-side split row or bottom dock */
+  targetCellId?: string;
   /** Insert as a new vertical group at index inside `targetColId` */
   insertGroupIndex?: number;
   /** Insert as a brand new dock column at index on `side` */
   insertColumnIndex?: number;
+  /**
+   * Split horizontally side-by-side relative to `targetGroupId` / `targetCellId` at equal height!
+   * Works inside left/right dock columns (2, 3, or more cells per row) and inside `bottomDock`.
+   */
+  splitHorizontal?: 'left' | 'right';
+}
+
+function getSourceCellPanelCount(layout: WorkspaceLayout, loc: PanelLocation): number {
+  if (loc.side === 'bottom') {
+    const cell = layout.bottomDock?.cells.find((c) => c.id === (loc.cellId ?? loc.groupId));
+    return cell?.panelIds.length ?? 0;
+  }
+  const cols = loc.side === 'left' ? layout.leftDocks : layout.rightDocks;
+  const col = cols.find((c) => c.id === loc.colId);
+  const grp = col?.groups.find((g) => g.id === loc.groupId);
+  if (!grp) return 0;
+  if (grp.splitCells && grp.splitCells.length > 1) {
+    const cell = grp.splitCells.find((c) => c.id === loc.cellId);
+    return cell?.panelIds.length ?? 0;
+  }
+  return grp.panelIds.length;
 }
 
 export function movePanelInLayout(
@@ -574,34 +1083,180 @@ export function movePanelInLayout(
   panelId: DockPanelId,
   target: MovePanelTarget
 ): WorkspaceLayout {
-  // No-op if dropping onto the exact same single-panel group
   const current = findPanelLocation(layout, panelId);
+
+  // No-op if dropping onto the exact same cell as a tab
   if (
     current &&
+    !target.splitHorizontal &&
     current.side === target.side &&
     current.colId === target.targetColId &&
-    current.groupId === target.targetGroupId
+    current.groupId === target.targetGroupId &&
+    (!target.targetCellId || (current.cellId ?? current.groupId) === target.targetCellId)
   ) {
-    return setGroupActivePanelInLayout(layout, current.colId, current.groupId, panelId);
+    return setGroupActivePanelInLayout(
+      layout,
+      current.colId,
+      current.groupId,
+      panelId,
+      current.cellId
+    );
+  }
+
+  // No-op if trying to split a sole single-tab cell against itself
+  if (
+    current &&
+    target.splitHorizontal &&
+    current.side === target.side &&
+    current.colId === target.targetColId &&
+    current.groupId === target.targetGroupId &&
+    (!target.targetCellId || (current.cellId ?? current.groupId) === target.targetCellId) &&
+    getSourceCellPanelCount(layout, current) <= 1
+  ) {
+    return layout;
   }
 
   const cleaned = removePanelFromLayout(layout, panelId);
   const next = cloneLayout(cleaned);
-  const targetCols = target.side === 'left' ? next.leftDocks : next.rightDocks;
   const meta = DOCK_PANEL_META[panelId];
 
-  // 1. Merge into an existing group as a tab
+  // 0. Bottom Dock target (`side === 'bottom'`)
+  if (target.side === 'bottom') {
+    const existingBottom = next.bottomDock ?? {
+      height: BOTTOM_DOCK_DEFAULT_HEIGHT,
+      collapsed: false,
+      cells: [],
+    };
+    const cells = existingBottom.cells.map((c) => ({ ...c, panelIds: [...c.panelIds] }));
+    const anchorCellId = target.targetCellId ?? target.targetGroupId;
+
+    if (anchorCellId && !target.splitHorizontal) {
+      const targetCell = cells.find((c) => c.id === anchorCellId);
+      if (targetCell) {
+        if (!targetCell.panelIds.includes(panelId)) {
+          targetCell.panelIds.push(panelId);
+        }
+        targetCell.activePanelId = panelId;
+        targetCell.collapsed = false;
+        next.bottomDock = pruneBottomDock({
+          ...existingBottom,
+          collapsed: false,
+          cells,
+        });
+        return next;
+      }
+    }
+
+    const newCell: DockSplitCell = {
+      id: makeUid('bcell'),
+      panelIds: [panelId],
+      activePanelId: panelId,
+      widthRatio: 1 / (cells.length + 1),
+    };
+
+    const existingCount = cells.length;
+    const scale = existingCount > 0 ? existingCount / (existingCount + 1) : 1;
+    const scaled = cells.map((c) => ({ ...c, widthRatio: c.widthRatio * scale }));
+
+    if (anchorCellId && target.splitHorizontal) {
+      const idx = scaled.findIndex((c) => c.id === anchorCellId);
+      if (idx >= 0) {
+        const insertAt = target.splitHorizontal === 'left' ? idx : idx + 1;
+        scaled.splice(insertAt, 0, newCell);
+      } else {
+        scaled.push(newCell);
+      }
+    } else {
+      scaled.push(newCell);
+    }
+
+    next.bottomDock = pruneBottomDock({
+      ...existingBottom,
+      collapsed: false,
+      cells: scaled,
+    });
+    return next;
+  }
+
+  const targetCols = target.side === 'left' ? next.leftDocks : next.rightDocks;
+
+  // 1a. Split horizontally side-by-side inside an existing dock group/row (2, 3, or more equal-height cells!)
+  if (target.targetColId && target.targetGroupId && target.splitHorizontal) {
+    const col = targetCols.find((c) => c.id === target.targetColId);
+    const grpIdx = col ? col.groups.findIndex((g) => g.id === target.targetGroupId) : -1;
+    if (col && grpIdx >= 0) {
+      const grp = col.groups[grpIdx];
+      const existingCells = getGroupCells(grp).map((c) => ({
+        ...c,
+        panelIds: [...c.panelIds],
+      }));
+      const existingCount = existingCells.length;
+      const scale = existingCount / (existingCount + 1);
+      const scaledCells = existingCells.map((c) => ({
+        ...c,
+        widthRatio: c.widthRatio * scale,
+      }));
+      const newCell: DockSplitCell = {
+        id: makeUid('cell'),
+        panelIds: [panelId],
+        activePanelId: panelId,
+        widthRatio: 1 / (existingCount + 1),
+      };
+
+      const anchorId = target.targetCellId ?? grp.id;
+      const anchorIdx = scaledCells.findIndex((c) => c.id === anchorId);
+      const insertAt =
+        anchorIdx >= 0
+          ? target.splitHorizontal === 'left'
+            ? anchorIdx
+            : anchorIdx + 1
+          : target.splitHorizontal === 'left'
+            ? 0
+            : scaledCells.length;
+      scaledCells.splice(insertAt, 0, newCell);
+
+      const synced = syncGroupFromSplitCells({ ...grp, collapsed: false }, scaledCells);
+      if (synced) {
+        col.groups[grpIdx] = synced;
+        const { min, max } = getColumnWidthBounds(col);
+        const comfortableWidth = Math.min(max, Math.max(min, scaledCells.length * 184));
+        if (col.width < comfortableWidth) {
+          col.width = Math.round(comfortableWidth);
+        }
+        return next;
+      }
+    }
+  }
+
+  // 1b. Merge into an existing group or split cell as a tab
   if (target.targetColId && target.targetGroupId) {
     const col = targetCols.find((c) => c.id === target.targetColId);
-    const grp = col?.groups.find((g) => g.id === target.targetGroupId);
-    if (col && grp) {
-      if (!grp.panelIds.includes(panelId)) {
-        grp.panelIds.push(panelId);
+    const grpIdx = col ? col.groups.findIndex((g) => g.id === target.targetGroupId) : -1;
+    if (col && grpIdx >= 0) {
+      const grp = col.groups[grpIdx];
+      if (grp.splitCells && grp.splitCells.length > 1) {
+        const targetCell =
+          (target.targetCellId
+            ? grp.splitCells.find((c) => c.id === target.targetCellId)
+            : undefined) ?? grp.splitCells[0];
+        if (!targetCell.panelIds.includes(panelId)) {
+          targetCell.panelIds.push(panelId);
+        }
+        targetCell.activePanelId = panelId;
+        targetCell.collapsed = false;
+        grp.collapsed = false;
+        grp.panelIds = grp.splitCells.flatMap((c) => c.panelIds);
+      } else {
+        if (!grp.panelIds.includes(panelId)) {
+          grp.panelIds.push(panelId);
+        }
+        grp.activePanelId = panelId;
+        grp.collapsed = false;
       }
-      grp.activePanelId = panelId;
       // If column was super narrow (e.g. tools 46px) and a regular palette joined it, expand width cleanly
-      if (col.width < meta.minWidth) {
-        col.width = meta.defaultWidth;
+      const { min } = getColumnWidthBounds(col);
+      if (col.width < Math.max(meta.minWidth, min)) {
+        col.width = Math.max(meta.defaultWidth, min);
       }
       return next;
     }
@@ -662,27 +1317,66 @@ export function setGroupActivePanelInLayout(
   layout: WorkspaceLayout,
   colId: string,
   groupId: string,
-  panelId: DockPanelId
+  panelId: DockPanelId,
+  cellId?: string
 ): WorkspaceLayout {
+  if (colId === BOTTOM_DOCK_COL_ID && layout.bottomDock) {
+    const targetId = cellId ?? groupId;
+    const nextBottom: DockBottomZone = {
+      ...layout.bottomDock,
+      collapsed: false,
+      cells: layout.bottomDock.cells.map((c) =>
+        c.id !== targetId || !c.panelIds.includes(panelId)
+          ? c
+          : { ...c, activePanelId: panelId, collapsed: false }
+      ),
+    };
+    return withOptionalBottomDock(
+      {
+        leftDocks: layout.leftDocks,
+        rightDocks: layout.rightDocks,
+        floatingPanels: layout.floatingPanels ?? [],
+      },
+      nextBottom
+    );
+  }
+
   const mapCols = (cols: DockColumn[]) =>
     cols.map((col) =>
       col.id !== colId
         ? col
         : {
             ...col,
-            groups: col.groups.map((g) =>
-              g.id !== groupId || !g.panelIds.includes(panelId)
-                ? g
-                : { ...g, activePanelId: panelId, collapsed: false }
-            ),
+            groups: col.groups.map((g) => {
+              if (g.id !== groupId) return g;
+              if (g.splitCells && g.splitCells.length > 1) {
+                const nextCells = g.splitCells.map((c) =>
+                  (cellId ? c.id === cellId : c.panelIds.includes(panelId)) &&
+                  c.panelIds.includes(panelId)
+                    ? { ...c, activePanelId: panelId, collapsed: false }
+                    : c
+                );
+                return {
+                  ...g,
+                  collapsed: false,
+                  activePanelId: nextCells[0].activePanelId,
+                  splitCells: nextCells,
+                };
+              }
+              if (!g.panelIds.includes(panelId)) return g;
+              return { ...g, activePanelId: panelId, collapsed: false };
+            }),
           }
     );
 
-  return {
-    leftDocks: mapCols(layout.leftDocks),
-    rightDocks: mapCols(layout.rightDocks),
-    floatingPanels: layout.floatingPanels ?? [],
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: mapCols(layout.leftDocks),
+      rightDocks: mapCols(layout.rightDocks),
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    layout.bottomDock
+  );
 }
 
 export function toggleGroupCollapsedInLayout(
@@ -691,6 +1385,10 @@ export function toggleGroupCollapsedInLayout(
   groupId: string,
   forceValue?: boolean
 ): WorkspaceLayout {
+  if (colId === BOTTOM_DOCK_COL_ID && layout.bottomDock) {
+    return toggleBottomDockCollapsedInLayout(layout, forceValue);
+  }
+
   const mapCols = (cols: DockColumn[]) =>
     cols.map((col) =>
       col.id !== colId
@@ -705,11 +1403,14 @@ export function toggleGroupCollapsedInLayout(
           }
     );
 
-  return {
-    leftDocks: mapCols(layout.leftDocks),
-    rightDocks: mapCols(layout.rightDocks),
-    floatingPanels: layout.floatingPanels ?? [],
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: mapCols(layout.leftDocks),
+      rightDocks: mapCols(layout.rightDocks),
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    layout.bottomDock
+  );
 }
 
 export function toggleColumnCollapsedInLayout(
@@ -724,19 +1425,28 @@ export function toggleColumnCollapsedInLayout(
         : { ...col, collapsed: forceValue !== undefined ? forceValue : !col.collapsed }
     );
 
-  return {
-    leftDocks: mapCols(layout.leftDocks),
-    rightDocks: mapCols(layout.rightDocks),
-    floatingPanels: layout.floatingPanels ?? [],
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: mapCols(layout.leftDocks),
+      rightDocks: mapCols(layout.rightDocks),
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    layout.bottomDock
+  );
 }
 
 export function getColumnWidthBounds(col: DockColumn): { min: number; max: number } {
-  const panels = col.groups.flatMap((g) => g.panelIds);
-  if (panels.length === 1 && panels[0] === 'tools') {
+  const panels = col.groups.flatMap((g) => getGroupCells(g).flatMap((c) => c.panelIds));
+  const maxCellsInRow = Math.max(1, ...col.groups.map((g) => getGroupCells(g).length));
+
+  if (maxCellsInRow <= 1 && panels.length === 1 && panels[0] === 'tools') {
     return { min: 44, max: 92 };
   }
-  let min = 136;
+  const isSlimSwatchOnly =
+    maxCellsInRow <= 1 &&
+    panels.length > 0 &&
+    panels.every((pid) => pid === 'color-history' || pid === 'color-sets');
+  let min = isSlimSwatchOnly ? 72 : 136;
   let max = 380;
   for (const pid of panels) {
     const meta = DOCK_PANEL_META[pid];
@@ -744,6 +1454,11 @@ export function getColumnWidthBounds(col: DockColumn): { min: number; max: numbe
       if (meta.minWidth > min && pid !== 'tools') min = meta.minWidth;
       if (meta.maxWidth > max) max = meta.maxWidth;
     }
+  }
+  if (maxCellsInRow > 1) {
+    const splitMin = Math.min(540, maxCellsInRow * 124);
+    const splitMax = Math.min(1040, Math.max(max, maxCellsInRow * 340));
+    return { min: Math.max(min, splitMin), max: splitMax };
   }
   return { min, max };
 }
@@ -768,11 +1483,14 @@ export function resizeColumnInLayout(
   const rightDocks = mapCols(layout.rightDocks);
   if (!changed) return layout;
 
-  return {
-    leftDocks,
-    rightDocks,
-    floatingPanels: layout.floatingPanels ?? [],
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks,
+      rightDocks,
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    layout.bottomDock
+  );
 }
 
 export function resizeGroupSplitInLayout(
@@ -796,11 +1514,112 @@ export function resizeGroupSplitInLayout(
       };
     });
 
-  return {
-    leftDocks: mapCols(layout.leftDocks),
-    rightDocks: mapCols(layout.rightDocks),
-    floatingPanels: layout.floatingPanels ?? [],
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: mapCols(layout.leftDocks),
+      rightDocks: mapCols(layout.rightDocks),
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    layout.bottomDock
+  );
+}
+
+/**
+ * Resizes the horizontal width ratio between two adjacent side-by-side cells inside a split row
+ * (either in a left/right dock column OR inside the bottom dock).
+ */
+export function resizeCellSplitInLayout(
+  layout: WorkspaceLayout,
+  colId: string,
+  rowId: string,
+  leftCellId: string,
+  rightCellId: string,
+  nextLeftRatio: number,
+  nextRightRatio: number
+): WorkspaceLayout {
+  const safeLeft = Math.max(0.1, nextLeftRatio);
+  const safeRight = Math.max(0.1, nextRightRatio);
+
+  if (colId === BOTTOM_DOCK_COL_ID && layout.bottomDock) {
+    const nextCells = layout.bottomDock.cells.map((c) => {
+      if (c.id === leftCellId) return { ...c, widthRatio: safeLeft };
+      if (c.id === rightCellId) return { ...c, widthRatio: safeRight };
+      return c;
+    });
+    return withOptionalBottomDock(
+      {
+        leftDocks: layout.leftDocks,
+        rightDocks: layout.rightDocks,
+        floatingPanels: layout.floatingPanels ?? [],
+      },
+      { ...layout.bottomDock, cells: nextCells }
+    );
+  }
+
+  const mapCols = (cols: DockColumn[]) =>
+    cols.map((col) => {
+      if (col.id !== colId) return col;
+      return {
+        ...col,
+        groups: col.groups.map((g) => {
+          if (g.id !== rowId || !g.splitCells || g.splitCells.length <= 1) return g;
+          return {
+            ...g,
+            splitCells: g.splitCells.map((c) => {
+              if (c.id === leftCellId) return { ...c, widthRatio: safeLeft };
+              if (c.id === rightCellId) return { ...c, widthRatio: safeRight };
+              return c;
+            }),
+          };
+        }),
+      };
+    });
+
+  return withOptionalBottomDock(
+    {
+      leftDocks: mapCols(layout.leftDocks),
+      rightDocks: mapCols(layout.rightDocks),
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    layout.bottomDock
+  );
+}
+
+export function resizeBottomDockInLayout(
+  layout: WorkspaceLayout,
+  requestedHeight: number
+): WorkspaceLayout {
+  if (!layout.bottomDock || layout.bottomDock.cells.length === 0) return layout;
+  const clamped = Math.max(
+    BOTTOM_DOCK_MIN_HEIGHT,
+    Math.min(BOTTOM_DOCK_MAX_HEIGHT, Math.round(requestedHeight))
+  );
+  if (clamped === layout.bottomDock.height) return layout;
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    { ...layout.bottomDock, height: clamped }
+  );
+}
+
+export function toggleBottomDockCollapsedInLayout(
+  layout: WorkspaceLayout,
+  forceValue?: boolean
+): WorkspaceLayout {
+  if (!layout.bottomDock || layout.bottomDock.cells.length === 0) return layout;
+  const nextCollapsed = forceValue !== undefined ? forceValue : !layout.bottomDock.collapsed;
+  if (nextCollapsed === layout.bottomDock.collapsed) return layout;
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: layout.floatingPanels ?? [],
+    },
+    { ...layout.bottomDock, collapsed: nextCollapsed }
+  );
 }
 
 export interface DetachPanelOptions {
@@ -823,7 +1642,12 @@ export function detachPanelToFloatingInLayout(
     : undefined;
 
   const lastDock: FloatingPanelLastDock | undefined = dockedLoc
-    ? { side: dockedLoc.side, colId: dockedLoc.colId, groupId: dockedLoc.groupId }
+    ? {
+        side: dockedLoc.side,
+        colId: dockedLoc.colId,
+        groupId: dockedLoc.groupId,
+        ...(dockedLoc.cellId ? { cellId: dockedLoc.cellId } : {}),
+      }
     : existingFloating?.lastDock
       ? { ...existingFloating.lastDock }
       : { side: DOCK_PANEL_META[panelId].defaultSide };
@@ -928,45 +1752,55 @@ export function dockFloatingPanelInLayout(
   } else {
     const last = fp.lastDock;
     const fallbackSide = last?.side ?? DOCK_PANEL_META[preferredActive].defaultSide;
-    const sideCols = fallbackSide === 'left' ? layout.leftDocks : layout.rightDocks;
-    const matchedCol = last?.colId ? sideCols.find((c) => c.id === last.colId) : undefined;
-    const matchedGrp =
-      matchedCol && last?.groupId
-        ? matchedCol.groups.find((g) => g.id === last.groupId)
+    if (fallbackSide === 'bottom') {
+      const matchedBottomCell = last?.cellId
+        ? layout.bottomDock?.cells.find((c) => c.id === last.cellId)
         : undefined;
-
-    if (matchedCol && matchedGrp) {
-      resolvedTarget = {
-        side: fallbackSide,
-        targetColId: matchedCol.id,
-        targetGroupId: matchedGrp.id,
-      };
-    } else if (matchedCol) {
-      resolvedTarget = {
-        side: fallbackSide,
-        targetColId: matchedCol.id,
-        insertGroupIndex: matchedCol.groups.length,
-      };
+      resolvedTarget = matchedBottomCell
+        ? { side: 'bottom', targetColId: BOTTOM_DOCK_COL_ID, targetCellId: matchedBottomCell.id }
+        : { side: 'bottom' };
     } else {
-      const preferredCol = sideCols.find(
-        (c) =>
-          !(
-            c.groups.length === 1 &&
-            c.groups[0].panelIds.length === 1 &&
-            c.groups[0].panelIds[0] === 'tools'
-          )
-      );
-      if (preferredCol && preferredActive !== 'tools') {
+      const sideCols = fallbackSide === 'left' ? layout.leftDocks : layout.rightDocks;
+      const matchedCol = last?.colId ? sideCols.find((c) => c.id === last.colId) : undefined;
+      const matchedGrp =
+        matchedCol && last?.groupId
+          ? matchedCol.groups.find((g) => g.id === last.groupId)
+          : undefined;
+
+      if (matchedCol && matchedGrp) {
         resolvedTarget = {
           side: fallbackSide,
-          targetColId: preferredCol.id,
-          insertGroupIndex: preferredCol.groups.length,
+          targetColId: matchedCol.id,
+          targetGroupId: matchedGrp.id,
+          ...(last?.cellId ? { targetCellId: last.cellId } : {}),
+        };
+      } else if (matchedCol) {
+        resolvedTarget = {
+          side: fallbackSide,
+          targetColId: matchedCol.id,
+          insertGroupIndex: matchedCol.groups.length,
         };
       } else {
-        resolvedTarget = {
-          side: fallbackSide,
-          insertColumnIndex: fallbackSide === 'left' ? 0 : sideCols.length,
-        };
+        const preferredCol = sideCols.find(
+          (c) =>
+            !(
+              c.groups.length === 1 &&
+              c.groups[0].panelIds.length === 1 &&
+              c.groups[0].panelIds[0] === 'tools'
+            )
+        );
+        if (preferredCol && preferredActive !== 'tools') {
+          resolvedTarget = {
+            side: fallbackSide,
+            targetColId: preferredCol.id,
+            insertGroupIndex: preferredCol.groups.length,
+          };
+        } else {
+          resolvedTarget = {
+            side: fallbackSide,
+            insertColumnIndex: fallbackSide === 'left' ? 0 : sideCols.length,
+          };
+        }
       }
     }
   }
@@ -980,9 +1814,16 @@ export function dockFloatingPanelInLayout(
         side: anchored.side,
         targetColId: anchored.colId,
         targetGroupId: anchored.groupId,
+        ...(anchored.cellId ? { targetCellId: anchored.cellId } : {}),
       });
     }
-    current = setGroupActivePanelInLayout(current, anchored.colId, anchored.groupId, preferredActive);
+    current = setGroupActivePanelInLayout(
+      current,
+      anchored.colId,
+      anchored.groupId,
+      preferredActive,
+      anchored.cellId
+    );
   }
 
   return current;
@@ -1006,11 +1847,14 @@ export function moveFloatingPanelInLayout(
   const nextFloating = existing.map((f) =>
     f.id === floatingId ? { ...f, x: clamped.x, y: clamped.y } : f
   );
-  return {
-    leftDocks: layout.leftDocks,
-    rightDocks: layout.rightDocks,
-    floatingPanels: nextFloating,
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: nextFloating,
+    },
+    layout.bottomDock
+  );
 }
 
 export function resizeFloatingPanelInLayout(
@@ -1040,11 +1884,14 @@ export function resizeFloatingPanelInLayout(
     return layout;
   }
 
-  return {
-    leftDocks: layout.leftDocks,
-    rightDocks: layout.rightDocks,
-    floatingPanels: existing.map((f) => (f.id === floatingId ? { ...f, ...clamped } : f)),
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: existing.map((f) => (f.id === floatingId ? { ...f, ...clamped } : f)),
+    },
+    layout.bottomDock
+  );
 }
 
 export function toggleFloatingCollapsedInLayout(
@@ -1054,15 +1901,18 @@ export function toggleFloatingCollapsedInLayout(
 ): WorkspaceLayout {
   const existing = layout.floatingPanels ?? [];
   if (!existing.some((f) => f.id === floatingId)) return layout;
-  return {
-    leftDocks: layout.leftDocks,
-    rightDocks: layout.rightDocks,
-    floatingPanels: existing.map((f) =>
-      f.id === floatingId
-        ? { ...f, collapsed: forceValue !== undefined ? forceValue : !f.collapsed }
-        : f
-    ),
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: existing.map((f) =>
+        f.id === floatingId
+          ? { ...f, collapsed: forceValue !== undefined ? forceValue : !f.collapsed }
+          : f
+      ),
+    },
+    layout.bottomDock
+  );
 }
 
 export function setFloatingActivePanelInLayout(
@@ -1081,11 +1931,14 @@ export function setFloatingActivePanelInLayout(
         : f
     )
   );
-  return {
-    leftDocks: layout.leftDocks,
-    rightDocks: layout.rightDocks,
-    floatingPanels: nextFloating,
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: nextFloating,
+    },
+    layout.bottomDock
+  );
 }
 
 export function bringFloatingPanelToFrontInLayout(
@@ -1099,13 +1952,16 @@ export function bringFloatingPanelToFrontInLayout(
   if (target.zIndex === maxZ && existing.filter((p) => p.zIndex === maxZ).length === 1) {
     return layout;
   }
-  return {
-    leftDocks: layout.leftDocks,
-    rightDocks: layout.rightDocks,
-    floatingPanels: normalizeFloatingZIndices(
-      existing.map((f) => (f.id === floatingId ? { ...f, zIndex: maxZ + 1 } : f))
-    ),
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: normalizeFloatingZIndices(
+        existing.map((f) => (f.id === floatingId ? { ...f, zIndex: maxZ + 1 } : f))
+      ),
+    },
+    layout.bottomDock
+  );
 }
 
 export function closeFloatingPanelInLayout(
@@ -1114,16 +1970,20 @@ export function closeFloatingPanelInLayout(
 ): WorkspaceLayout {
   const existing = layout.floatingPanels ?? [];
   if (!existing.some((f) => f.id === floatingId)) return layout;
-  return {
-    leftDocks: layout.leftDocks,
-    rightDocks: layout.rightDocks,
-    floatingPanels: normalizeFloatingZIndices(existing.filter((f) => f.id !== floatingId)),
-  };
+  return withOptionalBottomDock(
+    {
+      leftDocks: layout.leftDocks,
+      rightDocks: layout.rightDocks,
+      floatingPanels: normalizeFloatingZIndices(existing.filter((f) => f.id !== floatingId)),
+    },
+    layout.bottomDock
+  );
 }
 
 export function togglePanelInLayout(
   layout: WorkspaceLayout,
-  panelId: DockPanelId
+  panelId: DockPanelId,
+  leftHandedMode = false
 ): WorkspaceLayout {
   const existingDocked = findPanelLocation(layout, panelId);
   const existingFloating = findFloatingPanelLocation(layout, panelId);
@@ -1131,21 +1991,74 @@ export function togglePanelInLayout(
     return removePanelFromLayout(layout, panelId);
   }
   const meta = DOCK_PANEL_META[panelId];
-  const targetCols = meta.defaultSide === 'left' ? layout.leftDocks : layout.rightDocks;
+  const targetSide: DockSide =
+    meta.defaultSide === 'bottom'
+      ? 'bottom'
+      : leftHandedMode
+        ? meta.defaultSide === 'left'
+          ? 'right'
+          : 'left'
+        : meta.defaultSide;
+  if (targetSide === 'bottom') {
+    return movePanelInLayout(layout, panelId, { side: 'bottom' });
+  }
+  const targetCols = targetSide === 'left' ? layout.leftDocks : layout.rightDocks;
   const preferredCol = targetCols.find(
     (c) => !(c.groups.length === 1 && c.groups[0].panelIds.length === 1 && c.groups[0].panelIds[0] === 'tools')
   );
   if (preferredCol && panelId !== 'tools') {
     return movePanelInLayout(layout, panelId, {
-      side: meta.defaultSide,
+      side: targetSide,
       targetColId: preferredCol.id,
       insertGroupIndex: preferredCol.groups.length,
     });
   }
   return movePanelInLayout(layout, panelId, {
-    side: meta.defaultSide,
-    insertColumnIndex: meta.defaultSide === 'left' ? 0 : targetCols.length,
+    side: targetSide,
+    insertColumnIndex: targetSide === 'left' ? 0 : targetCols.length,
   });
+}
+
+function sanitizeSplitCellsList(
+  rawCells: unknown,
+  seenPanels: Set<DockPanelId>,
+  idPrefix: string
+): DockSplitCell[] {
+  if (!Array.isArray(rawCells)) return [];
+  const cells: DockSplitCell[] = [];
+  for (const cItem of rawCells) {
+    if (!cItem || typeof cItem !== 'object') continue;
+    const cRec = cItem as Record<string, unknown>;
+    const rawPids = Array.isArray(cRec.panelIds) ? cRec.panelIds : [];
+    const panelIds: DockPanelId[] = [];
+    for (const pid of rawPids) {
+      if (typeof pid === 'string' && VALID_PANEL_SET.has(pid)) {
+        const typedPid = pid as DockPanelId;
+        if (!seenPanels.has(typedPid)) {
+          seenPanels.add(typedPid);
+          panelIds.push(typedPid);
+        }
+      }
+    }
+    if (panelIds.length === 0) continue;
+    const activePanelId =
+      typeof cRec.activePanelId === 'string' && panelIds.includes(cRec.activePanelId as DockPanelId)
+        ? (cRec.activePanelId as DockPanelId)
+        : panelIds[0];
+    const widthRatio =
+      typeof cRec.widthRatio === 'number' && Number.isFinite(cRec.widthRatio) && cRec.widthRatio > 0
+        ? cRec.widthRatio
+        : 1;
+    const cell: DockSplitCell = {
+      id: typeof cRec.id === 'string' && cRec.id.trim() ? cRec.id : makeUid(idPrefix),
+      panelIds,
+      activePanelId,
+      widthRatio,
+    };
+    if (cRec.collapsed) cell.collapsed = true;
+    cells.push(cell);
+  }
+  return normalizeSplitCells(cells);
 }
 
 function sanitizeColumns(raw: unknown, seenPanels: Set<DockPanelId>): DockColumn[] {
@@ -1156,11 +2069,43 @@ function sanitizeColumns(raw: unknown, seenPanels: Set<DockPanelId>): DockColumn
     const rec = item as Record<string, unknown>;
     const colId = typeof rec.id === 'string' && rec.id.trim() ? rec.id : makeUid('col');
     const collapsed = Boolean(rec.collapsed);
-    const rawGroups = Array.isArray(rec.groups) ? rec.groups : [];
+    // Support both canonical `groups` (legacy + splitCells) and optional `rows` schema cleanly
+    const rawGroups = Array.isArray(rec.groups)
+      ? rec.groups
+      : Array.isArray(rec.rows)
+        ? rec.rows
+        : [];
     const groups: DockGroup[] = [];
     for (const gItem of rawGroups) {
       if (!gItem || typeof gItem !== 'object') continue;
       const gRec = gItem as Record<string, unknown>;
+      const heightRatio =
+        typeof gRec.heightRatio === 'number' && Number.isFinite(gRec.heightRatio) && gRec.heightRatio > 0
+          ? gRec.heightRatio
+          : 1;
+      const grpId = typeof gRec.id === 'string' && gRec.id.trim() ? gRec.id : makeUid('grp');
+      const rawCells = Array.isArray(gRec.splitCells)
+        ? gRec.splitCells
+        : Array.isArray(gRec.cells)
+          ? gRec.cells
+          : null;
+
+      if (rawCells && rawCells.length > 0) {
+        const sanitizedCells = sanitizeSplitCellsList(rawCells, seenPanels, 'cell');
+        const synced = syncGroupFromSplitCells(
+          {
+            id: grpId,
+            panelIds: [],
+            activePanelId: 'tools',
+            heightRatio,
+            collapsed: Boolean(gRec.collapsed),
+          },
+          sanitizedCells
+        );
+        if (synced) groups.push(synced);
+        continue;
+      }
+
       const rawPids = Array.isArray(gRec.panelIds) ? gRec.panelIds : [];
       const panelIds: DockPanelId[] = [];
       for (const pid of rawPids) {
@@ -1177,12 +2122,8 @@ function sanitizeColumns(raw: unknown, seenPanels: Set<DockPanelId>): DockColumn
         typeof gRec.activePanelId === 'string' && panelIds.includes(gRec.activePanelId as DockPanelId)
           ? (gRec.activePanelId as DockPanelId)
           : panelIds[0];
-      const heightRatio =
-        typeof gRec.heightRatio === 'number' && Number.isFinite(gRec.heightRatio) && gRec.heightRatio > 0
-          ? gRec.heightRatio
-          : 1;
       groups.push({
-        id: typeof gRec.id === 'string' && gRec.id.trim() ? gRec.id : makeUid('grp'),
+        id: grpId,
         panelIds,
         activePanelId,
         heightRatio,
@@ -1199,6 +2140,30 @@ function sanitizeColumns(raw: unknown, seenPanels: Set<DockPanelId>): DockColumn
     result.push({ ...tentativeCol, width });
   }
   return pruneEmptyContainers(result);
+}
+
+function sanitizeBottomDock(
+  raw: unknown,
+  seenPanels: Set<DockPanelId>
+): DockBottomZone | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined;
+  const rec = raw as Record<string, unknown>;
+  const rawCells = Array.isArray(rec.cells)
+    ? rec.cells
+    : Array.isArray(rec.groups)
+      ? rec.groups
+      : [];
+  const cells = sanitizeSplitCellsList(rawCells, seenPanels, 'bcell');
+  if (cells.length === 0) return undefined;
+  const height =
+    typeof rec.height === 'number' && Number.isFinite(rec.height)
+      ? Math.max(BOTTOM_DOCK_MIN_HEIGHT, Math.min(BOTTOM_DOCK_MAX_HEIGHT, Math.round(rec.height)))
+      : BOTTOM_DOCK_DEFAULT_HEIGHT;
+  return {
+    height,
+    collapsed: Boolean(rec.collapsed),
+    cells,
+  };
 }
 
 function sanitizeFloatingPanels(raw: unknown, seenPanels: Set<DockPanelId>): FloatingPanelState[] {
@@ -1242,11 +2207,12 @@ function sanitizeFloatingPanels(raw: unknown, seenPanels: Set<DockPanelId>): Flo
     let lastDock: FloatingPanelLastDock | undefined;
     if (rec.lastDock && typeof rec.lastDock === 'object') {
       const ld = rec.lastDock as Record<string, unknown>;
-      if (ld.side === 'left' || ld.side === 'right') {
+      if (ld.side === 'left' || ld.side === 'right' || ld.side === 'bottom') {
         lastDock = {
           side: ld.side,
           colId: typeof ld.colId === 'string' ? ld.colId : undefined,
           groupId: typeof ld.groupId === 'string' ? ld.groupId : undefined,
+          ...(typeof ld.cellId === 'string' ? { cellId: ld.cellId } : {}),
         };
       }
     }
@@ -1272,9 +2238,17 @@ export function sanitizeLayout(raw: unknown): WorkspaceLayout | null {
   const seen = new Set<DockPanelId>();
   const leftDocks = sanitizeColumns(rec.leftDocks, seen);
   const rightDocks = sanitizeColumns(rec.rightDocks, seen);
+  const bottomDock = sanitizeBottomDock(rec.bottomDock ?? rec.bottomDocks, seen);
   const floatingPanels = sanitizeFloatingPanels(rec.floatingPanels, seen);
-  if (leftDocks.length === 0 && rightDocks.length === 0 && floatingPanels.length === 0) return null;
-  return { leftDocks, rightDocks, floatingPanels };
+  if (
+    leftDocks.length === 0 &&
+    rightDocks.length === 0 &&
+    floatingPanels.length === 0 &&
+    !bottomDock
+  ) {
+    return null;
+  }
+  return withOptionalBottomDock({ leftDocks, rightDocks, floatingPanels }, bottomDock);
 }
 
 function sanitizeQuickAccessItems(raw: unknown): QuickAccessItem[] {
@@ -1328,14 +2302,12 @@ function attachMigratedPanelToLayout(
   const anchor =
     findPanelLocation(layout, 'navigator') ?? findPanelLocation(layout, 'sub-view');
   if (anchor) {
-    const next = cloneLayout(layout);
-    const cols = anchor.side === 'left' ? next.leftDocks : next.rightDocks;
-    const col = cols.find((c) => c.id === anchor.colId);
-    const grp = col?.groups.find((g) => g.id === anchor.groupId);
-    if (grp && !grp.panelIds.includes(panelId)) {
-      grp.panelIds.push(panelId);
-      return next;
-    }
+    return movePanelInLayout(layout, panelId, {
+      side: anchor.side,
+      targetColId: anchor.colId,
+      targetGroupId: anchor.groupId,
+      ...(anchor.cellId ? { targetCellId: anchor.cellId } : {}),
+    });
   }
   return togglePanelInLayout(layout, panelId);
 }
@@ -1420,19 +2392,325 @@ export function sanitizeQuickBrushPanelState(raw: unknown): QuickBrushPanelState
   };
 }
 
+export function sanitizeFocusHudConfig(
+  raw: unknown,
+  fallbackKeepQuickBrushPanel?: boolean
+): FocusHudConfig {
+  const defaults = createDefaultFocusHudConfig();
+  if (!raw || typeof raw !== 'object') {
+    if (typeof fallbackKeepQuickBrushPanel === 'boolean') {
+      return { ...defaults, keepQuickBrushPanel: fallbackKeepQuickBrushPanel };
+    }
+    return defaults;
+  }
+  const r = raw as Record<string, unknown>;
+
+  const preset: FocusHudPresetId =
+    r.preset === 'pure-canvas' || r.preset === 'custom' ? r.preset : 'atelier-hud';
+
+  const quickActionIds = Array.isArray(r.quickActionIds)
+    ? sanitizeCommandBarIds(r.quickActionIds)
+    : [...DEFAULT_FOCUS_QUICK_ACTION_IDS];
+
+  const hudPositions: FocusHudPositions = {};
+  if (r.hudPositions && typeof r.hudPositions === 'object' && !Array.isArray(r.hudPositions)) {
+    const rawPos = r.hudPositions as Record<string, unknown>;
+    for (const wid of FOCUS_HUD_WIDGET_IDS) {
+      const pt = rawPos[wid];
+      if (pt && typeof pt === 'object') {
+        const rec = pt as Record<string, unknown>;
+        if (
+          typeof rec.x === 'number' &&
+          Number.isFinite(rec.x) &&
+          typeof rec.y === 'number' &&
+          Number.isFinite(rec.y)
+        ) {
+          hudPositions[wid] = { x: Math.round(rec.x), y: Math.round(rec.y) };
+        }
+      }
+    }
+  }
+
+  return {
+    preset,
+    showToolRail: typeof r.showToolRail === 'boolean' ? r.showToolRail : defaults.showToolRail,
+    showBrushSlidersHud:
+      typeof r.showBrushSlidersHud === 'boolean'
+        ? r.showBrushSlidersHud
+        : defaults.showBrushSlidersHud,
+    showQuickActionDock:
+      typeof r.showQuickActionDock === 'boolean'
+        ? r.showQuickActionDock
+        : defaults.showQuickActionDock,
+    showFloatingColorWheel:
+      typeof r.showFloatingColorWheel === 'boolean'
+        ? r.showFloatingColorWheel
+        : defaults.showFloatingColorWheel,
+    keepQuickBrushPanel:
+      typeof r.keepQuickBrushPanel === 'boolean'
+        ? r.keepQuickBrushPanel
+        : (fallbackKeepQuickBrushPanel ?? defaults.keepQuickBrushPanel),
+    hideHeaderInFocus:
+      typeof r.hideHeaderInFocus === 'boolean'
+        ? r.hideHeaderInFocus
+        : defaults.hideHeaderInFocus,
+    autoFadeWhileDrawing:
+      typeof r.autoFadeWhileDrawing === 'boolean'
+        ? r.autoFadeWhileDrawing
+        : defaults.autoFadeWhileDrawing,
+    quickActionIds,
+    hudPositions,
+  };
+}
+
+export function sanitizeWorkspaceLocks(raw: unknown): WorkspaceLocks {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_WORKSPACE_LOCKS };
+  }
+  const r = raw as Record<string, unknown>;
+  return {
+    lockWidth: Boolean(r.lockWidth),
+    lockHeight: Boolean(r.lockHeight),
+    lockMove: Boolean(r.lockMove),
+  };
+}
+
+export function sanitizeStatusBarModules(raw: unknown): StatusBarModulesConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_STATUS_BAR_MODULES };
+  }
+  const r = raw as Record<string, unknown>;
+  return {
+    toolInfo: typeof r.toolInfo === 'boolean' ? r.toolInfo : DEFAULT_STATUS_BAR_MODULES.toolInfo,
+    canvasInfo:
+      typeof r.canvasInfo === 'boolean' ? r.canvasInfo : DEFAULT_STATUS_BAR_MODULES.canvasInfo,
+    valueCheck:
+      typeof r.valueCheck === 'boolean' ? r.valueCheck : DEFAULT_STATUS_BAR_MODULES.valueCheck,
+    cursorCoords:
+      typeof r.cursorCoords === 'boolean' ? r.cursorCoords : DEFAULT_STATUS_BAR_MODULES.cursorCoords,
+    pressureMeter:
+      typeof r.pressureMeter === 'boolean'
+        ? r.pressureMeter
+        : DEFAULT_STATUS_BAR_MODULES.pressureMeter,
+    rotationZoom:
+      typeof r.rotationZoom === 'boolean' ? r.rotationZoom : DEFAULT_STATUS_BAR_MODULES.rotationZoom,
+  };
+}
+
+export function sanitizeSavedWorkspaces(raw: unknown): SavedWorkspaceProfile[] {
+  if (!Array.isArray(raw)) return [];
+  const seenIds = new Set<string>();
+  const out: SavedWorkspaceProfile[] = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue;
+    const r = item as Record<string, unknown>;
+    const layout = sanitizeLayout(r.layout);
+    if (!layout) continue;
+    const rawId = typeof r.id === 'string' && r.id.trim() ? r.id.trim().slice(0, 64) : makeUid('ws');
+    const id = seenIds.has(rawId) ? makeUid('ws') : rawId;
+    seenIds.add(id);
+    const name =
+      typeof r.name === 'string' && r.name.trim().length > 0
+        ? r.name.trim().slice(0, 48)
+        : `Workspace ${out.length + 1}`;
+    const nowIso = new Date().toISOString();
+    const createdAt =
+      typeof r.createdAt === 'string' && r.createdAt.trim() ? r.createdAt.trim().slice(0, 64) : nowIso;
+    const updatedAt =
+      typeof r.updatedAt === 'string' && r.updatedAt.trim() ? r.updatedAt.trim().slice(0, 64) : createdAt;
+
+    let appearance: AppearanceConfig | undefined;
+    if (r.appearance && typeof r.appearance === 'object' && !Array.isArray(r.appearance)) {
+      appearance = sanitizeAppearanceConfig(r.appearance);
+    }
+
+    out.push({
+      id,
+      name,
+      createdAt,
+      updatedAt,
+      layout,
+      leftHandedMode: Boolean(r.leftHandedMode),
+      showToolOptionsBar: Boolean(r.showToolOptionsBar),
+      showStatusBar: typeof r.showStatusBar === 'boolean' ? r.showStatusBar : true,
+      showDocumentTabs: typeof r.showDocumentTabs === 'boolean' ? r.showDocumentTabs : true,
+      showCommandBar: typeof r.showCommandBar === 'boolean' ? r.showCommandBar : true,
+      ...(r.statusBarModules ? { statusBarModules: sanitizeStatusBarModules(r.statusBarModules) } : {}),
+      ...(r.workspaceLocks ? { workspaceLocks: sanitizeWorkspaceLocks(r.workspaceLocks) } : {}),
+      ...(appearance ? { appearance } : {}),
+    });
+  }
+  return out.slice(0, 64);
+}
+
+const MAX_WORKSPACE_BUNDLE_BYTES = 256 * 1024;
+
+export interface SerializeWorkspaceBundleInput {
+  name: string;
+  author?: string;
+  createdAt?: string;
+  layout: WorkspaceLayout;
+  leftHandedMode: boolean;
+  showToolOptionsBar: boolean;
+  showStatusBar: boolean;
+  showDocumentTabs: boolean;
+  showCommandBar: boolean;
+  statusBarModules?: StatusBarModulesConfig;
+  workspaceLocks?: WorkspaceLocks;
+  appearance?: AppearanceConfig;
+}
+
+/**
+ * Serializes a workspace layout + bar configuration (+ optional Appearance preset)
+ * into a portable versioned `.inkworkspace` JSON bundle.
+ */
+export function serializeWorkspaceBundle(input: SerializeWorkspaceBundleInput): string {
+  const safeName =
+    typeof input.name === 'string' && input.name.trim().length > 0
+      ? input.name.trim().slice(0, 64)
+      : 'Custom Workspace';
+  const payload: InkWorkspaceBundleFile = {
+    format: INK_WORKSPACE_FORMAT_ID,
+    version: INK_WORKSPACE_SCHEMA_VERSION,
+    name: safeName,
+    ...(typeof input.author === 'string' && input.author.trim()
+      ? { author: input.author.trim().slice(0, 80) }
+      : {}),
+    createdAt:
+      typeof input.createdAt === 'string' && input.createdAt.trim()
+        ? input.createdAt.trim().slice(0, 64)
+        : new Date().toISOString(),
+    layout: cloneLayout(input.layout),
+    leftHandedMode: Boolean(input.leftHandedMode),
+    showToolOptionsBar: Boolean(input.showToolOptionsBar),
+    showStatusBar: Boolean(input.showStatusBar),
+    showDocumentTabs: Boolean(input.showDocumentTabs),
+    showCommandBar: Boolean(input.showCommandBar),
+    ...(input.statusBarModules
+      ? { statusBarModules: sanitizeStatusBarModules(input.statusBarModules) }
+      : {}),
+    ...(input.workspaceLocks
+      ? { workspaceLocks: sanitizeWorkspaceLocks(input.workspaceLocks) }
+      : {}),
+    ...(input.appearance ? { appearance: sanitizeAppearanceConfig(input.appearance) } : {}),
+  };
+  return JSON.stringify(payload, null, 2);
+}
+
+/**
+ * Parses and strictly validates an `.inkworkspace` JSON bundle without throwing.
+ * Validates bundled Appearance config via `parseThemePreset` so malicious token overrides are rejected.
+ */
+export function parseWorkspaceBundle(rawJson: string): ParseWorkspaceBundleResult {
+  if (typeof rawJson !== 'string' || rawJson.trim().length === 0) {
+    return { ok: false, error: 'Workspace file is empty.' };
+  }
+  if (rawJson.length > MAX_WORKSPACE_BUNDLE_BYTES) {
+    return { ok: false, error: 'Workspace file exceeds maximum allowed size (256 KB).' };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return { ok: false, error: 'Workspace file is not valid JSON.' };
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    return { ok: false, error: 'Workspace file root must be a JSON object.' };
+  }
+
+  const root = parsed as Record<string, unknown>;
+  if (root.format !== INK_WORKSPACE_FORMAT_ID) {
+    return {
+      ok: false,
+      error: `Invalid workspace format identifier. Expected "${INK_WORKSPACE_FORMAT_ID}".`,
+    };
+  }
+  if (root.version !== INK_WORKSPACE_SCHEMA_VERSION) {
+    return {
+      ok: false,
+      error: `Unsupported workspace schema version: ${String(root.version)}. Expected version ${INK_WORKSPACE_SCHEMA_VERSION}.`,
+    };
+  }
+  if (typeof root.name !== 'string' || root.name.trim().length === 0) {
+    return { ok: false, error: 'Workspace file must include a non-empty "name" string.' };
+  }
+
+  const layout = sanitizeLayout(root.layout);
+  if (!layout) {
+    return { ok: false, error: 'Workspace file contains no valid dock or floating panels.' };
+  }
+
+  const warnings: string[] = [];
+  let appearance: AppearanceConfig | undefined;
+  if (root.appearance !== undefined) {
+    if (!root.appearance || typeof root.appearance !== 'object' || Array.isArray(root.appearance)) {
+      return { ok: false, error: 'Bundled "appearance" field must be an object.' };
+    }
+    const themeCheck = parseThemePreset(
+      JSON.stringify({
+        format: INK_THEME_FORMAT_ID,
+        version: INK_THEME_SCHEMA_VERSION,
+        name: root.name.trim(),
+        appearance: root.appearance,
+      })
+    );
+    if (!themeCheck.ok) {
+      return { ok: false, error: `Invalid bundled appearance: ${themeCheck.error}` };
+    }
+    appearance = themeCheck.preset.appearance;
+    warnings.push(...themeCheck.warnings);
+  }
+
+  const bundle: InkWorkspaceBundleFile = {
+    format: INK_WORKSPACE_FORMAT_ID,
+    version: INK_WORKSPACE_SCHEMA_VERSION,
+    name: root.name.trim().slice(0, 64),
+    ...(typeof root.author === 'string' && root.author.trim()
+      ? { author: root.author.trim().slice(0, 80) }
+      : {}),
+    ...(typeof root.createdAt === 'string' && root.createdAt.trim()
+      ? { createdAt: root.createdAt.trim().slice(0, 64) }
+      : {}),
+    layout,
+    leftHandedMode: Boolean(root.leftHandedMode),
+    showToolOptionsBar: Boolean(root.showToolOptionsBar),
+    showStatusBar: typeof root.showStatusBar === 'boolean' ? root.showStatusBar : true,
+    showDocumentTabs: typeof root.showDocumentTabs === 'boolean' ? root.showDocumentTabs : true,
+    showCommandBar: typeof root.showCommandBar === 'boolean' ? root.showCommandBar : true,
+    ...(root.statusBarModules
+      ? { statusBarModules: sanitizeStatusBarModules(root.statusBarModules) }
+      : {}),
+    ...(root.workspaceLocks
+      ? { workspaceLocks: sanitizeWorkspaceLocks(root.workspaceLocks) }
+      : {}),
+    ...(appearance ? { appearance } : {}),
+  };
+
+  return { ok: true, bundle, warnings };
+}
+
 export function createDefaultPersistedWorkspace(): PersistedWorkspaceState {
   return {
     version: 1,
     activePreset: 'default-illustration',
+    activeSavedWorkspaceId: null,
     layout: cloneLayout(DEFAULT_ILLUSTRATION_LAYOUT),
     savedCustomLayout: null,
+    savedWorkspaces: [],
+    leftHandedMode: false,
     quickAccessItems: DEFAULT_QUICK_ACCESS_ITEMS.map((x) => ({ ...x })),
     quickAccessViewMode: 'grid',
     quickBrushPanel: createDefaultQuickBrushPanelState(),
+    focusHud: createDefaultFocusHudConfig(),
     commandBarIds: [...DEFAULT_COMMAND_BAR_IDS],
     showStatusBar: true,
     showDocumentTabs: true,
     showCommandBar: true,
+    showToolOptionsBar: false,
+    statusBarModules: { ...DEFAULT_STATUS_BAR_MODULES },
+    workspaceLocks: { ...DEFAULT_WORKSPACE_LOCKS },
     navigatorPreviewMode: 'color',
     navigatorSplitRatio: DEFAULT_NAVIGATOR_SPLIT_RATIO,
     migratedPanels: [...AUTO_MIGRATED_PANELS],
@@ -1449,12 +2727,7 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     if (!parsed || typeof parsed !== 'object') return fallback;
 
-    const validPresets: WorkspacePresetId[] = [
-      'default-illustration',
-      'manga-studio',
-      'minimalist-tablet',
-      'custom',
-    ];
+    const validPresets: WorkspacePresetId[] = [...BUILT_IN_WORKSPACE_PRESET_IDS, 'custom'];
     const activePreset: WorkspacePresetId = validPresets.includes(parsed.activePreset as WorkspacePresetId)
       ? (parsed.activePreset as WorkspacePresetId)
       : 'default-illustration';
@@ -1479,6 +2752,20 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
       }
     }
 
+    const savedWorkspaces = sanitizeSavedWorkspaces(parsed.savedWorkspaces);
+    const activeSavedWorkspaceId =
+      typeof parsed.activeSavedWorkspaceId === 'string' &&
+      savedWorkspaces.some((ws) => ws.id === parsed.activeSavedWorkspaceId)
+        ? parsed.activeSavedWorkspaceId
+        : null;
+    const leftHandedMode = Boolean(parsed.leftHandedMode);
+    const showToolOptionsBar =
+      typeof parsed.showToolOptionsBar === 'boolean'
+        ? parsed.showToolOptionsBar
+        : activePreset === 'photoshop-studio';
+    const statusBarModules = sanitizeStatusBarModules(parsed.statusBarModules);
+    const workspaceLocks = sanitizeWorkspaceLocks(parsed.workspaceLocks);
+
     const quickAccessItems = sanitizeQuickAccessItems(parsed.quickAccessItems);
     const quickAccessViewMode: QuickAccessViewMode =
       parsed.quickAccessViewMode === 'list' ? 'list' : 'grid';
@@ -1494,6 +2781,17 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
       }
       shouldPersistMigration = true;
     }
+    const focusHud = sanitizeFocusHudConfig(
+      parsed.focusHud,
+      quickBrushPanel.keepVisibleWhenPalettesHidden
+    );
+    // Keep QuickBrushPanel flag synced with persisted focusHud
+    if (quickBrushPanel.keepVisibleWhenPalettesHidden !== focusHud.keepQuickBrushPanel) {
+      quickBrushPanel = {
+        ...quickBrushPanel,
+        keepVisibleWhenPalettesHidden: focusHud.keepQuickBrushPanel,
+      };
+    }
     const commandBarIds = sanitizeCommandBarIds(parsed.commandBarIds);
     const navigatorPreviewMode: NavigatorPreviewMode =
       parsed.navigatorPreviewMode === 'bw' || parsed.navigatorPreviewMode === 'split'
@@ -1507,15 +2805,22 @@ export function loadWorkspaceState(): PersistedWorkspaceState {
     const result: PersistedWorkspaceState = {
       version: 1,
       activePreset,
+      activeSavedWorkspaceId,
       layout,
       savedCustomLayout,
+      savedWorkspaces,
+      leftHandedMode,
       quickAccessItems,
       quickAccessViewMode,
       quickBrushPanel,
+      focusHud,
       commandBarIds,
       showStatusBar: typeof parsed.showStatusBar === 'boolean' ? parsed.showStatusBar : true,
       showDocumentTabs: typeof parsed.showDocumentTabs === 'boolean' ? parsed.showDocumentTabs : true,
       showCommandBar: typeof parsed.showCommandBar === 'boolean' ? parsed.showCommandBar : true,
+      showToolOptionsBar,
+      statusBarModules,
+      workspaceLocks,
       navigatorPreviewMode,
       navigatorSplitRatio,
       migratedPanels: Array.from(existingMigrated),

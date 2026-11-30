@@ -49,13 +49,28 @@ const CODE_BRUSH_ASSET_DATA: u8 = 0x07;
 const CODE_BRUSH_ASSET_REQUEST: u8 = 0x08;
 const CODE_LAYER_MASK_DATA: u8 = 0x09;
 const CODE_CAMERA_SYNC: u8 = 0x0a;
+const CODE_BRUSH_PROFILE_DATA: u8 = 0x0b;
+const CODE_BRUSH_PROFILE_REQUEST: u8 = 0x0c;
+const CODE_STROKE_CHUNK_V2: u8 = 0x0d;
+const CODE_PING: u8 = 0x0e;
+const CODE_PONG: u8 = 0x0f;
+
+const STROKE_START_BINARY_VERSION: u8 = 0x02;
+const PING_PAYLOAD_BYTES: usize = 12;
 
 const MAX_CHAT_MESSAGE_CHARS: usize = 1000;
 
 const TILE_CODEC_EMPTY: u8 = 0;
 const TILE_CODEC_RAW: u8 = 1;
 const TILE_CODEC_LZ4: u8 = 2;
+const TILE_CODEC_SOLID: u8 = 3;
+const TILE_CODEC_SUBRECT_LZ4: u8 = 4;
 const TILE_PACKET_HEADER_BYTES: usize = 14;
+const TILE_SUBRECT_HEADER_BYTES: usize = 6;
+const TILE_SIZE_PX: i64 = 256;
+const TILE_BYTES_1BIT: usize = 8192;
+const TILE_BYTES_8BIT: usize = 65536;
+const TILE_BYTES_32BIT: usize = 262144;
 const MAX_TILE_COORD: i32 = 4096;
 
 const MASK_FLAG_FULL_REPLACE: u8 = 0x01;
@@ -66,10 +81,19 @@ const MAX_SYNC_LAYERS: usize = 512;
 const MAX_SYNC_VECTOR_STROKES: usize = 20_000;
 const MAX_OP_LOG_ENTRIES: usize = 4096;
 const MAX_OP_LOG_BYTES: usize = 64 * 1024 * 1024; // 64 MB
+const OP_LOG_COMPACT_STALE_THRESHOLD: usize = 32;
 const MAX_STORED_TILES: usize = 16_384;
 const MAX_TILE_STORE_BYTES: usize = 256 * 1024 * 1024; // 256 MB
+const MAX_TILE_TOMBSTONES: usize = 4096;
 const MAX_MASK_PACKETS_PER_LAYER: usize = 128;
 const MAX_MASK_STORE_BYTES: usize = 32 * 1024 * 1024; // 32 MB
+const MAX_BRUSH_ASSET_BYTES: usize = 2 * 1024 * 1024; // 2 MB per brush asset
+const MAX_BRUSH_ASSET_CACHE_ENTRIES: usize = 256;
+const MAX_BRUSH_ASSET_CACHE_BYTES: usize = 64 * 1024 * 1024; // 64 MB
+const MAX_BRUSH_PROFILE_BYTES: usize = 256 * 1024; // 256 KB per brush profile
+const MAX_BRUSH_PROFILE_CACHE_ENTRIES: usize = 256;
+const MAX_BRUSH_PROFILE_CACHE_BYTES: usize = 8 * 1024 * 1024; // 8 MB
+const MAX_SYNC_RESYNC_RETRIES: usize = 2;
 
 // Per-client message and bandwidth token bucket limits.
 // Burst headroom accommodates progressive tile streaming on room join.
@@ -92,9 +116,32 @@ const MAX_CLOUDFLARED_BYTES: u64 = 100 * 1024 * 1024; // 100 MB ceiling
 
 static NEXT_CLIENT_ID: AtomicUsize = AtomicUsize::new(1);
 
+#[derive(Clone, Debug)]
+enum OutboundFrame {
+    Text(Arc<String>),
+    Binary(Arc<Vec<u8>>),
+    Ping,
+    Pong(Vec<u8>),
+}
+
+impl OutboundFrame {
+    fn into_ws_message(self) -> Message {
+        match self {
+            OutboundFrame::Text(s) => {
+                Message::Text(Arc::try_unwrap(s).unwrap_or_else(|arc| (*arc).clone()))
+            }
+            OutboundFrame::Binary(b) => {
+                Message::Binary(Arc::try_unwrap(b).unwrap_or_else(|arc| (*arc).clone()))
+            }
+            OutboundFrame::Ping => Message::Ping(Vec::new()),
+            OutboundFrame::Pong(payload) => Message::Pong(payload),
+        }
+    }
+}
+
 #[derive(Clone)]
 struct ClientHandle {
-    tx: mpsc::Sender<Message>,
+    tx: mpsc::Sender<OutboundFrame>,
     kick: Arc<Notify>,
     /// False while a full snapshot / catch-up sync is in flight so live
     /// broadcasts never interleave out of order before the snapshot lands.
@@ -158,10 +205,10 @@ impl OpPayload {
         }
     }
 
-    fn to_message(&self) -> Message {
+    fn to_outbound_frame(&self) -> OutboundFrame {
         match self {
-            OpPayload::Text(s) => Message::Text((**s).clone()),
-            OpPayload::Binary(b) => Message::Binary((**b).clone()),
+            OpPayload::Text(s) => OutboundFrame::Text(Arc::clone(s)),
+            OpPayload::Binary(b) => OutboundFrame::Binary(Arc::clone(b)),
         }
     }
 }
@@ -170,7 +217,110 @@ impl OpPayload {
 struct OpLogEntry {
     seq: u64,
     sender_client_id: Option<usize>,
+    tile_key: Option<TileKey>,
     payload: OpPayload,
+}
+
+#[derive(Clone)]
+struct StoredMaskPacket {
+    seq: u64,
+    packet: Arc<Vec<u8>>,
+}
+
+struct BrushAssetCacheEntry {
+    packet: Arc<Vec<u8>>,
+    last_used: u64,
+}
+
+struct BrushAssetCache {
+    entries: HashMap<String, BrushAssetCacheEntry>,
+    total_bytes: usize,
+    clock: u64,
+    max_entries: usize,
+    max_bytes: usize,
+}
+
+impl BrushAssetCache {
+    fn new(max_entries: usize, max_bytes: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            total_bytes: 0,
+            clock: 0,
+            max_entries,
+            max_bytes,
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.clock = self.clock.saturating_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, hash: &str) -> Option<Arc<Vec<u8>>> {
+        if !self.entries.contains_key(hash) {
+            return None;
+        }
+        let tick = self.next_tick();
+        if let Some(entry) = self.entries.get_mut(hash) {
+            entry.last_used = tick;
+            return Some(Arc::clone(&entry.packet));
+        }
+        None
+    }
+
+    fn insert(&mut self, hash: String, packet: Arc<Vec<u8>>) {
+        let pkt_len = packet.len();
+        if pkt_len > self.max_bytes || self.max_entries == 0 {
+            return;
+        }
+        let tick = self.next_tick();
+        if let Some(existing) = self.entries.get_mut(&hash) {
+            let old_len = existing.packet.len();
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub(old_len)
+                .saturating_add(pkt_len);
+            existing.packet = packet;
+            existing.last_used = tick;
+            return;
+        }
+
+        while !self.entries.is_empty()
+            && (self.entries.len() >= self.max_entries
+                || self.total_bytes.saturating_add(pkt_len) > self.max_bytes)
+        {
+            let Some(lru_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&lru_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.packet.len());
+            }
+        }
+
+        self.total_bytes = self.total_bytes.saturating_add(pkt_len);
+        self.entries.insert(
+            hash,
+            BrushAssetCacheEntry {
+                packet,
+                last_used: tick,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    #[cfg(test)]
+    fn total_bytes(&self) -> usize {
+        self.total_bytes
+    }
 }
 
 #[derive(Clone)]
@@ -200,8 +350,16 @@ impl Default for DocumentSnapshot {
 
 struct SnapshotSyncPlan {
     snapshot_seq: u64,
-    join_accepted: Option<String>,
-    doc_sync_response: String,
+    target_peer_id: String,
+    join_accepted: Option<Arc<String>>,
+    doc_sync_response: Arc<String>,
+    tiles: Vec<Arc<Vec<u8>>>,
+    masks: Vec<Arc<Vec<u8>>>,
+}
+
+struct DeltaResyncSnapshot {
+    snapshot_seq: u64,
+    doc_sync_response: Arc<String>,
     tiles: Vec<Arc<Vec<u8>>>,
     masks: Vec<Arc<Vec<u8>>>,
 }
@@ -209,7 +367,8 @@ struct SnapshotSyncPlan {
 enum SyncPlan {
     Full(SnapshotSyncPlan),
     Incremental {
-        join_accepted: Option<String>,
+        target_peer_id: String,
+        join_accepted: Option<Arc<String>>,
         since_seq: u64,
     },
 }
@@ -237,10 +396,19 @@ struct RoomState {
     doc: DocumentSnapshot,
     tiles: HashMap<TileKey, Arc<Vec<u8>>>,
     tile_store_bytes: usize,
-    masks: HashMap<String, Vec<Arc<Vec<u8>>>>,
+    /// Authoritative latest `seq` per `TileKey` (both live tiles and tombstones) used for op_log compaction and delta resync.
+    tile_latest_seq: HashMap<TileKey, u64>,
+    /// Bounded recent empty-tile tombstones keyed by `TileKey` so delta resync communicates deletions after `cursor_seq`.
+    tile_tombstones: HashMap<TileKey, (u64, Arc<Vec<u8>>)>,
+    masks: HashMap<String, Vec<StoredMaskPacket>>,
     mask_store_bytes: usize,
+    /// Dedicated bounded LRU cache for content-addressed `CODE_BRUSH_ASSET_DATA` packets (kept out of `op_log`).
+    brush_assets: BrushAssetCache,
+    /// Dedicated bounded LRU cache for content-addressed `CODE_BRUSH_PROFILE_DATA` packets (kept out of `op_log`).
+    brush_profiles: BrushAssetCache,
     op_log: VecDeque<OpLogEntry>,
     op_log_bytes: usize,
+    stale_op_log_entries: usize,
     /// Highest `seq` evicted from `op_log` or replaced by a full document seed.
     /// Incremental replay from `since_seq` is safe iff `since_seq >= op_log_floor && since_seq <= seq`.
     op_log_floor: u64,
@@ -260,10 +428,21 @@ impl RoomState {
             doc: DocumentSnapshot::default(),
             tiles: HashMap::new(),
             tile_store_bytes: 0,
+            tile_latest_seq: HashMap::new(),
+            tile_tombstones: HashMap::new(),
             masks: HashMap::new(),
             mask_store_bytes: 0,
+            brush_assets: BrushAssetCache::new(
+                MAX_BRUSH_ASSET_CACHE_ENTRIES,
+                MAX_BRUSH_ASSET_CACHE_BYTES,
+            ),
+            brush_profiles: BrushAssetCache::new(
+                MAX_BRUSH_PROFILE_CACHE_ENTRIES,
+                MAX_BRUSH_PROFILE_CACHE_BYTES,
+            ),
             op_log: VecDeque::new(),
             op_log_bytes: 0,
+            stale_op_log_entries: 0,
             op_log_floor: 0,
         }
     }
@@ -289,9 +468,9 @@ impl RoomState {
         self.peers.get(&client_id).map(|p| p.id.as_str())
     }
 
-    fn send_direct(&self, client_id: usize, msg: Message) {
+    fn send_direct(&self, client_id: usize, frame: OutboundFrame) {
         if let Some(c) = self.clients.get(&client_id) {
-            let _ = c.tx.try_send(msg);
+            let _ = c.tx.try_send(frame);
         }
     }
 
@@ -304,7 +483,7 @@ impl RoomState {
         if let Some(pid) = target_peer_id {
             payload["targetPeerId"] = serde_json::Value::String(pid.to_string());
         }
-        self.send_direct(client_id, Message::Text(payload.to_string()));
+        self.send_direct(client_id, OutboundFrame::Text(Arc::new(payload.to_string())));
     }
 
     fn can_mutate_canvas(&self, client_id: usize) -> Result<(), (&'static str, &'static str)> {
@@ -453,8 +632,8 @@ impl RoomState {
                 "clearedFields": ["reservedByPeerId", "reservedByPeerName"],
             });
             let text = Arc::new(upd.to_string());
-            self.push_op_log(seq, None, OpPayload::Text(Arc::clone(&text)));
-            self.broadcast_live(None, Message::Text((*text).clone()));
+            self.push_op_log(seq, None, None, OpPayload::Text(Arc::clone(&text)));
+            self.broadcast_live(None, OutboundFrame::Text(text), false);
         }
     }
 
@@ -480,14 +659,74 @@ impl RoomState {
         self.seq
     }
 
-    fn push_op_log(&mut self, seq: u64, sender_client_id: Option<usize>, payload: OpPayload) {
+    #[inline]
+    fn is_op_entry_stale(&self, entry: &OpLogEntry) -> bool {
+        let Some(ref key) = entry.tile_key else {
+            return false;
+        };
+        self.tile_latest_seq
+            .get(key)
+            .map_or(false, |&latest| entry.seq < latest)
+    }
+
+    fn compact_op_log(&mut self) {
+        if self.op_log.is_empty() {
+            self.stale_op_log_entries = 0;
+            return;
+        }
+        let mut new_bytes = 0usize;
+        let tile_latest = &self.tile_latest_seq;
+        self.op_log.retain(|entry| {
+            let stale = entry
+                .tile_key
+                .as_ref()
+                .and_then(|k| tile_latest.get(k))
+                .map_or(false, |&latest| entry.seq < latest);
+            if stale {
+                false
+            } else {
+                new_bytes = new_bytes.saturating_add(entry.payload.byte_len());
+                true
+            }
+        });
+        self.op_log_bytes = new_bytes;
+        self.stale_op_log_entries = 0;
+    }
+
+    fn push_op_log(
+        &mut self,
+        seq: u64,
+        sender_client_id: Option<usize>,
+        tile_key: Option<TileKey>,
+        payload: OpPayload,
+    ) {
+        if let Some(ref key) = tile_key {
+            if let Some(prev_seq) = self.tile_latest_seq.insert(key.clone(), seq) {
+                if prev_seq > self.op_log_floor {
+                    self.stale_op_log_entries = self.stale_op_log_entries.saturating_add(1);
+                }
+            }
+        }
+
         let size = payload.byte_len();
         if size > MAX_OP_LOG_BYTES {
             self.op_log.clear();
             self.op_log_bytes = 0;
+            self.stale_op_log_entries = 0;
             self.op_log_floor = seq;
             return;
         }
+
+        let needs_room = self.op_log.len() >= MAX_OP_LOG_ENTRIES
+            || self.op_log_bytes.saturating_add(size) > MAX_OP_LOG_BYTES;
+        if self.stale_op_log_entries > 0
+            && (needs_room
+                || self.stale_op_log_entries >= OP_LOG_COMPACT_STALE_THRESHOLD
+                || self.op_log.len() <= 256)
+        {
+            self.compact_op_log();
+        }
+
         while !self.op_log.is_empty()
             && (self.op_log.len() >= MAX_OP_LOG_ENTRIES
                 || self.op_log_bytes.saturating_add(size) > MAX_OP_LOG_BYTES)
@@ -495,23 +734,56 @@ impl RoomState {
             if let Some(evicted) = self.op_log.pop_front() {
                 self.op_log_bytes = self.op_log_bytes.saturating_sub(evicted.payload.byte_len());
                 self.op_log_floor = self.op_log_floor.max(evicted.seq);
+                if let Some(ref key) = evicted.tile_key {
+                    if !self.tiles.contains_key(key)
+                        && !self.tile_tombstones.contains_key(key)
+                        && self.tile_latest_seq.get(key) == Some(&evicted.seq)
+                    {
+                        self.tile_latest_seq.remove(key);
+                    }
+                }
             }
         }
         self.op_log_bytes = self.op_log_bytes.saturating_add(size);
         self.op_log.push_back(OpLogEntry {
             seq,
             sender_client_id,
+            tile_key,
             payload,
         });
     }
 
-    fn broadcast_live(&mut self, sender_id: Option<usize>, msg: Message) {
+    fn broadcast_live(
+        &mut self,
+        sender_id: Option<usize>,
+        frame: OutboundFrame,
+        ephemeral: bool,
+    ) {
         let mut slow_ids: Vec<usize> = Vec::new();
         for (&id, peer) in self.clients.iter() {
             if Some(id) == sender_id || !peer.live {
                 continue;
             }
-            if peer.tx.try_send(msg.clone()).is_err() {
+            if peer.tx.is_closed() {
+                slow_ids.push(id);
+                continue;
+            }
+            if ephemeral {
+                let max_cap = peer.tx.max_capacity();
+                let avail = peer.tx.capacity();
+                let used = max_cap.saturating_sub(avail);
+                let soft_limit = ((max_cap * 3) / 4).max(1);
+                if used >= soft_limit {
+                    continue;
+                }
+                match peer.tx.try_send(frame.clone()) {
+                    Ok(()) => {}
+                    Err(mpsc::error::TrySendError::Full(_)) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => {
+                        slow_ids.push(id);
+                    }
+                }
+            } else if peer.tx.try_send(frame.clone()).is_err() {
                 slow_ids.push(id);
             }
         }
@@ -533,11 +805,13 @@ impl RoomState {
             }
         });
         self.tile_store_bytes = self.tile_store_bytes.saturating_sub(freed);
+        self.tile_latest_seq.retain(|k, _| k.layer_id != layer_id);
+        self.tile_tombstones.retain(|k, _| k.layer_id != layer_id);
     }
 
     fn prune_layer_masks(&mut self, layer_id: &str) {
         if let Some(removed) = self.masks.remove(layer_id) {
-            let freed: usize = removed.iter().map(|p| p.len()).sum();
+            let freed: usize = removed.iter().map(|p| p.packet.len()).sum();
             self.mask_store_bytes = self.mask_store_bytes.saturating_sub(freed);
         }
     }
@@ -567,13 +841,18 @@ impl RoomState {
             }
         });
         self.tile_store_bytes = self.tile_store_bytes.saturating_sub(freed_tiles);
+        self.tile_latest_seq
+            .retain(|k, _| live_ids.contains(k.layer_id.as_str()));
+        self.tile_tombstones
+            .retain(|k, _| live_ids.contains(k.layer_id.as_str()));
 
         let mut freed_masks = 0usize;
         self.masks.retain(|lid, packets| {
             if live_ids.contains(lid.as_str()) && masked_ids.contains(lid.as_str()) {
                 true
             } else {
-                freed_masks = freed_masks.saturating_add(packets.iter().map(|p| p.len()).sum::<usize>());
+                freed_masks = freed_masks
+                    .saturating_add(packets.iter().map(|p| p.packet.len()).sum::<usize>());
                 false
             }
         });
@@ -668,8 +947,8 @@ impl RoomState {
             "insertIndex": 0,
         });
         let text = Arc::new(layer_add.to_string());
-        self.push_op_log(seq, Some(client_id), OpPayload::Text(Arc::clone(&text)));
-        self.broadcast_live(Some(client_id), Message::Text((*text).clone()));
+        self.push_op_log(seq, Some(client_id), None, OpPayload::Text(Arc::clone(&text)));
+        self.broadcast_live(Some(client_id), OutboundFrame::Text(text), false);
 
         Some(layer_id)
     }
@@ -682,7 +961,7 @@ impl RoomState {
         assigned_role: PeerRole,
         is_reconnect: bool,
         seq: u64,
-    ) -> String {
+    ) -> Arc<String> {
         let other_peers: Vec<serde_json::Value> = self
             .peers
             .values()
@@ -690,21 +969,170 @@ impl RoomState {
             .map(|p| serde_json::Value::Object(p.raw.clone()))
             .collect();
         let host_id = self.host_peer_id.clone().unwrap_or_default();
-        serde_json::json!({
-            "type": "JOIN_ACCEPTED",
-            "seq": seq,
-            "serverSeq": seq,
+        Arc::new(
+            serde_json::json!({
+                "type": "JOIN_ACCEPTED",
+                "seq": seq,
+                "serverSeq": seq,
+                "targetPeerId": target_peer_id,
+                "roomName": self.room_name,
+                "peers": other_peers,
+                "hostId": host_id,
+                "docDimensions": self.doc.dimensions,
+                "colorMode": self.doc.color_mode,
+                "assignedLayerId": assigned_layer_id,
+                "assignedRole": assigned_role.as_str(),
+                "isReconnect": is_reconnect,
+            })
+            .to_string(),
+        )
+    }
+
+    fn compute_layer_sync_priorities(&self) -> HashMap<String, (u8, usize)> {
+        let meta: HashMap<&str, (bool, Option<&str>)> = self
+            .doc
+            .layers
+            .iter()
+            .filter_map(|l| {
+                let id = layer_id_of(l)?;
+                let visible = l.get("visible").and_then(|v| v.as_bool()).unwrap_or(true);
+                let parent_id = l
+                    .get("parentId")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty());
+                Some((id, (visible, parent_id)))
+            })
+            .collect();
+
+        let mut priorities = HashMap::with_capacity(self.doc.layers.len());
+        for (idx, layer) in self.doc.layers.iter().enumerate() {
+            let Some(id) = layer_id_of(layer) else {
+                continue;
+            };
+            let mut effectively_visible = true;
+            let mut cur = Some(id);
+            let mut hops = 0usize;
+            while let Some(cid) = cur {
+                if hops > self.doc.layers.len() {
+                    break;
+                }
+                hops += 1;
+                if let Some(&(vis, parent)) = meta.get(cid) {
+                    if !vis {
+                        effectively_visible = false;
+                        break;
+                    }
+                    cur = parent;
+                } else {
+                    break;
+                }
+            }
+            // Tier 0: effectively visible layers in top-to-bottom stack order
+            // Tier 1: hidden layers (directly hidden or inside a hidden folder)
+            let tier = if effectively_visible { 0u8 } else { 1u8 };
+            priorities.insert(id.to_string(), (tier, idx));
+        }
+        priorities
+    }
+
+    fn canvas_center_x2_y2(&self) -> (i64, i64) {
+        let w = self
+            .doc
+            .dimensions
+            .get("width")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite() && *v >= 1.0)
+            .unwrap_or(1920.0)
+            .round() as i64;
+        let h = self
+            .doc
+            .dimensions
+            .get("height")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite() && *v >= 1.0)
+            .unwrap_or(1080.0)
+            .round() as i64;
+        (w, h)
+    }
+
+    fn sort_tiles_by_priority<'a>(
+        &self,
+        tile_entries: &mut [(&'a TileKey, &'a Arc<Vec<u8>>)],
+        layer_priorities: &HashMap<String, (u8, usize)>,
+    ) {
+        let (center_x2, center_y2) = self.canvas_center_x2_y2();
+        tile_entries.sort_by(|(ka, _), (kb, _)| {
+            let (tier_a, stack_a) = layer_priorities
+                .get(&ka.layer_id)
+                .copied()
+                .unwrap_or((2, usize::MAX));
+            let (tier_b, stack_b) = layer_priorities
+                .get(&kb.layer_id)
+                .copied()
+                .unwrap_or((2, usize::MAX));
+
+            let dist_sq = |k: &TileKey| -> i64 {
+                let cx2 = (k.tile_x as i64)
+                    .saturating_mul(2 * TILE_SIZE_PX)
+                    .saturating_add(TILE_SIZE_PX);
+                let cy2 = (k.tile_y as i64)
+                    .saturating_mul(2 * TILE_SIZE_PX)
+                    .saturating_add(TILE_SIZE_PX);
+                let dx = cx2.saturating_sub(center_x2);
+                let dy = cy2.saturating_sub(center_y2);
+                dx.saturating_mul(dx).saturating_add(dy.saturating_mul(dy))
+            };
+
+            (
+                tier_a,
+                stack_a,
+                dist_sq(ka),
+                ka.tile_y,
+                ka.tile_x,
+                ka.layer_id.as_str(),
+            )
+                .cmp(&(
+                    tier_b,
+                    stack_b,
+                    dist_sq(kb),
+                    kb.tile_y,
+                    kb.tile_x,
+                    kb.layer_id.as_str(),
+                ))
+        });
+    }
+
+    fn build_doc_sync_response_json(
+        &self,
+        target_peer_id: &str,
+        assigned_layer_id: Option<&str>,
+        snapshot_seq: u64,
+        is_delta_resync: bool,
+    ) -> Arc<String> {
+        let layers_json: Vec<serde_json::Value> = self
+            .doc
+            .layers
+            .iter()
+            .cloned()
+            .map(serde_json::Value::Object)
+            .collect();
+        let mut payload = serde_json::json!({
+            "type": "DOC_SYNC_RESPONSE",
+            "seq": snapshot_seq,
             "targetPeerId": target_peer_id,
             "roomName": self.room_name,
-            "peers": other_peers,
-            "hostId": host_id,
-            "docDimensions": self.doc.dimensions,
-            "colorMode": self.doc.color_mode,
             "assignedLayerId": assigned_layer_id,
-            "assignedRole": assigned_role.as_str(),
-            "isReconnect": is_reconnect,
-        })
-        .to_string()
+            "dimensions": self.doc.dimensions,
+            "colorMode": self.doc.color_mode,
+            "layers": layers_json,
+            "perspectiveRuler": self.doc.perspective_ruler,
+            "straightRuler": self.doc.straight_ruler,
+            "animationTimeline": self.doc.animation_timeline,
+        });
+        if is_delta_resync {
+            payload["isDeltaResync"] = serde_json::Value::Bool(true);
+        }
+        Arc::new(payload.to_string())
     }
 
     fn build_full_sync_plan(
@@ -735,51 +1163,104 @@ impl RoomState {
             None
         };
 
-        let layers_json: Vec<serde_json::Value> = self
-            .doc
-            .layers
-            .iter()
-            .cloned()
-            .map(serde_json::Value::Object)
-            .collect();
-        let doc_sync_response = serde_json::json!({
-            "type": "DOC_SYNC_RESPONSE",
-            "seq": snapshot_seq,
-            "targetPeerId": target_peer_id,
-            "roomName": self.room_name,
-            "assignedLayerId": assigned_layer_id,
-            "dimensions": self.doc.dimensions,
-            "colorMode": self.doc.color_mode,
-            "layers": layers_json,
-            "perspectiveRuler": self.doc.perspective_ruler,
-            "straightRuler": self.doc.straight_ruler,
-            "animationTimeline": self.doc.animation_timeline,
-        })
-        .to_string();
+        let doc_sync_response = self.build_doc_sync_response_json(
+            target_peer_id,
+            assigned_layer_id.as_deref(),
+            snapshot_seq,
+            false,
+        );
+
+        let layer_priorities = self.compute_layer_sync_priorities();
 
         let mut tile_entries: Vec<(&TileKey, &Arc<Vec<u8>>)> = self.tiles.iter().collect();
-        tile_entries.sort_by(|(ka, _), (kb, _)| ka.cmp(kb));
+        self.sort_tiles_by_priority(&mut tile_entries, &layer_priorities);
         let tiles: Vec<Arc<Vec<u8>>> = tile_entries
             .into_iter()
             .map(|(_, v)| Arc::clone(v))
             .collect();
 
-        let mut mask_entries: Vec<(&String, &Vec<Arc<Vec<u8>>>)> = self.masks.iter().collect();
-        mask_entries.sort_by(|(ka, _), (kb, _)| ka.cmp(kb));
+        let mut mask_entries: Vec<(&String, &Vec<StoredMaskPacket>)> = self.masks.iter().collect();
+        mask_entries.sort_by(|(ka, _), (kb, _)| {
+            let pa = layer_priorities
+                .get(ka.as_str())
+                .copied()
+                .unwrap_or((2, usize::MAX));
+            let pb = layer_priorities
+                .get(kb.as_str())
+                .copied()
+                .unwrap_or((2, usize::MAX));
+            (pa, ka.as_str()).cmp(&(pb, kb.as_str()))
+        });
         let mut masks = Vec::new();
         for (_, pkts) in mask_entries {
-            for pkt in pkts {
-                masks.push(Arc::clone(pkt));
+            for entry in pkts {
+                masks.push(Arc::clone(&entry.packet));
             }
         }
 
         SyncPlan::Full(SnapshotSyncPlan {
             snapshot_seq,
+            target_peer_id: target_peer_id.to_string(),
             join_accepted,
             doc_sync_response,
             tiles,
             masks,
         })
+    }
+
+    fn build_delta_resync_snapshot(
+        &self,
+        target_peer_id: &str,
+        since_seq: u64,
+    ) -> DeltaResyncSnapshot {
+        let snapshot_seq = self.seq;
+        let doc_sync_response =
+            self.build_doc_sync_response_json(target_peer_id, None, snapshot_seq, true);
+        let layer_priorities = self.compute_layer_sync_priorities();
+
+        let mut tile_entries: Vec<(&TileKey, &Arc<Vec<u8>>)> = self
+            .tiles
+            .iter()
+            .filter(|(k, _)| self.tile_latest_seq.get(*k).copied().unwrap_or(0) > since_seq)
+            .collect();
+        for (k, (tomb_seq, pkt)) in &self.tile_tombstones {
+            if *tomb_seq > since_seq && !self.tiles.contains_key(k) {
+                tile_entries.push((k, pkt));
+            }
+        }
+        self.sort_tiles_by_priority(&mut tile_entries, &layer_priorities);
+        let tiles: Vec<Arc<Vec<u8>>> = tile_entries
+            .into_iter()
+            .map(|(_, v)| Arc::clone(v))
+            .collect();
+
+        let mut mask_entries: Vec<(&String, &Vec<StoredMaskPacket>)> = self.masks.iter().collect();
+        mask_entries.sort_by(|(ka, _), (kb, _)| {
+            let pa = layer_priorities
+                .get(ka.as_str())
+                .copied()
+                .unwrap_or((2, usize::MAX));
+            let pb = layer_priorities
+                .get(kb.as_str())
+                .copied()
+                .unwrap_or((2, usize::MAX));
+            (pa, ka.as_str()).cmp(&(pb, kb.as_str()))
+        });
+        let mut masks = Vec::new();
+        for (_, pkts) in mask_entries {
+            for entry in pkts {
+                if entry.seq > since_seq {
+                    masks.push(Arc::clone(&entry.packet));
+                }
+            }
+        }
+
+        DeltaResyncSnapshot {
+            snapshot_seq,
+            doc_sync_response,
+            tiles,
+            masks,
+        }
     }
 
     fn apply_layer_add(&mut self, obj: &serde_json::Map<String, serde_json::Value>) {
@@ -999,8 +1480,9 @@ impl RoomState {
                                     c.sync_in_progress = true;
                                 }
                                 return HandleTextOutcome::StartSync {
-                                    peer_id: Some(peer.id),
+                                    peer_id: Some(peer.id.clone()),
                                     plan: SyncPlan::Incremental {
+                                        target_peer_id: peer.id,
                                         join_accepted: None,
                                         since_seq: s,
                                     },
@@ -1049,9 +1531,10 @@ impl RoomState {
                     self.push_op_log(
                         join_seq,
                         Some(client_id),
+                        None,
                         OpPayload::Text(Arc::clone(&pj_text)),
                     );
-                    self.broadcast_live(Some(client_id), Message::Text((*pj_text).clone()));
+                    self.broadcast_live(Some(client_id), OutboundFrame::Text(pj_text), false);
 
                     // Incremental catch-up by seq on reconnect when op_log still covers since_seq
                     if is_reconnect {
@@ -1070,8 +1553,9 @@ impl RoomState {
                                     c.sync_in_progress = true;
                                 }
                                 return HandleTextOutcome::StartSync {
-                                    peer_id: Some(peer.id),
+                                    peer_id: Some(peer.id.clone()),
                                     plan: SyncPlan::Incremental {
+                                        target_peer_id: peer.id,
                                         join_accepted: Some(join_acc),
                                         since_seq: s,
                                     },
@@ -1096,8 +1580,8 @@ impl RoomState {
                 // Fallback when host has not yet seeded the server snapshot
                 let seq = self.next_seq();
                 obj.insert("seq".to_string(), serde_json::Value::from(seq));
-                let text = serde_json::Value::Object(obj).to_string();
-                self.broadcast_live(Some(client_id), Message::Text(text));
+                let text = Arc::new(serde_json::Value::Object(obj).to_string());
+                self.broadcast_live(Some(client_id), OutboundFrame::Text(text), false);
                 HandleTextOutcome::PeerRegistered(peer.id)
             }
 
@@ -1111,6 +1595,12 @@ impl RoomState {
                         return HandleTextOutcome::None;
                     }
 
+                    let target_peer_id = obj
+                        .get("targetPeerId")
+                        .and_then(value_to_peer_id)
+                        .or_else(|| self.peers.get(&client_id).map(|p| p.id.clone()))
+                        .unwrap_or_default();
+
                     if let Some(since_seq) = obj.get("sinceSeq").and_then(|v| v.as_u64()) {
                         if since_seq >= self.op_log_floor && since_seq <= self.seq {
                             if let Some(c) = self.clients.get_mut(&client_id) {
@@ -1120,6 +1610,7 @@ impl RoomState {
                             return HandleTextOutcome::StartSync {
                                 peer_id: None,
                                 plan: SyncPlan::Incremental {
+                                    target_peer_id,
                                     join_accepted: None,
                                     since_seq,
                                 },
@@ -1127,11 +1618,6 @@ impl RoomState {
                         }
                     }
 
-                    let target_peer_id = obj
-                        .get("targetPeerId")
-                        .and_then(value_to_peer_id)
-                        .or_else(|| self.peers.get(&client_id).map(|p| p.id.clone()))
-                        .unwrap_or_default();
                     let plan = self.build_full_sync_plan(
                         client_id,
                         &target_peer_id,
@@ -1148,8 +1634,8 @@ impl RoomState {
                 // Fallback relay when server snapshot is not initialized
                 let seq = self.next_seq();
                 obj.insert("seq".to_string(), serde_json::Value::from(seq));
-                let text = serde_json::Value::Object(obj).to_string();
-                self.broadcast_live(Some(client_id), Message::Text(text));
+                let text = Arc::new(serde_json::Value::Object(obj).to_string());
+                self.broadcast_live(Some(client_id), OutboundFrame::Text(text), false);
                 HandleTextOutcome::None
             }
 
@@ -1294,6 +1780,7 @@ impl RoomState {
                         // Snapshot replaces prior baseline; clients behind `seq` need full sync
                         self.op_log.clear();
                         self.op_log_bytes = 0;
+                        self.stale_op_log_entries = 0;
                         self.op_log_floor = seq;
                     }
                     return HandleTextOutcome::None;
@@ -1309,8 +1796,8 @@ impl RoomState {
                     self.op_log_floor = self.op_log_floor.max(seq);
                 }
                 obj.insert("seq".to_string(), serde_json::Value::from(seq));
-                let text = serde_json::Value::Object(obj).to_string();
-                self.broadcast_live(Some(client_id), Message::Text(text));
+                let text = Arc::new(serde_json::Value::Object(obj).to_string());
+                self.broadcast_live(Some(client_id), OutboundFrame::Text(text), false);
                 HandleTextOutcome::None
             }
 
@@ -1696,15 +2183,89 @@ impl RoomState {
             }
 
             // Ephemeral read-only collaboration events (allowed for Host, Editor, and Viewer)
-            "CURSOR_MOVE" | "CANVAS_PING" | "CAMERA_SYNC_REQUEST" | "BRUSH_REQUEST"
-            | "BRUSH_SHARE" => {
-                if !self.peers.contains_key(&client_id)
-                    && msg_type != "CURSOR_MOVE"
-                    && msg_type != "CANVAS_PING"
-                {
+            "CURSOR_MOVE" | "CANVAS_PING" => {
+                self.commit_and_broadcast_text_ex(client_id, obj, false, true);
+                HandleTextOutcome::None
+            }
+
+            "CAMERA_SYNC_REQUEST" | "BRUSH_REQUEST" | "BRUSH_SHARE" => {
+                if !self.peers.contains_key(&client_id) {
                     return HandleTextOutcome::None;
                 }
-                self.commit_and_broadcast_text(client_id, obj, false);
+                self.commit_and_broadcast_text_ex(client_id, obj, false, false);
+                HandleTextOutcome::None
+            }
+
+            "STATE_CHECKSUM_AUDIT" => {
+                if !self.is_host_client(client_id) {
+                    return HandleTextOutcome::None;
+                }
+                self.commit_and_broadcast_text_ex(client_id, obj, false, false);
+                HandleTextOutcome::None
+            }
+
+            "TILE_RESYNC_REQUEST" => {
+                if !self.peers.contains_key(&client_id) {
+                    return HandleTextOutcome::None;
+                }
+                if self.doc.initialized {
+                    let mut sent_keys: HashSet<TileKey> = HashSet::new();
+                    if let Some(tile_keys) = obj.get("tileKeys").and_then(|v| v.as_array()) {
+                        for raw_key in tile_keys.iter().take(256) {
+                            let Some(key_str) = raw_key.as_str() else {
+                                continue;
+                            };
+                            let Some(tile_key) = parse_tile_key_str(key_str) else {
+                                continue;
+                            };
+                            if !sent_keys.insert(tile_key.clone()) {
+                                continue;
+                            }
+                            if let Some(pkt) = self.tiles.get(&tile_key) {
+                                self.send_direct(client_id, OutboundFrame::Binary(Arc::clone(pkt)));
+                            } else {
+                                // Tile is absent on authoritative server: send empty tombstone to clear stale tile
+                                let tombstone = build_empty_tile_tombstone_packet(
+                                    &tile_key.layer_id,
+                                    tile_key.tile_x,
+                                    tile_key.tile_y,
+                                    4,
+                                    self.seq,
+                                );
+                                self.send_direct(
+                                    client_id,
+                                    OutboundFrame::Binary(Arc::new(tombstone)),
+                                );
+                            }
+                        }
+                    }
+                    if let Some(layer_ids) = obj.get("layerIds").and_then(|v| v.as_array()) {
+                        let requested_layers: HashSet<&str> = layer_ids
+                            .iter()
+                            .take(32)
+                            .filter_map(|v| v.as_str())
+                            .filter(|s| !s.is_empty() && s.len() <= 256)
+                            .collect();
+                        if !requested_layers.is_empty() {
+                            let matching: Vec<Arc<Vec<u8>>> = self
+                                .tiles
+                                .iter()
+                                .filter(|(k, _)| {
+                                    requested_layers.contains(k.layer_id.as_str())
+                                        && !sent_keys.contains(*k)
+                                })
+                                .map(|(_, v)| Arc::clone(v))
+                                .collect();
+                            for pkt in matching {
+                                self.send_direct(client_id, OutboundFrame::Binary(pkt));
+                            }
+                        }
+                    }
+                    return HandleTextOutcome::None;
+                }
+
+                // Fallback relay when server snapshot is not initialized
+                self.commit_and_broadcast_text_ex(client_id, obj, false, false);
                 HandleTextOutcome::None
             }
 
@@ -1719,147 +2280,174 @@ impl RoomState {
     fn commit_and_broadcast_text(
         &mut self,
         client_id: usize,
+        obj: serde_json::Map<String, serde_json::Value>,
+        record_in_log: bool,
+    ) {
+        self.commit_and_broadcast_text_ex(client_id, obj, record_in_log, false);
+    }
+
+    fn commit_and_broadcast_text_ex(
+        &mut self,
+        client_id: usize,
         mut obj: serde_json::Map<String, serde_json::Value>,
         record_in_log: bool,
+        ephemeral: bool,
     ) {
         let seq = self.next_seq();
         obj.insert("seq".to_string(), serde_json::Value::from(seq));
         let text = Arc::new(serde_json::Value::Object(obj).to_string());
         if record_in_log {
-            self.push_op_log(seq, Some(client_id), OpPayload::Text(Arc::clone(&text)));
+            self.push_op_log(seq, Some(client_id), None, OpPayload::Text(Arc::clone(&text)));
         }
-        self.broadcast_live(Some(client_id), Message::Text((*text).clone()));
+        self.broadcast_live(Some(client_id), OutboundFrame::Text(text), ephemeral);
     }
 
-    fn handle_binary_frame(&mut self, client_id: usize, mut bin: Vec<u8>) {
-        if bin.len() < BINARY_HEADER_BYTES || bin.len() > MAX_WS_MESSAGE_BYTES {
-            return;
+    #[cfg(test)]
+    fn handle_binary_frame(&mut self, client_id: usize, bin: Vec<u8>) {
+        if let Some(parsed) = parse_incoming_binary_frame(bin) {
+            self.apply_binary_frame(client_id, parsed);
         }
-        if bin[0] != BINARY_MAGIC_0 || bin[1] != BINARY_MAGIC_1 {
-            return;
-        }
-        let code = bin[2];
-        if !(CODE_STROKE_START..=CODE_CAMERA_SYNC).contains(&code) {
-            return;
-        }
-        let payload_len = u32::from_le_bytes([bin[7], bin[8], bin[9], bin[10]]) as usize;
-        if BINARY_HEADER_BYTES.saturating_add(payload_len) != bin.len() {
-            return;
-        }
+    }
 
-        // Validate structured binary payloads BEFORE allocating seq or mutating state
-        enum ParsedBinary {
-            Tile {
-                key: TileKey,
-                is_empty: bool,
-            },
-            Mask {
-                layer_id: String,
-                is_full_replace: bool,
-            },
-            StrokeFinish,
-            SelectiveUndo,
-            LoggedOther,
-            Ephemeral,
-        }
-
-        let parsed = match code {
-            CODE_TILE_DELTA => {
-                let Some((key, _version, is_empty)) =
-                    parse_tile_delta_header(&bin[BINARY_HEADER_BYTES..])
-                else {
-                    return;
-                };
+    fn apply_binary_frame(&mut self, client_id: usize, frame: ValidatedBinaryFrame) {
+        // Permission checks, ping echo, & unicast cache hits BEFORE allocating seq or mutating state
+        match &frame.kind {
+            ParsedBinaryKind::Ping { payload } => {
+                let mut pong = Vec::with_capacity(BINARY_HEADER_BYTES + PING_PAYLOAD_BYTES);
+                pong.push(BINARY_MAGIC_0);
+                pong.push(BINARY_MAGIC_1);
+                pong.push(CODE_PONG);
+                pong.extend_from_slice(&0u32.to_le_bytes());
+                pong.extend_from_slice(&(PING_PAYLOAD_BYTES as u32).to_le_bytes());
+                pong.extend_from_slice(payload);
+                self.send_direct(client_id, OutboundFrame::Binary(Arc::new(pong)));
+                return;
+            }
+            ParsedBinaryKind::Pong => {
+                return;
+            }
+            ParsedBinaryKind::Tile { key, .. } => {
                 if let Err((denial_code, reason)) = self.can_modify_layer(client_id, &key.layer_id)
                 {
                     self.send_access_denied(client_id, denial_code, &reason, None);
                     return;
                 }
-                ParsedBinary::Tile { key, is_empty }
             }
-            CODE_LAYER_MASK_DATA => {
-                let Some((layer_id, is_full_replace)) =
-                    parse_mask_data_header(&bin[BINARY_HEADER_BYTES..])
-                else {
-                    return;
-                };
-                if let Err((denial_code, reason)) = self.can_modify_layer(client_id, &layer_id) {
+            ParsedBinaryKind::Mask { layer_id, .. } => {
+                if let Err((denial_code, reason)) = self.can_modify_layer(client_id, layer_id) {
                     self.send_access_denied(client_id, denial_code, &reason, None);
                     return;
                 }
-                ParsedBinary::Mask {
-                    layer_id,
-                    is_full_replace,
-                }
             }
-            CODE_STROKE_FINISH => {
+            ParsedBinaryKind::StrokeFinish { layer_id, .. }
+            | ParsedBinaryKind::StrokeStart { layer_id, .. } => {
                 if let Err((denial_code, reason)) = self.can_mutate_canvas(client_id) {
                     self.send_access_denied(client_id, denial_code, reason, None);
                     return;
                 }
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bin[BINARY_HEADER_BYTES..]) {
-                    if let Some(lid) = val.get("layerId").and_then(|v| v.as_str()) {
-                        if let Err((denial_code, reason)) = self.can_modify_layer(client_id, lid) {
-                            self.send_access_denied(client_id, denial_code, &reason, None);
-                            return;
-                        }
+                if let Some(lid) = layer_id.as_deref() {
+                    if let Err((denial_code, reason)) = self.can_modify_layer(client_id, lid) {
+                        self.send_access_denied(client_id, denial_code, &reason, None);
+                        return;
                     }
                 }
-                ParsedBinary::StrokeFinish
             }
-            CODE_SELECTIVE_UNDO => {
+            ParsedBinaryKind::SelectiveUndo { .. } => {
                 if let Err((denial_code, reason)) = self.can_mutate_canvas(client_id) {
                     self.send_access_denied(client_id, denial_code, reason, None);
                     return;
                 }
-                ParsedBinary::SelectiveUndo
             }
-            CODE_STROKE_START => {
-                if let Err((denial_code, reason)) = self.can_mutate_canvas(client_id) {
-                    self.send_access_denied(client_id, denial_code, reason, None);
-                    return;
-                }
-                if let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bin[BINARY_HEADER_BYTES..]) {
-                    if let Some(lid) = val.get("layerId").and_then(|v| v.as_str()) {
-                        if let Err((denial_code, reason)) = self.can_modify_layer(client_id, lid) {
-                            self.send_access_denied(client_id, denial_code, &reason, None);
-                            return;
-                        }
-                    }
-                }
-                ParsedBinary::LoggedOther
-            }
-            CODE_STROKE_CHUNK => {
+            ParsedBinaryKind::StrokeChunk => {
                 if self.can_mutate_canvas(client_id).is_err() {
                     return;
                 }
-                ParsedBinary::Ephemeral
             }
-            CODE_BRUSH_ASSET_DATA => {
+            ParsedBinaryKind::BrushAssetData { .. } | ParsedBinaryKind::BrushProfileData { .. } => {
                 if !self.peers.contains_key(&client_id) {
                     return;
                 }
-                ParsedBinary::LoggedOther
             }
-            CODE_CURSOR_MOVE | CODE_BRUSH_ASSET_REQUEST | CODE_CAMERA_SYNC => {
-                ParsedBinary::Ephemeral
+            ParsedBinaryKind::BrushAssetRequest { hash } => {
+                if let Some(ref h) = hash {
+                    if let Some(cached_pkt) = self.brush_assets.get(h) {
+                        self.send_direct(client_id, OutboundFrame::Binary(cached_pkt));
+                        return;
+                    }
+                }
             }
-            _ => return,
+            ParsedBinaryKind::BrushProfileRequest { hash } => {
+                if let Some(ref h) = hash {
+                    if let Some(cached_pkt) = self.brush_profiles.get(h) {
+                        self.send_direct(client_id, OutboundFrame::Binary(cached_pkt));
+                        return;
+                    }
+                }
+            }
+            ParsedBinaryKind::CursorMove | ParsedBinaryKind::CameraSync => {}
+        }
+
+        // For TILE_CODEC_SUBRECT_LZ4, require an existing full base tile in self.tiles and compose
+        // a self-contained full tile BEFORE allocating seq so late joiners and op_log catch-ups
+        // NEVER receive an orphaned sub-rect patch without its base tile.
+        let composed_subrect_full: Option<Vec<u8>> = match &frame.kind {
+            ParsedBinaryKind::Tile { key, codec } if *codec == TILE_CODEC_SUBRECT_LZ4 => {
+                let Some(base_pkt) = self.tiles.get(key) else {
+                    return;
+                };
+                let Some(full_bin) = compose_subrect_into_base_tile(base_pkt, &frame.bin) else {
+                    return;
+                };
+                Some(full_bin)
+            }
+            _ => None,
         };
 
         // Stamp authoritative server monotonic seq into bytes [3..7]
+        let mut bin = frame.bin;
         let seq = self.next_seq();
         bin[3..7].copy_from_slice(&(seq as u32).to_le_bytes());
         let pkt = Arc::new(bin);
 
-        let record_in_log = match parsed {
-            ParsedBinary::Tile { key, is_empty } => {
+        match frame.kind {
+            ParsedBinaryKind::Tile { key, codec } => {
+                let is_empty = codec == TILE_CODEC_EMPTY;
                 if is_empty {
                     if let Some(old) = self.tiles.remove(&key) {
                         self.tile_store_bytes = self.tile_store_bytes.saturating_sub(old.len());
                     }
+                    if !self.tile_tombstones.contains_key(&key)
+                        && self.tile_tombstones.len() >= MAX_TILE_TOMBSTONES
+                    {
+                        if let Some(oldest_key) = self
+                            .tile_tombstones
+                            .iter()
+                            .min_by_key(|(_, (s, _))| *s)
+                            .map(|(k, _)| k.clone())
+                        {
+                            self.tile_tombstones.remove(&oldest_key);
+                        }
+                    }
+                    self.tile_tombstones
+                        .insert(key.clone(), (seq, Arc::clone(&pkt)));
+                    self.push_op_log(
+                        seq,
+                        Some(client_id),
+                        Some(key),
+                        OpPayload::Binary(Arc::clone(&pkt)),
+                    );
+                    self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
                 } else {
-                    let pkt_len = pkt.len();
+                    // Self-contained full packet for snapshot storage & op_log (composed when input was SUBRECT_LZ4)
+                    let stored_pkt = if let Some(mut full_bin) = composed_subrect_full {
+                        full_bin[3..7].copy_from_slice(&(seq as u32).to_le_bytes());
+                        Arc::new(full_bin)
+                    } else {
+                        Arc::clone(&pkt)
+                    };
+
+                    self.tile_tombstones.remove(&key);
+                    let pkt_len = stored_pkt.len();
                     let old_len = self.tiles.get(&key).map_or(0, |t| t.len());
                     let next_bytes = self
                         .tile_store_bytes
@@ -1869,12 +2457,19 @@ impl RoomState {
                         self.tiles.contains_key(&key) || self.tiles.len() < MAX_STORED_TILES;
                     if within_count && next_bytes <= MAX_TILE_STORE_BYTES {
                         self.tile_store_bytes = next_bytes;
-                        self.tiles.insert(key, Arc::clone(&pkt));
+                        self.tiles.insert(key.clone(), Arc::clone(&stored_pkt));
                     }
+                    self.push_op_log(
+                        seq,
+                        Some(client_id),
+                        Some(key),
+                        OpPayload::Binary(stored_pkt),
+                    );
+                    // Live peers already have the base tile, so relay the compact wire packet directly
+                    self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
                 }
-                true
             }
-            ParsedBinary::Mask {
+            ParsedBinaryKind::Mask {
                 layer_id,
                 is_full_replace,
             } => {
@@ -1883,7 +2478,13 @@ impl RoomState {
                     self.prune_layer_masks(&layer_id);
                     if self.mask_store_bytes.saturating_add(pkt_len) <= MAX_MASK_STORE_BYTES {
                         self.mask_store_bytes = self.mask_store_bytes.saturating_add(pkt_len);
-                        self.masks.insert(layer_id, vec![Arc::clone(&pkt)]);
+                        self.masks.insert(
+                            layer_id,
+                            vec![StoredMaskPacket {
+                                seq,
+                                packet: Arc::clone(&pkt),
+                            }],
+                        );
                     }
                 } else {
                     let entry = self.masks.entry(layer_id).or_default();
@@ -1891,39 +2492,66 @@ impl RoomState {
                         && self.mask_store_bytes.saturating_add(pkt_len) <= MAX_MASK_STORE_BYTES
                     {
                         self.mask_store_bytes = self.mask_store_bytes.saturating_add(pkt_len);
-                        entry.push(Arc::clone(&pkt));
+                        entry.push(StoredMaskPacket {
+                            seq,
+                            packet: Arc::clone(&pkt),
+                        });
                     }
                 }
-                true
+                self.push_op_log(seq, Some(client_id), None, OpPayload::Binary(Arc::clone(&pkt)));
+                self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
             }
-            ParsedBinary::StrokeFinish => {
-                self.apply_vector_stroke_finish(&pkt[BINARY_HEADER_BYTES..]);
-                true
+            ParsedBinaryKind::StrokeFinish {
+                layer_id,
+                vector_stroke,
+            } => {
+                if let (Some(lid), Some(vs)) = (layer_id.as_deref(), vector_stroke) {
+                    self.apply_vector_stroke_finish(lid, vs);
+                }
+                self.push_op_log(seq, Some(client_id), None, OpPayload::Binary(Arc::clone(&pkt)));
+                self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
             }
-            ParsedBinary::SelectiveUndo => {
-                self.apply_vector_selective_undo(&pkt[BINARY_HEADER_BYTES..]);
-                true
+            ParsedBinaryKind::SelectiveUndo { stroke_id } => {
+                if let Some(sid) = stroke_id.as_deref() {
+                    self.apply_vector_selective_undo(sid);
+                }
+                self.push_op_log(seq, Some(client_id), None, OpPayload::Binary(Arc::clone(&pkt)));
+                self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
             }
-            ParsedBinary::LoggedOther => true,
-            ParsedBinary::Ephemeral => false,
-        };
-
-        if record_in_log {
-            self.push_op_log(seq, Some(client_id), OpPayload::Binary(Arc::clone(&pkt)));
+            ParsedBinaryKind::StrokeStart { profile, .. } => {
+                if let Some((profile_hash, mut profile_pkt)) = profile {
+                    profile_pkt[3..7].copy_from_slice(&(seq as u32).to_le_bytes());
+                    self.brush_profiles.insert(profile_hash, Arc::new(profile_pkt));
+                }
+                self.push_op_log(seq, Some(client_id), None, OpPayload::Binary(Arc::clone(&pkt)));
+                self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
+            }
+            ParsedBinaryKind::BrushAssetData { hash } => {
+                if let Some(h) = hash {
+                    self.brush_assets.insert(h, Arc::clone(&pkt));
+                }
+                // Intentionally NOT pushed to op_log: served on demand from bounded LRU cache
+                self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
+            }
+            ParsedBinaryKind::BrushProfileData { hash } => {
+                if let Some(h) = hash {
+                    self.brush_profiles.insert(h, Arc::clone(&pkt));
+                }
+                // Intentionally NOT pushed to op_log: served on demand from bounded LRU cache
+                self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), false);
+            }
+            ParsedBinaryKind::StrokeChunk
+            | ParsedBinaryKind::BrushAssetRequest { .. }
+            | ParsedBinaryKind::BrushProfileRequest { .. }
+            | ParsedBinaryKind::CursorMove
+            | ParsedBinaryKind::CameraSync => {
+                self.broadcast_live(Some(client_id), OutboundFrame::Binary(pkt), true);
+            }
+            ParsedBinaryKind::Ping { .. } | ParsedBinaryKind::Pong => {}
         }
-        self.broadcast_live(Some(client_id), Message::Binary((*pkt).clone()));
     }
 
-    fn apply_vector_stroke_finish(&mut self, payload: &[u8]) {
-        let Ok(val) = serde_json::from_slice::<serde_json::Value>(payload) else {
-            return;
-        };
-        let Some(vector_stroke) = val.get("vectorStroke").filter(|v| v.is_object()) else {
-            return;
-        };
-        let Some(layer_id) = val.get("layerId").and_then(|v| v.as_str()) else {
-            return;
-        };
+    fn apply_vector_stroke_finish(&mut self, layer_id: &str, vector_stroke: serde_json::Value) {
         if let Some(layer) = self
             .doc
             .layers
@@ -1936,20 +2564,14 @@ impl RoomState {
                     .or_insert_with(|| serde_json::Value::Array(Vec::new()));
                 if let Some(arr) = strokes.as_array_mut() {
                     if arr.len() < MAX_SYNC_VECTOR_STROKES {
-                        arr.push(vector_stroke.clone());
+                        arr.push(vector_stroke);
                     }
                 }
             }
         }
     }
 
-    fn apply_vector_selective_undo(&mut self, payload: &[u8]) {
-        let Ok(val) = serde_json::from_slice::<serde_json::Value>(payload) else {
-            return;
-        };
-        let Some(stroke_id) = val.get("strokeId").and_then(|v| v.as_str()) else {
-            return;
-        };
+    fn apply_vector_selective_undo(&mut self, stroke_id: &str) {
         for layer in &mut self.doc.layers {
             if let Some(arr) = layer
                 .get_mut("vectorStrokes")
@@ -1990,9 +2612,9 @@ impl RoomState {
         };
         let text = Arc::new(leave_msg.to_string());
         if peer_id.is_some() {
-            self.push_op_log(seq, None, OpPayload::Text(Arc::clone(&text)));
+            self.push_op_log(seq, None, None, OpPayload::Text(Arc::clone(&text)));
         }
-        self.broadcast_live(None, Message::Text((*text).clone()));
+        self.broadcast_live(None, OutboundFrame::Text(text), false);
     }
 }
 
@@ -2999,7 +3621,254 @@ fn next_collab_layer_name(
     format!("{} {}", base, max_num.saturating_add(1))
 }
 
-fn parse_tile_delta_header(payload: &[u8]) -> Option<(TileKey, u32, bool)> {
+#[inline]
+fn expected_tile_byte_len(format_code: u8) -> Option<usize> {
+    match format_code {
+        1 => Some(TILE_BYTES_1BIT),
+        2 => Some(TILE_BYTES_8BIT),
+        4 => Some(TILE_BYTES_32BIT),
+        _ => None,
+    }
+}
+
+fn parse_tile_key_str(raw: &str) -> Option<TileKey> {
+    let mut parts = raw.split(':');
+    let layer_id = parts.next()?;
+    let tx_str = parts.next()?;
+    let ty_str = parts.next()?;
+    if parts.next().is_some() || layer_id.is_empty() || layer_id.len() > 256 {
+        return None;
+    }
+    let tile_x = tx_str.parse::<i32>().ok()?;
+    let tile_y = ty_str.parse::<i32>().ok()?;
+    if !(0..MAX_TILE_COORD).contains(&tile_x) || !(0..MAX_TILE_COORD).contains(&tile_y) {
+        return None;
+    }
+    Some(TileKey {
+        layer_id: layer_id.to_string(),
+        tile_x,
+        tile_y,
+    })
+}
+
+fn build_empty_tile_tombstone_packet(
+    layer_id: &str,
+    tile_x: i32,
+    tile_y: i32,
+    format_code: u8,
+    seq: u64,
+) -> Vec<u8> {
+    let lid = layer_id.as_bytes();
+    let payload_len = 2 + lid.len() + TILE_PACKET_HEADER_BYTES;
+    let mut pkt = Vec::with_capacity(BINARY_HEADER_BYTES + payload_len);
+    pkt.push(BINARY_MAGIC_0);
+    pkt.push(BINARY_MAGIC_1);
+    pkt.push(CODE_TILE_DELTA);
+    pkt.extend_from_slice(&(seq as u32).to_le_bytes());
+    pkt.extend_from_slice(&(payload_len as u32).to_le_bytes());
+    pkt.extend_from_slice(&(lid.len() as u16).to_le_bytes());
+    pkt.extend_from_slice(lid);
+    pkt.extend_from_slice(&tile_x.to_le_bytes());
+    pkt.extend_from_slice(&tile_y.to_le_bytes());
+    pkt.push(format_code);
+    pkt.extend_from_slice(&0u32.to_le_bytes());
+    pkt.push(TILE_CODEC_EMPTY);
+    pkt
+}
+
+fn detect_solid_tile_bytes(format_code: u8, pixels: &[u8]) -> Option<Vec<u8>> {
+    match format_code {
+        1 => {
+            if pixels.len() != TILE_BYTES_1BIT {
+                return None;
+            }
+            let first = pixels[0];
+            if first != 0x00 && first != 0xff {
+                return None;
+            }
+            if pixels.iter().all(|&b| b == first) {
+                Some(vec![first])
+            } else {
+                None
+            }
+        }
+        2 => {
+            if pixels.len() != TILE_BYTES_8BIT {
+                return None;
+            }
+            let first = pixels[0];
+            if pixels.iter().all(|&b| b == first) {
+                Some(vec![first])
+            } else {
+                None
+            }
+        }
+        4 => {
+            if pixels.len() != TILE_BYTES_32BIT {
+                return None;
+            }
+            let first = &pixels[0..4];
+            if pixels.chunks_exact(4).all(|px| px == first) {
+                Some(first.to_vec())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
+}
+
+fn extract_tile_frame_parts(pkt: &[u8]) -> Option<(&str, i32, i32, u8, u32, u8, &[u8])> {
+    if pkt.len() < BINARY_HEADER_BYTES + 2 + TILE_PACKET_HEADER_BYTES {
+        return None;
+    }
+    if pkt[0] != BINARY_MAGIC_0 || pkt[1] != BINARY_MAGIC_1 || pkt[2] != CODE_TILE_DELTA {
+        return None;
+    }
+    let payload_len = u32::from_le_bytes([pkt[7], pkt[8], pkt[9], pkt[10]]) as usize;
+    if BINARY_HEADER_BYTES.checked_add(payload_len)? != pkt.len() {
+        return None;
+    }
+    let payload = &pkt[BINARY_HEADER_BYTES..];
+    let layer_id_len = u16::from_le_bytes([payload[0], payload[1]]) as usize;
+    if layer_id_len == 0
+        || layer_id_len > 256
+        || 2 + layer_id_len + TILE_PACKET_HEADER_BYTES > payload.len()
+    {
+        return None;
+    }
+    let layer_id = std::str::from_utf8(&payload[2..2 + layer_id_len]).ok()?;
+    let hdr = &payload[2 + layer_id_len..];
+    let tile_x = i32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]);
+    let tile_y = i32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    let format_code = hdr[8];
+    let version = u32::from_le_bytes([hdr[9], hdr[10], hdr[11], hdr[12]]);
+    let codec = hdr[13];
+    let body = &hdr[TILE_PACKET_HEADER_BYTES..];
+    Some((layer_id, tile_x, tile_y, format_code, version, codec, body))
+}
+
+/// Composes a `TILE_CODEC_SUBRECT_LZ4` patch onto an existing self-contained full base tile
+/// (`RAW`, `LZ4`, or `SOLID`) and returns a self-contained full `CODE_TILE_DELTA` wire packet
+/// (`SOLID`, `LZ4`, or `RAW`). Returns `None` on mismatch, invalid bounds, or corrupt LZ4.
+fn compose_subrect_into_base_tile(base_pkt: &[u8], subrect_pkt: &[u8]) -> Option<Vec<u8>> {
+    let (b_lid, b_tx, b_ty, b_fmt, _b_ver, b_codec, b_body) = extract_tile_frame_parts(base_pkt)?;
+    let (s_lid, s_tx, s_ty, s_fmt, s_ver, s_codec, s_body) = extract_tile_frame_parts(subrect_pkt)?;
+
+    if s_codec != TILE_CODEC_SUBRECT_LZ4
+        || b_lid != s_lid
+        || b_tx != s_tx
+        || b_ty != s_ty
+        || b_fmt != s_fmt
+    {
+        return None;
+    }
+
+    let expected_len = expected_tile_byte_len(b_fmt)?;
+    let mut pixels: Vec<u8> = match b_codec {
+        TILE_CODEC_SOLID => match b_fmt {
+            1 => {
+                if b_body.len() != 1 || (b_body[0] != 0x00 && b_body[0] != 0xff) {
+                    return None;
+                }
+                vec![b_body[0]; TILE_BYTES_1BIT]
+            }
+            2 => {
+                if b_body.len() != 1 {
+                    return None;
+                }
+                vec![b_body[0]; TILE_BYTES_8BIT]
+            }
+            4 => {
+                if b_body.len() != 4 {
+                    return None;
+                }
+                let mut out = Vec::with_capacity(TILE_BYTES_32BIT);
+                for _ in 0..65536 {
+                    out.extend_from_slice(b_body);
+                }
+                out
+            }
+            _ => return None,
+        },
+        TILE_CODEC_RAW => {
+            if b_body.len() != expected_len {
+                return None;
+            }
+            b_body.to_vec()
+        }
+        TILE_CODEC_LZ4 => lz4_flex::block::decompress(b_body, expected_len).ok()?,
+        _ => return None,
+    };
+
+    if s_body.len() < TILE_SUBRECT_HEADER_BYTES + 1 {
+        return None;
+    }
+    let rx = s_body[0] as usize;
+    let ry = s_body[1] as usize;
+    let rw = u16::from_le_bytes([s_body[2], s_body[3]]) as usize;
+    let rh = u16::from_le_bytes([s_body[4], s_body[5]]) as usize;
+    if rw == 0 || rh == 0 || rx.checked_add(rw)? > 256 || ry.checked_add(rh)? > 256 {
+        return None;
+    }
+
+    let (row_bytes, tile_row_stride, col_off) = match s_fmt {
+        1 => {
+            if (rx & 7) != 0 || (rw & 7) != 0 {
+                return None;
+            }
+            (rw >> 3, 32usize, rx >> 3)
+        }
+        2 => (rw, 256usize, rx),
+        4 => (rw.checked_mul(4)?, 1024usize, rx.checked_mul(4)?),
+        _ => return None,
+    };
+    let expected_sub_len = row_bytes.checked_mul(rh)?;
+    let sub_pixels =
+        lz4_flex::block::decompress(&s_body[TILE_SUBRECT_HEADER_BYTES..], expected_sub_len).ok()?;
+    if sub_pixels.len() != expected_sub_len {
+        return None;
+    }
+
+    for row in 0..rh {
+        let src_start = row * row_bytes;
+        let dst_start = (ry + row) * tile_row_stride + col_off;
+        pixels[dst_start..dst_start + row_bytes]
+            .copy_from_slice(&sub_pixels[src_start..src_start + row_bytes]);
+    }
+
+    let (out_codec, out_body): (u8, Vec<u8>) =
+        if let Some(solid) = detect_solid_tile_bytes(s_fmt, &pixels) {
+            (TILE_CODEC_SOLID, solid)
+        } else {
+            let comp = lz4_flex::block::compress(&pixels);
+            if comp.len() <= pixels.len() {
+                (TILE_CODEC_LZ4, comp)
+            } else {
+                (TILE_CODEC_RAW, pixels)
+            }
+        };
+
+    let lid_bytes = s_lid.as_bytes();
+    let payload_len = 2 + lid_bytes.len() + TILE_PACKET_HEADER_BYTES + out_body.len();
+    let mut out = Vec::with_capacity(BINARY_HEADER_BYTES + payload_len);
+    out.push(BINARY_MAGIC_0);
+    out.push(BINARY_MAGIC_1);
+    out.push(CODE_TILE_DELTA);
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&(payload_len as u32).to_le_bytes());
+    out.extend_from_slice(&(lid_bytes.len() as u16).to_le_bytes());
+    out.extend_from_slice(lid_bytes);
+    out.extend_from_slice(&s_tx.to_le_bytes());
+    out.extend_from_slice(&s_ty.to_le_bytes());
+    out.push(s_fmt);
+    out.extend_from_slice(&s_ver.to_le_bytes());
+    out.push(out_codec);
+    out.extend_from_slice(&out_body);
+    Some(out)
+}
+
+fn parse_tile_delta_header(payload: &[u8]) -> Option<(TileKey, u32, u8)> {
     if payload.len() < 2 {
         return None;
     }
@@ -3024,12 +3893,62 @@ fn parse_tile_delta_header(payload: &[u8]) -> Option<(TileKey, u32, bool)> {
     if !matches!(format_code, 1 | 2 | 4) {
         return None;
     }
-    if !matches!(codec, TILE_CODEC_EMPTY | TILE_CODEC_RAW | TILE_CODEC_LZ4) {
+    if !matches!(
+        codec,
+        TILE_CODEC_EMPTY
+            | TILE_CODEC_RAW
+            | TILE_CODEC_LZ4
+            | TILE_CODEC_SOLID
+            | TILE_CODEC_SUBRECT_LZ4
+    ) {
         return None;
     }
-    let body_len = hdr.len() - TILE_PACKET_HEADER_BYTES;
-    if codec == TILE_CODEC_EMPTY && body_len != 0 {
-        return None;
+
+    let body = &hdr[TILE_PACKET_HEADER_BYTES..];
+    match codec {
+        TILE_CODEC_EMPTY => {
+            if !body.is_empty() {
+                return None;
+            }
+        }
+        TILE_CODEC_SOLID => match format_code {
+            1 => {
+                if body.len() != 1 || (body[0] != 0x00 && body[0] != 0xff) {
+                    return None;
+                }
+            }
+            2 => {
+                if body.len() != 1 {
+                    return None;
+                }
+            }
+            4 => {
+                if body.len() != 4 {
+                    return None;
+                }
+            }
+            _ => return None,
+        },
+        TILE_CODEC_SUBRECT_LZ4 => {
+            if body.len() < TILE_SUBRECT_HEADER_BYTES + 1 {
+                return None;
+            }
+            let rx = body[0] as u32;
+            let ry = body[1] as u32;
+            let rw = u16::from_le_bytes([body[2], body[3]]) as u32;
+            let rh = u16::from_le_bytes([body[4], body[5]]) as u32;
+            if rw == 0
+                || rh == 0
+                || rx.saturating_add(rw) > 256
+                || ry.saturating_add(rh) > 256
+            {
+                return None;
+            }
+            if format_code == 1 && ((rx & 7) != 0 || (rw & 7) != 0) {
+                return None;
+            }
+        }
+        _ => {}
     }
 
     Some((
@@ -3039,7 +3958,7 @@ fn parse_tile_delta_header(payload: &[u8]) -> Option<(TileKey, u32, bool)> {
             tile_y,
         },
         version,
-        codec == TILE_CODEC_EMPTY,
+        codec,
     ))
 }
 
@@ -3072,6 +3991,317 @@ fn parse_mask_data_header(payload: &[u8]) -> Option<(String, bool)> {
     Some((layer_id.to_string(), (flags & MASK_FLAG_FULL_REPLACE) != 0))
 }
 
+#[inline]
+fn is_valid_brush_asset_hash(hash: &str) -> bool {
+    hash.len() == 32 && hash.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+#[inline]
+fn is_allowed_brush_asset_mime(mime: &str) -> bool {
+    matches!(mime, "image/png" | "image/webp" | "image/jpeg")
+}
+
+fn parse_brush_asset_data_header(payload: &[u8]) -> Option<String> {
+    // Wire format: [hashLen: u8, hashUtf8, mimeLen: u8, mimeUtf8, rawBytes...]
+    if payload.len() < 4 {
+        return None;
+    }
+    let mut offset = 0usize;
+    let hash_len = payload[offset] as usize;
+    offset += 1;
+    if hash_len != 32 || offset.saturating_add(hash_len).saturating_add(1) > payload.len() {
+        return None;
+    }
+    let hash = std::str::from_utf8(&payload[offset..offset + hash_len]).ok()?;
+    if !is_valid_brush_asset_hash(hash) {
+        return None;
+    }
+    offset += hash_len;
+
+    let mime_len = payload[offset] as usize;
+    offset += 1;
+    if mime_len == 0 || mime_len > 64 || offset.saturating_add(mime_len) > payload.len() {
+        return None;
+    }
+    let mime = std::str::from_utf8(&payload[offset..offset + mime_len]).ok()?;
+    if !is_allowed_brush_asset_mime(mime) {
+        return None;
+    }
+    offset += mime_len;
+
+    let raw_len = payload.len().saturating_sub(offset);
+    if raw_len == 0 || raw_len > MAX_BRUSH_ASSET_BYTES {
+        return None;
+    }
+    Some(hash.to_string())
+}
+
+fn parse_brush_asset_request_hash(payload: &[u8]) -> Option<String> {
+    let val: serde_json::Value = serde_json::from_slice(payload).ok()?;
+    let hash = val.get("hash")?.as_str()?;
+    if is_valid_brush_asset_hash(hash) {
+        Some(hash.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_brush_profile_data_header(payload: &[u8]) -> Option<String> {
+    // Wire format: [hashLen: u8 (32), hashUtf8 (32B), flags: u8, (if LZ4: rawLen: u32 LE), body...]
+    if payload.len() < 35 {
+        return None;
+    }
+    let hash_len = payload[0] as usize;
+    if hash_len != 32 || 1 + hash_len + 1 >= payload.len() {
+        return None;
+    }
+    let hash = std::str::from_utf8(&payload[1..33]).ok()?;
+    if !is_valid_brush_asset_hash(hash) {
+        return None;
+    }
+    let flags = payload[33];
+    if (flags & 0x01) != 0 {
+        if payload.len() < 39 {
+            return None;
+        }
+        let raw_len = u32::from_le_bytes([payload[34], payload[35], payload[36], payload[37]]) as usize;
+        if raw_len == 0 || raw_len > MAX_BRUSH_PROFILE_BYTES {
+            return None;
+        }
+        if payload.len().saturating_sub(38) == 0 || payload.len().saturating_sub(38) > MAX_BRUSH_PROFILE_BYTES {
+            return None;
+        }
+    } else {
+        let raw_len = payload.len().saturating_sub(34);
+        if raw_len == 0 || raw_len > MAX_BRUSH_PROFILE_BYTES {
+            return None;
+        }
+    }
+    Some(hash.to_string())
+}
+
+fn build_brush_profile_data_packet(
+    hash: &str,
+    settings: &serde_json::Value,
+    asset_refs: Option<&serde_json::Value>,
+) -> Option<Vec<u8>> {
+    if !is_valid_brush_asset_hash(hash) || !settings.is_object() {
+        return None;
+    }
+    let mut profile_obj = serde_json::Map::new();
+    profile_obj.insert("settings".to_string(), settings.clone());
+    if let Some(refs) = asset_refs {
+        if refs.is_object() {
+            profile_obj.insert("assetRefs".to_string(), refs.clone());
+        }
+    }
+    let json_bytes = serde_json::to_vec(&serde_json::Value::Object(profile_obj)).ok()?;
+    if json_bytes.is_empty() || json_bytes.len() > MAX_BRUSH_PROFILE_BYTES {
+        return None;
+    }
+    let hash_bytes = hash.as_bytes();
+    let payload_len = 1 + hash_bytes.len() + 1 + json_bytes.len();
+    let mut pkt = Vec::with_capacity(BINARY_HEADER_BYTES + payload_len);
+    pkt.push(BINARY_MAGIC_0);
+    pkt.push(BINARY_MAGIC_1);
+    pkt.push(CODE_BRUSH_PROFILE_DATA);
+    pkt.extend_from_slice(&0u32.to_le_bytes());
+    pkt.extend_from_slice(&(payload_len as u32).to_le_bytes());
+    pkt.push(hash_bytes.len() as u8);
+    pkt.extend_from_slice(hash_bytes);
+    pkt.push(0u8); // flags = uncompressed JSON
+    pkt.extend_from_slice(&json_bytes);
+    Some(pkt)
+}
+
+fn parse_stroke_start_payload(payload: &[u8]) -> Option<(Option<String>, Option<(String, Vec<u8>)>)> {
+    if payload.first() == Some(&STROKE_START_BINARY_VERSION) {
+        // Slim binary STROKE_START v2:
+        // [version: u8 = 0x02][flags: u8][profileHash16: 16B][toolCode: u8][layerIdLen: u8][layerId...]...
+        if payload.len() < 22 {
+            return None;
+        }
+        let layer_id_len = payload[19] as usize;
+        if layer_id_len == 0 || 20usize.checked_add(layer_id_len)? > payload.len() {
+            return None;
+        }
+        let layer_id = std::str::from_utf8(&payload[20..20 + layer_id_len])
+            .ok()?
+            .to_string();
+        return Some((Some(layer_id), None));
+    }
+
+    // Legacy & full-profile JSON STROKE_START
+    let (layer_id, profile) = match serde_json::from_slice::<serde_json::Value>(payload) {
+        Ok(val) => {
+            let lid = val
+                .get("layerId")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string());
+            let prof = val
+                .get("brushProfileHash")
+                .and_then(|v| v.as_str())
+                .filter(|h| is_valid_brush_asset_hash(h))
+                .and_then(|hash| {
+                    let settings = val.get("brushSettings")?;
+                    let refs = val.get("brushAssetRefs");
+                    let pkt = build_brush_profile_data_packet(hash, settings, refs)?;
+                    Some((hash.to_string(), pkt))
+                });
+            (lid, prof)
+        }
+        Err(_) => (None, None),
+    };
+    Some((layer_id, profile))
+}
+
+enum ParsedBinaryKind {
+    Tile {
+        key: TileKey,
+        codec: u8,
+    },
+    Mask {
+        layer_id: String,
+        is_full_replace: bool,
+    },
+    StrokeStart {
+        layer_id: Option<String>,
+        profile: Option<(String, Vec<u8>)>,
+    },
+    StrokeChunk,
+    StrokeFinish {
+        layer_id: Option<String>,
+        vector_stroke: Option<serde_json::Value>,
+    },
+    SelectiveUndo {
+        stroke_id: Option<String>,
+    },
+    BrushAssetData {
+        hash: Option<String>,
+    },
+    BrushAssetRequest {
+        hash: Option<String>,
+    },
+    BrushProfileData {
+        hash: Option<String>,
+    },
+    BrushProfileRequest {
+        hash: Option<String>,
+    },
+    CursorMove,
+    CameraSync,
+    Ping {
+        payload: [u8; PING_PAYLOAD_BYTES],
+    },
+    Pong,
+}
+
+struct ValidatedBinaryFrame {
+    bin: Vec<u8>,
+    kind: ParsedBinaryKind,
+}
+
+/// Performs all stateless binary header validation and JSON/header payload parsing
+/// outside `Mutex<RoomState>` to minimize lock contention.
+fn parse_incoming_binary_frame(bin: Vec<u8>) -> Option<ValidatedBinaryFrame> {
+    if bin.len() < BINARY_HEADER_BYTES || bin.len() > MAX_WS_MESSAGE_BYTES {
+        return None;
+    }
+    if bin[0] != BINARY_MAGIC_0 || bin[1] != BINARY_MAGIC_1 {
+        return None;
+    }
+    let code = bin[2];
+    if !(CODE_STROKE_START..=CODE_PONG).contains(&code) {
+        return None;
+    }
+    let payload_len = u32::from_le_bytes([bin[7], bin[8], bin[9], bin[10]]) as usize;
+    if BINARY_HEADER_BYTES.saturating_add(payload_len) != bin.len() {
+        return None;
+    }
+
+    let payload = &bin[BINARY_HEADER_BYTES..];
+    let kind = match code {
+        CODE_TILE_DELTA => {
+            let (key, _version, codec) = parse_tile_delta_header(payload)?;
+            ParsedBinaryKind::Tile { key, codec }
+        }
+        CODE_LAYER_MASK_DATA => {
+            let (layer_id, is_full_replace) = parse_mask_data_header(payload)?;
+            ParsedBinaryKind::Mask {
+                layer_id,
+                is_full_replace,
+            }
+        }
+        CODE_STROKE_START => {
+            let (layer_id, profile) = parse_stroke_start_payload(payload)?;
+            ParsedBinaryKind::StrokeStart { layer_id, profile }
+        }
+        CODE_STROKE_CHUNK | CODE_STROKE_CHUNK_V2 => ParsedBinaryKind::StrokeChunk,
+        CODE_STROKE_FINISH => {
+            let (layer_id, vector_stroke) =
+                match serde_json::from_slice::<serde_json::Value>(payload) {
+                    Ok(mut val) => {
+                        let lid = val
+                            .get("layerId")
+                            .and_then(|v| v.as_str())
+                            .map(|s| s.to_string());
+                        let vs = val
+                            .get_mut("vectorStroke")
+                            .filter(|v| v.is_object())
+                            .map(serde_json::Value::take);
+                        (lid, vs)
+                    }
+                    Err(_) => (None, None),
+                };
+            ParsedBinaryKind::StrokeFinish {
+                layer_id,
+                vector_stroke,
+            }
+        }
+        CODE_SELECTIVE_UNDO => {
+            let stroke_id = serde_json::from_slice::<serde_json::Value>(payload)
+                .ok()
+                .and_then(|val| val.get("strokeId").and_then(|v| v.as_str()).map(|s| s.to_string()));
+            ParsedBinaryKind::SelectiveUndo { stroke_id }
+        }
+        CODE_BRUSH_ASSET_DATA => {
+            let hash = parse_brush_asset_data_header(payload);
+            ParsedBinaryKind::BrushAssetData { hash }
+        }
+        CODE_BRUSH_ASSET_REQUEST => {
+            let hash = parse_brush_asset_request_hash(payload);
+            ParsedBinaryKind::BrushAssetRequest { hash }
+        }
+        CODE_BRUSH_PROFILE_DATA => {
+            let hash = parse_brush_profile_data_header(payload)?;
+            ParsedBinaryKind::BrushProfileData { hash: Some(hash) }
+        }
+        CODE_BRUSH_PROFILE_REQUEST => {
+            let hash = parse_brush_asset_request_hash(payload);
+            ParsedBinaryKind::BrushProfileRequest { hash }
+        }
+        CODE_CURSOR_MOVE => ParsedBinaryKind::CursorMove,
+        CODE_CAMERA_SYNC => ParsedBinaryKind::CameraSync,
+        CODE_PING => {
+            if payload.len() != PING_PAYLOAD_BYTES {
+                return None;
+            }
+            let mut arr = [0u8; PING_PAYLOAD_BYTES];
+            arr.copy_from_slice(payload);
+            ParsedBinaryKind::Ping { payload: arr }
+        }
+        CODE_PONG => {
+            if payload.len() != PING_PAYLOAD_BYTES {
+                return None;
+            }
+            ParsedBinaryKind::Pong
+        }
+        _ => return None,
+    };
+
+    Some(ValidatedBinaryFrame { bin, kind })
+}
+
 #[cfg(test)]
 fn extract_peer_id_from_join(text: &str) -> Option<String> {
     if !text.contains("JOIN_REQUEST") {
@@ -3088,50 +4318,60 @@ fn extract_peer_id_from_join(text: &str) -> Option<String> {
 async fn run_client_sync_task(
     state: AppState,
     client_id: usize,
-    tx: mpsc::Sender<Message>,
+    tx: mpsc::Sender<OutboundFrame>,
     plan: SyncPlan,
 ) {
-    let mut cursor_seq = match plan {
+    let (mut cursor_seq, target_peer_id) = match plan {
         SyncPlan::Full(snap) => {
             if let Some(join_acc) = snap.join_accepted {
-                if tx.send(Message::Text(join_acc)).await.is_err() {
+                if tx.send(OutboundFrame::Text(join_acc)).await.is_err() {
                     return;
                 }
             }
-            if tx.send(Message::Text(snap.doc_sync_response)).await.is_err() {
+            if tx
+                .send(OutboundFrame::Text(snap.doc_sync_response))
+                .await
+                .is_err()
+            {
                 return;
             }
             for tile_pkt in snap.tiles {
-                if tx.send(Message::Binary((*tile_pkt).clone())).await.is_err() {
+                if tx.send(OutboundFrame::Binary(tile_pkt)).await.is_err() {
                     return;
                 }
             }
             for mask_pkt in snap.masks {
-                if tx.send(Message::Binary((*mask_pkt).clone())).await.is_err() {
+                if tx.send(OutboundFrame::Binary(mask_pkt)).await.is_err() {
                     return;
                 }
             }
-            snap.snapshot_seq
+            (snap.snapshot_seq, snap.target_peer_id)
         }
         SyncPlan::Incremental {
+            target_peer_id,
             join_accepted,
             since_seq,
         } => {
             if let Some(join_acc) = join_accepted {
-                if tx.send(Message::Text(join_acc)).await.is_err() {
+                if tx.send(OutboundFrame::Text(join_acc)).await.is_err() {
                     return;
                 }
             }
-            since_seq
+            (since_seq, target_peer_id)
         }
     };
 
-    // Tail catch-up loop: drain op_log entries > cursor_seq until caught up, then flip to live atomically
+    let mut resync_retries: usize = 0;
+
+    // Tail catch-up loop: drain op_log entries > cursor_seq until caught up, then flip to live atomically.
+    // If cursor_seq falls behind op_log_floor on an active canvas, perform up to MAX_SYNC_RESYNC_RETRIES
+    // delta resync passes before evicting.
     loop {
         enum CatchUpStep {
             Done,
             Evicted,
-            SendBatch(Vec<Message>),
+            SendBatch(Vec<OutboundFrame>),
+            Resync(DeltaResyncSnapshot),
         }
 
         let step = {
@@ -3140,16 +4380,32 @@ async fn run_client_sync_task(
                 return;
             }
             if cursor_seq < room.op_log_floor {
-                if let Some(removed) = room.clients.remove(&client_id) {
-                    removed.kick.notify_one();
+                if resync_retries < MAX_SYNC_RESYNC_RETRIES {
+                    resync_retries += 1;
+                    let effective_peer_id = room
+                        .peers
+                        .get(&client_id)
+                        .map(|p| p.id.clone())
+                        .unwrap_or_else(|| target_peer_id.clone());
+                    let delta = room.build_delta_resync_snapshot(&effective_peer_id, cursor_seq);
+                    CatchUpStep::Resync(delta)
+                } else {
+                    if let Some(removed) = room.clients.remove(&client_id) {
+                        removed.kick.notify_one();
+                    }
+                    CatchUpStep::Evicted
                 }
-                CatchUpStep::Evicted
             } else {
-                let pending: Vec<(u64, Message)> = room
+                let batch_end_seq = room.seq;
+                let pending: Vec<(u64, OutboundFrame)> = room
                     .op_log
                     .iter()
-                    .filter(|e| e.seq > cursor_seq && e.sender_client_id != Some(client_id))
-                    .map(|e| (e.seq, e.payload.to_message()))
+                    .filter(|e| {
+                        e.seq > cursor_seq
+                            && e.sender_client_id != Some(client_id)
+                            && !room.is_op_entry_stale(e)
+                    })
+                    .map(|e| (e.seq, e.payload.to_outbound_frame()))
                     .collect();
 
                 if pending.is_empty() {
@@ -3159,43 +4415,44 @@ async fn run_client_sync_task(
                     }
                     CatchUpStep::Done
                 } else if pending.len() <= 64 {
-                    let mut all_enqueued = true;
+                    let mut remaining: Vec<OutboundFrame> = Vec::new();
+                    let mut closed = false;
                     if let Some(c) = room.clients.get_mut(&client_id) {
-                        for (s, msg) in pending {
-                            if c.tx.try_send(msg).is_err() {
-                                all_enqueued = false;
-                                break;
+                        let mut iter = pending.into_iter();
+                        while let Some((s, frame)) = iter.next() {
+                            match c.tx.try_send(frame) {
+                                Ok(()) => {
+                                    cursor_seq = s;
+                                }
+                                Err(mpsc::error::TrySendError::Full(unsent)) => {
+                                    remaining.push(unsent);
+                                    for (_, rem_frame) in iter {
+                                        remaining.push(rem_frame);
+                                    }
+                                    cursor_seq = batch_end_seq;
+                                    break;
+                                }
+                                Err(mpsc::error::TrySendError::Closed(_)) => {
+                                    closed = true;
+                                    break;
+                                }
                             }
-                            cursor_seq = s;
                         }
-                        if all_enqueued {
+                        if !closed && remaining.is_empty() {
                             c.live = true;
                             c.sync_in_progress = false;
                         }
                     }
-                    if all_enqueued {
+                    if closed {
+                        CatchUpStep::Evicted
+                    } else if remaining.is_empty() {
                         CatchUpStep::Done
                     } else {
-                        let after = cursor_seq;
-                        let batch: Vec<Message> = room
-                            .op_log
-                            .iter()
-                            .filter(|e| e.seq > after && e.sender_client_id != Some(client_id))
-                            .map(|e| {
-                                cursor_seq = e.seq;
-                                e.payload.to_message()
-                            })
-                            .collect();
-                        CatchUpStep::SendBatch(batch)
+                        CatchUpStep::SendBatch(remaining)
                     }
                 } else {
-                    let batch: Vec<Message> = pending
-                        .into_iter()
-                        .map(|(s, m)| {
-                            cursor_seq = s;
-                            m
-                        })
-                        .collect();
+                    cursor_seq = batch_end_seq;
+                    let batch: Vec<OutboundFrame> = pending.into_iter().map(|(_, f)| f).collect();
                     CatchUpStep::SendBatch(batch)
                 }
             }
@@ -3204,11 +4461,31 @@ async fn run_client_sync_task(
         match step {
             CatchUpStep::Done | CatchUpStep::Evicted => break,
             CatchUpStep::SendBatch(batch) => {
-                for msg in batch {
-                    if tx.send(msg).await.is_err() {
+                for frame in batch {
+                    if tx.send(frame).await.is_err() {
                         return;
                     }
                 }
+            }
+            CatchUpStep::Resync(delta) => {
+                if tx
+                    .send(OutboundFrame::Text(delta.doc_sync_response))
+                    .await
+                    .is_err()
+                {
+                    return;
+                }
+                for tile_pkt in delta.tiles {
+                    if tx.send(OutboundFrame::Binary(tile_pkt)).await.is_err() {
+                        return;
+                    }
+                }
+                for mask_pkt in delta.masks {
+                    if tx.send(OutboundFrame::Binary(mask_pkt)).await.is_err() {
+                        return;
+                    }
+                }
+                cursor_seq = delta.snapshot_seq;
             }
         }
     }
@@ -3218,7 +4495,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
     let client_id = NEXT_CLIENT_ID.fetch_add(1, Ordering::Relaxed);
     let (mut sender, mut receiver) = socket.split();
 
-    let (tx, mut rx) = mpsc::channel::<Message>(CLIENT_CHANNEL_CAPACITY);
+    let (tx, mut rx) = mpsc::channel::<OutboundFrame>(CLIENT_CHANNEL_CAPACITY);
     let kick = Arc::new(Notify::new());
 
     // Register client and read current server sequence atomically
@@ -3236,10 +4513,11 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
         room.seq
     };
 
-    // Spawn task to forward internal bounded channel messages to WebSocket sender
+    // Spawn task to forward internal bounded channel frames to WebSocket sender
+    // Conversion from shared Arc<String>/Arc<Vec<u8>> to axum Message happens here, outside RoomState lock
     let forward_task = tokio::spawn(async move {
-        while let Some(msg) = rx.recv().await {
-            if sender.send(msg).await.is_err() {
+        while let Some(frame) = rx.recv().await {
+            if sender.send(frame.into_ws_message()).await.is_err() {
                 break;
             }
         }
@@ -3252,7 +4530,10 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
         "roomName": state.room_name,
         "serverSeq": current_seq,
     });
-    if tx.try_send(Message::Text(welcome_msg.to_string())).is_err() {
+    if tx
+        .try_send(OutboundFrame::Text(Arc::new(welcome_msg.to_string())))
+        .is_err()
+    {
         let mut room = state.room.lock().unwrap_or_else(|e| e.into_inner());
         room.clients.remove(&client_id);
         forward_task.abort();
@@ -3272,7 +4553,7 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
         tokio::select! {
             _ = kick.notified() => break,
             _ = ping_interval.tick() => {
-                if tx.try_send(Message::Ping(Vec::new())).is_err() {
+                if tx.try_send(OutboundFrame::Ping).is_err() {
                     break;
                 }
             }
@@ -3327,11 +4608,15 @@ async fn handle_socket(socket: WebSocket, state: AppState, _permit: OwnedSemapho
                         {
                             break;
                         }
+                        // Stateless binary validation & JSON extraction outside RoomState lock
+                        let Some(parsed) = parse_incoming_binary_frame(bin) else {
+                            continue;
+                        };
                         let mut room = state.room.lock().unwrap_or_else(|e| e.into_inner());
-                        room.handle_binary_frame(client_id, bin);
+                        room.apply_binary_frame(client_id, parsed);
                     }
                     Message::Ping(payload) => {
-                        let _ = tx.try_send(Message::Pong(payload));
+                        let _ = tx.try_send(OutboundFrame::Pong(payload));
                     }
                     Message::Pong(_) => {}
                     Message::Close(_) => break,
@@ -3575,7 +4860,7 @@ mod tests {
         pkt
     }
 
-    fn register_test_client(room: &mut RoomState, client_id: usize) -> mpsc::Receiver<Message> {
+    fn register_test_client(room: &mut RoomState, client_id: usize) -> mpsc::Receiver<OutboundFrame> {
         let (tx, rx) = mpsc::channel(64);
         room.clients.insert(
             client_id,
@@ -3638,19 +4923,19 @@ mod tests {
         room.handle_binary_frame(1, tile_pkt);
 
         // Verify strict monotonic server seq assignment
-        let Message::Text(g_msg1) = rx_guest.try_recv().unwrap() else {
+        let OutboundFrame::Text(g_msg1) = rx_guest.try_recv().unwrap() else {
             panic!("expected text");
         };
         let v1: serde_json::Value = serde_json::from_str(&g_msg1).unwrap();
         assert_eq!(v1["seq"].as_u64(), Some(2));
 
-        let Message::Text(h_msg2) = rx_host.try_recv().unwrap() else {
+        let OutboundFrame::Text(h_msg2) = rx_host.try_recv().unwrap() else {
             panic!("expected text");
         };
         let v2: serde_json::Value = serde_json::from_str(&h_msg2).unwrap();
         assert_eq!(v2["seq"].as_u64(), Some(3));
 
-        let Message::Binary(g_bin) = rx_guest.try_recv().unwrap() else {
+        let OutboundFrame::Binary(g_bin) = rx_guest.try_recv().unwrap() else {
             panic!("expected binary");
         };
         let stamped_seq = u32::from_le_bytes([g_bin[3], g_bin[4], g_bin[5], g_bin[6]]);
@@ -3756,7 +5041,7 @@ mod tests {
 
         // Host must NEVER receive JOIN_REQUEST (only LAYER_ADD + PEER_JOINED)
         let mut host_types = Vec::new();
-        while let Ok(Message::Text(t)) = rx_host.try_recv() {
+        while let Ok(OutboundFrame::Text(t)) = rx_host.try_recv() {
             let v: serde_json::Value = serde_json::from_str(&t).unwrap();
             host_types.push(v["type"].as_str().unwrap().to_string());
         }
@@ -3766,29 +5051,29 @@ mod tests {
         run_client_sync_task(state.clone(), 2, guest_tx, sync_plan).await;
 
         // Guest receives: JOIN_ACCEPTED -> DOC_SYNC_RESPONSE -> 1 latest tile (v2) -> 1 mask -> tail LAYER_RENAME!
-        let Message::Text(m1) = rx_guest.try_recv().unwrap() else { panic!("expected JOIN_ACCEPTED") };
+        let OutboundFrame::Text(m1) = rx_guest.try_recv().unwrap() else { panic!("expected JOIN_ACCEPTED") };
         let j1: serde_json::Value = serde_json::from_str(&m1).unwrap();
         assert_eq!(j1["type"], "JOIN_ACCEPTED");
         assert_eq!(j1["assignedLayerId"], "layer-guest-2-1");
         assert_eq!(j1["hostId"], "host-1");
 
-        let Message::Text(m2) = rx_guest.try_recv().unwrap() else { panic!("expected DOC_SYNC_RESPONSE") };
+        let OutboundFrame::Text(m2) = rx_guest.try_recv().unwrap() else { panic!("expected DOC_SYNC_RESPONSE") };
         let j2: serde_json::Value = serde_json::from_str(&m2).unwrap();
         assert_eq!(j2["type"], "DOC_SYNC_RESPONSE");
         assert_eq!(j2["layers"].as_array().unwrap().len(), 3);
         assert_eq!(j2["layers"][0]["id"], "layer-guest-2-1");
 
-        let Message::Binary(b_tile) = rx_guest.try_recv().unwrap() else { panic!("expected BINARY_TILE") };
+        let OutboundFrame::Binary(b_tile) = rx_guest.try_recv().unwrap() else { panic!("expected BINARY_TILE") };
         assert_eq!(b_tile[2], CODE_TILE_DELTA);
-        let (_, ver, is_empty) = parse_tile_delta_header(&b_tile[BINARY_HEADER_BYTES..]).unwrap();
+        let (_, ver, codec) = parse_tile_delta_header(&b_tile[BINARY_HEADER_BYTES..]).unwrap();
         assert_eq!(ver, 2); // latest version, tombstone (0,1) excluded
-        assert!(!is_empty);
+        assert_ne!(codec, TILE_CODEC_EMPTY);
 
-        let Message::Binary(b_mask) = rx_guest.try_recv().unwrap() else { panic!("expected BINARY_MASK") };
+        let OutboundFrame::Binary(b_mask) = rx_guest.try_recv().unwrap() else { panic!("expected BINARY_MASK") };
         assert_eq!(b_mask[2], CODE_LAYER_MASK_DATA);
 
         // Tail op arrived during sync is replayed in order AFTER snapshot
-        let Message::Text(m_tail) = rx_guest.try_recv().unwrap() else { panic!("expected tail LAYER_RENAME") };
+        let OutboundFrame::Text(m_tail) = rx_guest.try_recv().unwrap() else { panic!("expected tail LAYER_RENAME") };
         let j_tail: serde_json::Value = serde_json::from_str(&m_tail).unwrap();
         assert_eq!(j_tail["type"], "LAYER_RENAME");
         assert_eq!(j_tail["newName"], "Renamed During Sync");
@@ -3899,6 +5184,7 @@ mod tests {
                 HandleTextOutcome::StartSync {
                     plan:
                         SyncPlan::Incremental {
+                            target_peer_id,
                             join_accepted,
                             since_seq,
                         },
@@ -3906,6 +5192,7 @@ mod tests {
                 } => {
                     assert_eq!(since_seq, baseline_seq);
                     SyncPlan::Incremental {
+                        target_peer_id,
                         join_accepted,
                         since_seq,
                     }
@@ -3917,9 +5204,9 @@ mod tests {
         run_client_sync_task(state.clone(), 2, guest_tx, inc_plan).await;
 
         // Replays exact 2 ops since baseline_seq: BINARY_TILE then LAYER_DELETE
-        let Message::Binary(b1) = rx_guest.try_recv().unwrap() else { panic!("expected tile op") };
+        let OutboundFrame::Binary(b1) = rx_guest.try_recv().unwrap() else { panic!("expected tile op") };
         assert_eq!(b1[2], CODE_TILE_DELTA);
-        let Message::Text(t2) = rx_guest.try_recv().unwrap() else { panic!("expected delete op") };
+        let OutboundFrame::Text(t2) = rx_guest.try_recv().unwrap() else { panic!("expected delete op") };
         let j2: serde_json::Value = serde_json::from_str(&t2).unwrap();
         assert_eq!(j2["type"], "LAYER_DELETE");
         assert!(rx_guest.try_recv().is_err());
@@ -3944,9 +5231,9 @@ mod tests {
     #[tokio::test]
     async fn test_reconnect_catchup_by_seq_and_host_hijack_prevention() {
         let state = make_test_app_state();
-        let (host_tx, _rx_host) = mpsc::channel::<Message>(64);
-        let (guest_tx, mut rx_guest) = mpsc::channel::<Message>(64);
-        let (reconn_tx, mut rx_reconn) = mpsc::channel::<Message>(64);
+        let (host_tx, _rx_host) = mpsc::channel::<OutboundFrame>(64);
+        let (guest_tx, mut rx_guest) = mpsc::channel::<OutboundFrame>(64);
+        let (reconn_tx, mut rx_reconn) = mpsc::channel::<OutboundFrame>(64);
 
         let guest_baseline_seq: u64;
         {
@@ -4109,6 +5396,7 @@ mod tests {
                 HandleTextOutcome::StartSync {
                     plan:
                         SyncPlan::Incremental {
+                            target_peer_id,
                             join_accepted,
                             since_seq,
                         },
@@ -4117,6 +5405,7 @@ mod tests {
                     assert!(join_accepted.is_some());
                     assert_eq!(since_seq, guest_baseline_seq);
                     SyncPlan::Incremental {
+                        target_peer_id,
                         join_accepted,
                         since_seq,
                     }
@@ -4135,7 +5424,7 @@ mod tests {
         let mut saw_rename = false;
         while let Ok(msg) = rx_reconn.try_recv() {
             match msg {
-                Message::Text(t) => {
+                OutboundFrame::Text(t) => {
                     let v: serde_json::Value = serde_json::from_str(&t).unwrap();
                     if v["type"] == "JOIN_ACCEPTED" {
                         assert_eq!(v["isReconnect"], true);
@@ -4144,7 +5433,7 @@ mod tests {
                         saw_rename = true;
                     }
                 }
-                Message::Binary(b) => {
+                OutboundFrame::Binary(b) => {
                     if b.len() > 2 && b[2] == CODE_TILE_DELTA {
                         saw_tile = true;
                     }
@@ -4160,9 +5449,9 @@ mod tests {
     #[test]
     fn test_roles_owner_lock_delete_protection_and_kick_ban() {
         let mut room = RoomState::new("ModRoom".to_string());
-        let (host_tx, _rx_host) = mpsc::channel::<Message>(64);
-        let (alice_tx, mut rx_alice) = mpsc::channel::<Message>(64);
-        let (bob_tx, mut rx_bob) = mpsc::channel::<Message>(64);
+        let (host_tx, _rx_host) = mpsc::channel::<OutboundFrame>(64);
+        let (alice_tx, mut rx_alice) = mpsc::channel::<OutboundFrame>(64);
+        let (bob_tx, mut rx_bob) = mpsc::channel::<OutboundFrame>(64);
 
         let alice_kick = Arc::new(Notify::new());
         let bob_kick = Arc::new(Notify::new());
@@ -4259,7 +5548,7 @@ mod tests {
                 .clone(),
         );
         assert!(room.doc.layers.iter().any(|l| layer_id_of(l) == Some("layer-alice")));
-        let Message::Text(denied_txt) = rx_bob.try_recv().unwrap() else { panic!("expected denied") };
+        let OutboundFrame::Text(denied_txt) = rx_bob.try_recv().unwrap() else { panic!("expected denied") };
         let denied_json: serde_json::Value = serde_json::from_str(&denied_txt).unwrap();
         assert_eq!(denied_json["type"], "ACCESS_DENIED");
         assert_eq!(denied_json["code"], "NOT_OWNER");
@@ -4296,7 +5585,7 @@ mod tests {
 
         room.handle_binary_frame(3, make_tile_packet("layer-alice", 0, 0, 1, TILE_CODEC_RAW, &[9, 9, 9]));
         assert!(room.tiles.is_empty());
-        let Message::Text(lock_denied) = rx_bob.try_recv().unwrap() else { panic!("expected lock denied") };
+        let OutboundFrame::Text(lock_denied) = rx_bob.try_recv().unwrap() else { panic!("expected lock denied") };
         assert_eq!(serde_json::from_str::<serde_json::Value>(&lock_denied).unwrap()["code"], "LAYER_LOCKED");
 
         // 4. Non-host cannot demote someone else
@@ -4323,7 +5612,7 @@ mod tests {
 
         room.handle_binary_frame(3, make_tile_packet("layer-bob", 0, 0, 2, TILE_CODEC_RAW, &[7, 7, 7]));
         assert!(room.tiles.is_empty());
-        let Message::Text(viewer_denied) = rx_bob.try_recv().unwrap() else { panic!("expected viewer denied") };
+        let OutboundFrame::Text(viewer_denied) = rx_bob.try_recv().unwrap() else { panic!("expected viewer denied") };
         assert_eq!(serde_json::from_str::<serde_json::Value>(&viewer_denied).unwrap()["code"], "VIEWER_READONLY");
 
         // 6. Host bans Alice -> releases Alice's layer lock, removes Alice, blocks Alice rejoin until unban
@@ -4340,7 +5629,7 @@ mod tests {
         assert!(alice_layer.get("reservedByPeerId").is_none());
 
         // Alice tries to rejoin while banned -> immediately denied & removed
-        let (alice2_tx, mut rx_alice2) = mpsc::channel::<Message>(16);
+        let (alice2_tx, mut rx_alice2) = mpsc::channel::<OutboundFrame>(16);
         room.clients.insert(
             9,
             ClientHandle {
@@ -4361,7 +5650,7 @@ mod tests {
             .clone(),
         );
         assert!(!room.clients.contains_key(&9));
-        let Message::Text(ban_msg) = rx_alice2.try_recv().unwrap() else { panic!("expected ban denial") };
+        let OutboundFrame::Text(ban_msg) = rx_alice2.try_recv().unwrap() else { panic!("expected ban denial") };
         assert_eq!(serde_json::from_str::<serde_json::Value>(&ban_msg).unwrap()["code"], "BANNED");
 
         // Host unbans Alice -> allowed to rejoin
@@ -4378,9 +5667,9 @@ mod tests {
     #[test]
     fn room_chat_follow_camera_and_brush_share_work_for_editors_and_viewers() {
         let mut room = RoomState::new("Lesson".to_string());
-        let (host_tx, mut rx_host) = mpsc::channel::<Message>(64);
-        let (viewer_tx, mut rx_viewer) = mpsc::channel::<Message>(64);
-        let (unjoined_tx, mut rx_unjoined) = mpsc::channel::<Message>(16);
+        let (host_tx, mut rx_host) = mpsc::channel::<OutboundFrame>(64);
+        let (viewer_tx, mut rx_viewer) = mpsc::channel::<OutboundFrame>(64);
+        let (unjoined_tx, mut rx_unjoined) = mpsc::channel::<OutboundFrame>(16);
 
         for (cid, tx) in [(1usize, host_tx), (2usize, viewer_tx), (3usize, unjoined_tx)] {
             room.clients.insert(
@@ -4435,7 +5724,7 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
-        let Message::Text(denied_chat) = rx_unjoined.try_recv().unwrap() else {
+        let OutboundFrame::Text(denied_chat) = rx_unjoined.try_recv().unwrap() else {
             panic!("expected ACCESS_DENIED for unjoined chat");
         };
         assert_eq!(
@@ -4457,7 +5746,7 @@ mod tests {
             .unwrap()
             .clone(),
         );
-        let Message::Text(relayed_chat) = rx_host.try_recv().unwrap() else {
+        let OutboundFrame::Text(relayed_chat) = rx_host.try_recv().unwrap() else {
             panic!("expected relayed CHAT_MESSAGE");
         };
         let chat_json: serde_json::Value = serde_json::from_str(&relayed_chat).unwrap();
@@ -4476,7 +5765,7 @@ mod tests {
         cam_pkt[7..11].copy_from_slice(&(25u32).to_le_bytes());
         room.handle_binary_frame(1, cam_pkt);
         assert_eq!(room.op_log.len(), log_len_before);
-        let Message::Binary(relayed_cam) = rx_viewer.try_recv().unwrap() else {
+        let OutboundFrame::Binary(relayed_cam) = rx_viewer.try_recv().unwrap() else {
             panic!("expected relayed CODE_CAMERA_SYNC");
         };
         assert_eq!(relayed_cam[2], CODE_CAMERA_SYNC);
@@ -4489,7 +5778,7 @@ mod tests {
                 .unwrap()
                 .clone(),
         );
-        let Message::Text(relayed_req) = rx_host.try_recv().unwrap() else {
+        let OutboundFrame::Text(relayed_req) = rx_host.try_recv().unwrap() else {
             panic!("expected relayed BRUSH_REQUEST");
         };
         assert_eq!(
@@ -4503,9 +5792,1422 @@ mod tests {
         asset_pkt[2] = CODE_BRUSH_ASSET_DATA;
         asset_pkt[7..11].copy_from_slice(&(12u32).to_le_bytes());
         room.handle_binary_frame(2, asset_pkt);
-        let Message::Binary(relayed_asset) = rx_host.try_recv().unwrap() else {
+        let OutboundFrame::Binary(relayed_asset) = rx_host.try_recv().unwrap() else {
             panic!("expected relayed CODE_BRUSH_ASSET_DATA from viewer");
         };
         assert_eq!(relayed_asset[2], CODE_BRUSH_ASSET_DATA);
+    }
+
+    fn make_simple_binary_packet(code: u8, payload: &[u8]) -> Vec<u8> {
+        let mut pkt = Vec::with_capacity(BINARY_HEADER_BYTES + payload.len());
+        pkt.push(BINARY_MAGIC_0);
+        pkt.push(BINARY_MAGIC_1);
+        pkt.push(code);
+        pkt.extend_from_slice(&1u32.to_le_bytes());
+        pkt.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        pkt.extend_from_slice(payload);
+        pkt
+    }
+
+    fn make_brush_asset_data_packet(hash: &str, mime: &str, raw_bytes: &[u8]) -> Vec<u8> {
+        let hb = hash.as_bytes();
+        let mb = mime.as_bytes();
+        let mut payload = Vec::with_capacity(1 + hb.len() + 1 + mb.len() + raw_bytes.len());
+        payload.push(hb.len() as u8);
+        payload.extend_from_slice(hb);
+        payload.push(mb.len() as u8);
+        payload.extend_from_slice(mb);
+        payload.extend_from_slice(raw_bytes);
+        make_simple_binary_packet(CODE_BRUSH_ASSET_DATA, &payload)
+    }
+
+    fn make_brush_asset_request_packet(hash: &str, sender_id: &str, target_peer_id: Option<&str>) -> Vec<u8> {
+        let mut obj = serde_json::json!({
+            "hash": hash,
+            "senderId": sender_id,
+        });
+        if let Some(target) = target_peer_id {
+            obj["targetPeerId"] = serde_json::Value::String(target.to_string());
+        }
+        let payload = obj.to_string();
+        make_simple_binary_packet(CODE_BRUSH_ASSET_REQUEST, payload.as_bytes())
+    }
+
+    #[test]
+    fn test_ephemeral_backpressure_drops_gracefully_without_kicking() {
+        let mut room = RoomState::new("BackpressureRoom".to_string());
+        let (sender_tx, _rx_sender) = mpsc::channel::<OutboundFrame>(16);
+        let (fast_tx, mut rx_fast) = mpsc::channel::<OutboundFrame>(16);
+        // Slow client with bounded capacity 4 => 75% soft high-water mark is 3 slots used
+        let (slow_tx, mut rx_slow) = mpsc::channel::<OutboundFrame>(4);
+
+        room.clients.insert(
+            1,
+            ClientHandle {
+                tx: sender_tx,
+                kick: Arc::new(Notify::new()),
+                live: true,
+                sync_in_progress: false,
+            },
+        );
+        room.clients.insert(
+            2,
+            ClientHandle {
+                tx: fast_tx,
+                kick: Arc::new(Notify::new()),
+                live: true,
+                sync_in_progress: false,
+            },
+        );
+        room.clients.insert(
+            3,
+            ClientHandle {
+                tx: slow_tx,
+                kick: Arc::new(Notify::new()),
+                live: true,
+                sync_in_progress: false,
+            },
+        );
+
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "DOC_SYNC_RESPONSE",
+                "targetPeerId": "__server__",
+                "dimensions": { "width": 512, "height": 512 },
+                "colorMode": "color",
+                "layers": [
+                    { "id": "l1", "name": "Layer 1", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                ]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        while rx_fast.try_recv().is_ok() {}
+        while rx_slow.try_recv().is_ok() {}
+
+        // Fill 3 of 4 slots (75% high-water mark) in slow client's channel with authoritative renames
+        for i in 0..3 {
+            room.handle_text_object(
+                1,
+                serde_json::json!({ "type": "LAYER_RENAME", "layerId": "l1", "newName": format!("R{}", i) })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+        }
+        assert!(room.clients.contains_key(&3));
+        assert_eq!(room.clients.get(&3).unwrap().tx.capacity(), 1);
+        while rx_fast.try_recv().is_ok() {}
+
+        // Send ephemeral CODE_CURSOR_MOVE, CODE_STROKE_CHUNK, CODE_CAMERA_SYNC, and JSON CURSOR_MOVE
+        room.handle_binary_frame(1, make_simple_binary_packet(CODE_CURSOR_MOVE, &[0u8; 16]));
+        room.handle_binary_frame(1, make_simple_binary_packet(CODE_STROKE_CHUNK, &[0u8; 32]));
+        room.handle_binary_frame(1, make_simple_binary_packet(CODE_CAMERA_SYNC, &[0u8; 25]));
+        room.handle_text_object(
+            1,
+            serde_json::json!({ "type": "CURSOR_MOVE", "peerId": "host-1", "x": 10, "y": 20 })
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+
+        // Slow client MUST NOT be kicked, and its reserved 25% headroom slot stays available
+        assert!(room.clients.contains_key(&3), "slow client must not be kicked on ephemeral backpressure");
+        assert_eq!(room.clients.get(&3).unwrap().tx.capacity(), 1);
+
+        // Fast client received all 4 ephemeral frames
+        let mut fast_received = 0;
+        while rx_fast.try_recv().is_ok() {
+            fast_received += 1;
+        }
+        assert_eq!(fast_received, 4);
+
+        // Authoritative tile fits into the reserved 25% headroom slot (now 4/4 = 100% full)
+        let tile_pkt = make_tile_packet("l1", 0, 0, 1, TILE_CODEC_RAW, &[1, 2, 3, 4]);
+        room.handle_binary_frame(1, tile_pkt);
+        assert!(room.clients.contains_key(&3));
+        assert_eq!(room.clients.get(&3).unwrap().tx.capacity(), 0);
+
+        // Verify zero-copy Arc sharing between fast client and slow client (after draining slow client's 3 renames)
+        let OutboundFrame::Binary(fast_tile_arc) = rx_fast.try_recv().unwrap() else {
+            panic!("expected authoritative tile on fast client");
+        };
+        // Even at 100% full, another ephemeral CODE_CURSOR_MOVE / CODE_STROKE_CHUNK still drops without kicking!
+        room.handle_binary_frame(1, make_simple_binary_packet(CODE_CURSOR_MOVE, &[1u8; 16]));
+        room.handle_binary_frame(1, make_simple_binary_packet(CODE_STROKE_CHUNK, &[2u8; 24]));
+        assert!(room.clients.contains_key(&3), "100% full channel must still drop ephemeral frames without kicking");
+
+        // Drain slow client's 3 renames and verify the 4th frame is the exact same Arc allocation as fast_tile_arc
+        for _ in 0..3 {
+            assert!(matches!(rx_slow.try_recv().unwrap(), OutboundFrame::Text(_)));
+        }
+        let OutboundFrame::Binary(slow_tile_arc) = rx_slow.try_recv().unwrap() else {
+            panic!("expected authoritative tile on slow client");
+        };
+        assert!(Arc::ptr_eq(&fast_tile_arc, &slow_tile_arc), "broadcast must share Arc without cloning bytes");
+
+        // Now completely saturate slow client with 4 authoritative frames + 1 more -> genuinely stalled -> evicted
+        for i in 0..5 {
+            room.handle_text_object(
+                1,
+                serde_json::json!({ "type": "LAYER_RENAME", "layerId": "l1", "newName": format!("Full{}", i) })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+        }
+        assert!(!room.clients.contains_key(&3), "genuinely stalled client filling 100% authoritative capacity must be evicted");
+    }
+
+    #[tokio::test]
+    async fn test_op_log_tile_compaction_deduplicates_and_replays_newest_only() {
+        let state = make_test_app_state();
+        let mut rx_guest;
+        let guest_tx;
+        let inc_plan;
+
+        {
+            let mut room = state.room.lock().unwrap();
+            let _rx_host = register_test_client(&mut room, 1);
+            rx_guest = register_test_client(&mut room, 2);
+            guest_tx = room.clients.get(&2).unwrap().tx.clone();
+
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE",
+                    "targetPeerId": "__server__",
+                    "dimensions": { "width": 1024, "height": 1024 },
+                    "colorMode": "color",
+                    "layers": [
+                        { "id": "l1", "name": "Layer 1", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            let baseline_seq = room.seq;
+            let floor_before = room.op_log_floor;
+
+            // Repeatedly overwrite tile (1, 2) 25 times, interleaved with another tile (0, 0) and a rename
+            for ver in 1u32..=10 {
+                room.handle_binary_frame(1, make_tile_packet("l1", 1, 2, ver, TILE_CODEC_LZ4, &[ver as u8; 64]));
+            }
+            room.handle_binary_frame(1, make_tile_packet("l1", 0, 0, 1, TILE_CODEC_LZ4, &[77; 32]));
+            room.handle_text_object(
+                1,
+                serde_json::json!({ "type": "LAYER_RENAME", "layerId": "l1", "newName": "Compacted" })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            for ver in 11u32..=25 {
+                room.handle_binary_frame(1, make_tile_packet("l1", 1, 2, ver, TILE_CODEC_LZ4, &[ver as u8; 64]));
+            }
+            // Write tile (2, 2) then tombstone it -> only tombstone should survive in op_log
+            room.handle_binary_frame(1, make_tile_packet("l1", 2, 2, 1, TILE_CODEC_LZ4, &[55; 16]));
+            room.handle_binary_frame(1, make_tile_packet("l1", 2, 2, 2, TILE_CODEC_EMPTY, &[]));
+
+            // op_log must be compacted to 4 live entries: tile(0,0), rename, tile(1,2) v25, tombstone(2,2)
+            assert_eq!(room.op_log.len(), 4, "stale tile writes must be compacted out of op_log");
+            assert_eq!(room.op_log_floor, floor_before, "compaction must not advance op_log_floor");
+
+            while rx_guest.try_recv().is_ok() {}
+
+            let outcome = room.handle_text_object(
+                2,
+                serde_json::json!({
+                    "type": "DOC_SYNC_REQUEST",
+                    "targetPeerId": "guest-2",
+                    "sinceSeq": baseline_seq
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            inc_plan = match outcome {
+                HandleTextOutcome::StartSync { plan, .. } => plan,
+                _ => panic!("expected Incremental sync plan"),
+            };
+        }
+
+        run_client_sync_task(state.clone(), 2, guest_tx, inc_plan).await;
+
+        let mut replayed_tiles: Vec<(TileKey, u32, bool)> = Vec::new();
+        let mut saw_rename = false;
+        while let Ok(frame) = rx_guest.try_recv() {
+            match frame {
+                OutboundFrame::Binary(b) if b[2] == CODE_TILE_DELTA => {
+                    let (key, ver, codec) = parse_tile_delta_header(&b[BINARY_HEADER_BYTES..]).unwrap();
+                    replayed_tiles.push((key, ver, codec == TILE_CODEC_EMPTY));
+                }
+                OutboundFrame::Text(t) => {
+                    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "LAYER_RENAME" && v["newName"] == "Compacted" {
+                        saw_rename = true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_rename);
+        assert_eq!(replayed_tiles.len(), 3, "expected exactly 3 deduplicated tile ops on replay");
+        assert_eq!(
+            replayed_tiles[0],
+            (TileKey { layer_id: "l1".into(), tile_x: 0, tile_y: 0 }, 1, false)
+        );
+        assert_eq!(
+            replayed_tiles[1],
+            (TileKey { layer_id: "l1".into(), tile_x: 1, tile_y: 2 }, 25, false)
+        );
+        assert_eq!(
+            replayed_tiles[2],
+            (TileKey { layer_id: "l1".into(), tile_x: 2, tile_y: 2 }, 2, true)
+        );
+    }
+
+    #[test]
+    fn test_brush_asset_lru_cache_unicast_reply_and_excludes_op_log() {
+        let mut room = RoomState::new("BrushRoom".to_string());
+        let mut rx_host = register_test_client(&mut room, 1);
+        let mut rx_guest1 = register_test_client(&mut room, 2);
+        let mut rx_guest2 = register_test_client(&mut room, 3);
+
+        for (cid, pid, name, is_host) in [
+            (1usize, "host-1", "Host", true),
+            (2usize, "guest-1", "Alice", false),
+            (3usize, "guest-2", "Bob", false),
+        ] {
+            room.handle_text_object(
+                cid,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": pid, "name": name, "color": "#fff", "isHost": is_host }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+        }
+        while rx_host.try_recv().is_ok() {}
+        while rx_guest1.try_recv().is_ok() {}
+        while rx_guest2.try_recv().is_ok() {}
+
+        let hash_a = "0123456789abcdef0123456789abcdef";
+        let hash_missing = "fedcba9876543210fedcba9876543210";
+        let op_log_len_before = room.op_log.len();
+
+        // Host uploads BRUSH_ASSET_DATA -> cached on server, broadcast to peers, NOT added to op_log
+        let upload_pkt = make_brush_asset_data_packet(hash_a, "image/png", &[0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+        room.handle_binary_frame(1, upload_pkt);
+
+        assert_eq!(room.op_log.len(), op_log_len_before, "BRUSH_ASSET_DATA must not consume op_log capacity");
+        assert_eq!(room.brush_assets.len(), 1);
+        assert!(matches!(rx_guest1.try_recv().unwrap(), OutboundFrame::Binary(b) if b[2] == CODE_BRUSH_ASSET_DATA));
+        assert!(matches!(rx_guest2.try_recv().unwrap(), OutboundFrame::Binary(b) if b[2] == CODE_BRUSH_ASSET_DATA));
+        assert!(rx_host.try_recv().is_err());
+
+        // Guest 1 requests cached hash_a -> server replies DIRECTLY (unicast) without bothering host or guest 2
+        let req_hit = make_brush_asset_request_packet(hash_a, "guest-1", Some("host-1"));
+        room.handle_binary_frame(2, req_hit);
+
+        let OutboundFrame::Binary(unicast_reply) = rx_guest1.try_recv().unwrap() else {
+            panic!("expected direct unicast BRUSH_ASSET_DATA reply on cache hit");
+        };
+        assert_eq!(unicast_reply[2], CODE_BRUSH_ASSET_DATA);
+        assert_eq!(
+            parse_brush_asset_data_header(&unicast_reply[BINARY_HEADER_BYTES..]).as_deref(),
+            Some(hash_a)
+        );
+        assert!(rx_host.try_recv().is_err(), "host must not be bothered on server cache hit");
+        assert!(rx_guest2.try_recv().is_err(), "other guests must not be bothered on server cache hit");
+        assert_eq!(room.op_log.len(), op_log_len_before);
+
+        // Guest 1 requests uncached hash_missing -> cache miss -> relayed to peers, no direct reply to requester
+        let req_miss = make_brush_asset_request_packet(hash_missing, "guest-1", Some("host-1"));
+        room.handle_binary_frame(2, req_miss);
+
+        assert!(rx_guest1.try_recv().is_err(), "requester should not receive direct reply on cache miss");
+        assert!(matches!(rx_host.try_recv().unwrap(), OutboundFrame::Binary(b) if b[2] == CODE_BRUSH_ASSET_REQUEST));
+        assert!(matches!(rx_guest2.try_recv().unwrap(), OutboundFrame::Binary(b) if b[2] == CODE_BRUSH_ASSET_REQUEST));
+
+        // Direct LRU eviction behavior check on BrushAssetCache (both count & byte ceilings)
+        let mut lru = BrushAssetCache::new(2, 200);
+        lru.insert("a".repeat(32), Arc::new(vec![1u8; 80]));
+        lru.insert("b".repeat(32), Arc::new(vec![2u8; 80]));
+        // Touch 'a' so 'b' becomes least-recently-used
+        assert!(lru.get(&"a".repeat(32)).is_some());
+        // Inserting 'c' evicts 'b' (count ceiling = 2)
+        lru.insert("c".repeat(32), Arc::new(vec![3u8; 80]));
+        assert_eq!(lru.len(), 2);
+        assert!(lru.total_bytes() <= 200);
+        assert!(lru.get(&"b".repeat(32)).is_none());
+        assert!(lru.get(&"a".repeat(32)).is_some());
+        assert!(lru.get(&"c".repeat(32)).is_some());
+    }
+
+    #[tokio::test]
+    async fn test_slow_joining_client_recovers_via_delta_resync_without_eviction() {
+        let state = make_test_app_state();
+        let (guest_tx, mut rx_guest) = mpsc::channel::<OutboundFrame>(256);
+        let guest_kick = Arc::new(Notify::new());
+        let sync_plan;
+
+        {
+            let mut room = state.room.lock().unwrap();
+            let _rx_host = register_test_client(&mut room, 1);
+            room.clients.insert(
+                2,
+                ClientHandle {
+                    tx: guest_tx.clone(),
+                    kick: Arc::clone(&guest_kick),
+                    live: true,
+                    sync_in_progress: false,
+                },
+            );
+
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE",
+                    "targetPeerId": "__server__",
+                    "dimensions": { "width": 1024, "height": 1024 },
+                    "colorMode": "color",
+                    "layers": [
+                        { "id": "l1", "name": "Layer 1", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null, "hasMask": true }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+
+            // Pre-join tiles & mask: (0,0) will remain untouched; (1,0) will be updated while guest syncs
+            room.handle_binary_frame(1, make_tile_packet("l1", 0, 0, 1, TILE_CODEC_LZ4, &[1, 2]));
+            room.handle_binary_frame(1, make_tile_packet("l1", 1, 0, 1, TILE_CODEC_LZ4, &[3, 4]));
+            room.handle_binary_frame(1, make_mask_packet("l1", MASK_FLAG_FULL_REPLACE | 0x04, 1024, 1024, &[200]));
+
+            let outcome = room.handle_text_object(
+                2,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": "slow-guest", "name": "Slow", "color": "#0af", "isHost": false }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            sync_plan = match outcome {
+                HandleTextOutcome::StartSync { plan, .. } => plan,
+                _ => panic!("expected Full sync plan"),
+            };
+            let initial_snapshot_seq = match &sync_plan {
+                SyncPlan::Full(snap) => snap.snapshot_seq,
+                _ => panic!("expected Full sync plan"),
+            };
+
+            // Simulate heavy canvas activity while the joining client is streaming the initial snapshot,
+            // pushing op_log_floor past initial_snapshot_seq!
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "LAYER_ADD",
+                    "layerId": "l2",
+                    "layerItem": { "id": "l2", "name": "New Layer", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_binary_frame(1, make_tile_packet("l1", 1, 0, 2, TILE_CODEC_LZ4, &[9, 9, 9]));
+            room.handle_binary_frame(1, make_tile_packet("l2", 2, 2, 1, TILE_CODEC_LZ4, &[8, 8]));
+            room.handle_binary_frame(1, make_mask_packet("l1", MASK_FLAG_FULL_REPLACE | 0x04, 1024, 1024, &[128]));
+
+            // Overfill op_log beyond MAX_OP_LOG_ENTRIES so op_log_floor > initial_snapshot_seq
+            for i in 0..(MAX_OP_LOG_ENTRIES + 8) {
+                room.handle_text_object(
+                    1,
+                    serde_json::json!({
+                        "type": "LAYER_RENAME",
+                        "layerId": "l2",
+                        "newName": format!("Busy {}", i)
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                );
+            }
+            assert!(
+                room.op_log_floor > initial_snapshot_seq,
+                "expected op_log_floor ({}) > initial_snapshot_seq ({})",
+                room.op_log_floor,
+                initial_snapshot_seq
+            );
+        }
+
+        // Drain guest's outbound channel concurrently so run_client_sync_task never blocks
+        let reader = tokio::spawn(async move {
+            let mut frames = Vec::new();
+            while let Some(frame) = rx_guest.recv().await {
+                frames.push(frame);
+            }
+            frames
+        });
+
+        run_client_sync_task(state.clone(), 2, guest_tx, sync_plan).await;
+
+        // Verify slow guest was NOT evicted and transitioned cleanly to live!
+        {
+            let mut room = state.room.lock().unwrap();
+            let client = room
+                .clients
+                .get(&2)
+                .expect("slow joining client must recover via delta resync instead of being evicted");
+            assert!(client.live, "client must be live after delta resync recovery");
+            assert!(!client.sync_in_progress);
+            // Drop server-side sender so reader task terminates cleanly
+            room.clients.remove(&2);
+        }
+
+        let frames = reader.await.unwrap();
+
+        // Inspect frames after the initial snapshot: must include delta DOC_SYNC_RESPONSE + delta tiles/masks
+        let mut doc_sync_count = 0usize;
+        let mut saw_delta_doc_sync_with_l2 = false;
+        let mut post_resync_tiles: Vec<(TileKey, u32)> = Vec::new();
+        let mut post_resync_masks = 0usize;
+
+        for frame in frames {
+            match frame {
+                OutboundFrame::Text(t) => {
+                    let v: serde_json::Value = serde_json::from_str(&t).unwrap();
+                    if v["type"] == "DOC_SYNC_RESPONSE" {
+                        doc_sync_count += 1;
+                        if doc_sync_count == 2 {
+                            assert_eq!(v["isDeltaResync"], true);
+                            let layers = v["layers"].as_array().unwrap();
+                            saw_delta_doc_sync_with_l2 =
+                                layers.iter().any(|l| l["id"].as_str() == Some("l2"));
+                        }
+                    }
+                }
+                OutboundFrame::Binary(b) if doc_sync_count >= 2 => {
+                    if b[2] == CODE_TILE_DELTA {
+                        let (key, ver, _) =
+                            parse_tile_delta_header(&b[BINARY_HEADER_BYTES..]).unwrap();
+                        post_resync_tiles.push((key, ver));
+                    } else if b[2] == CODE_LAYER_MASK_DATA {
+                        post_resync_masks += 1;
+                    }
+                }
+                _ => {}
+            }
+        }
+
+        assert_eq!(doc_sync_count, 2, "expected initial DOC_SYNC_RESPONSE plus 1 delta resync DOC_SYNC_RESPONSE");
+        assert!(saw_delta_doc_sync_with_l2, "resync DOC_SYNC_RESPONSE must include newly added layer l2");
+        assert_eq!(post_resync_masks, 1, "expected only the updated post-snapshot mask in delta resync");
+        // Unmodified pre-snapshot tile (l1, 0, 0) must NOT be resent; updated (l1, 1, 0) v2 & new (l2, 2, 2) v1 MUST be sent
+        assert_eq!(post_resync_tiles.len(), 2);
+        assert!(post_resync_tiles.contains(&(TileKey { layer_id: "l1".into(), tile_x: 1, tile_y: 0 }, 2)));
+        assert!(post_resync_tiles.contains(&(TileKey { layer_id: "l2".into(), tile_x: 2, tile_y: 2 }, 1)));
+    }
+
+    #[test]
+    fn test_full_sync_prioritizes_visible_layers_and_center_outward_tiles() {
+        let mut room = RoomState::new("PriorityRoom".to_string());
+        let _rx_host = register_test_client(&mut room, 1);
+        let _rx_guest = register_test_client(&mut room, 2);
+
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        // 1024x1024 canvas => 4x4 grid of 256px tiles, canvas center at (512, 512)
+        // Layer IDs intentionally chosen so hidden layers sort lexicographically BEFORE visible layers!
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "DOC_SYNC_RESPONSE",
+                "targetPeerId": "__server__",
+                "dimensions": { "width": 1024, "height": 1024 },
+                "colorMode": "color",
+                "layers": [
+                    { "id": "a-hidden-top", "name": "Hidden Top", "type": "raster", "visible": false, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null, "hasMask": true },
+                    { "id": "b-hidden-folder", "name": "Hidden Folder", "type": "folder", "visible": false, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null },
+                    { "id": "c-child-hidden", "name": "Child In Hidden Folder", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": "b-hidden-folder" },
+                    { "id": "z-vis-top", "name": "Visible Top Art", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null, "hasMask": true },
+                    { "id": "y-vis-mid", "name": "Visible Mid Art", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null },
+                    { "id": "layer-bg", "name": "Background", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                ]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+
+        // Insert tiles across hidden and visible layers, including corner/edge/center tiles on z-vis-top
+        room.handle_binary_frame(1, make_tile_packet("a-hidden-top", 1, 1, 1, TILE_CODEC_LZ4, &[1]));
+        room.handle_binary_frame(1, make_tile_packet("c-child-hidden", 1, 1, 1, TILE_CODEC_LZ4, &[2]));
+        room.handle_binary_frame(1, make_tile_packet("z-vis-top", 0, 0, 1, TILE_CODEC_LZ4, &[3])); // corner
+        room.handle_binary_frame(1, make_tile_packet("z-vis-top", 3, 3, 1, TILE_CODEC_LZ4, &[4])); // corner
+        room.handle_binary_frame(1, make_tile_packet("z-vis-top", 1, 0, 1, TILE_CODEC_LZ4, &[5])); // edge
+        room.handle_binary_frame(1, make_tile_packet("z-vis-top", 1, 1, 1, TILE_CODEC_LZ4, &[6])); // center
+        room.handle_binary_frame(1, make_tile_packet("y-vis-mid", 0, 0, 1, TILE_CODEC_LZ4, &[7]));
+        room.handle_binary_frame(1, make_tile_packet("layer-bg", 1, 1, 1, TILE_CODEC_LZ4, &[8]));
+
+        // Insert masks on hidden and visible layers
+        room.handle_binary_frame(1, make_mask_packet("a-hidden-top", MASK_FLAG_FULL_REPLACE | 0x04, 1024, 1024, &[255]));
+        room.handle_binary_frame(1, make_mask_packet("z-vis-top", MASK_FLAG_FULL_REPLACE | 0x04, 1024, 1024, &[255]));
+
+        let plan = room.build_full_sync_plan(2, "guest-2", None, false, false);
+        let SyncPlan::Full(snap) = plan else {
+            panic!("expected Full sync plan");
+        };
+
+        let ordered_keys: Vec<TileKey> = snap
+            .tiles
+            .iter()
+            .map(|pkt| parse_tile_delta_header(&pkt[BINARY_HEADER_BYTES..]).unwrap().0)
+            .collect();
+
+        // 1. All visible layers strictly before hidden layers (including child inside hidden folder)
+        // 2. Visible layers in top-to-bottom stack order: z-vis-top -> y-vis-mid -> layer-bg
+        // 3. Within z-vis-top: center (1,1) -> edge (1,0) -> corners (0,0), (3,3)
+        let expected = vec![
+            TileKey { layer_id: "z-vis-top".into(), tile_x: 1, tile_y: 1 },
+            TileKey { layer_id: "z-vis-top".into(), tile_x: 1, tile_y: 0 },
+            TileKey { layer_id: "z-vis-top".into(), tile_x: 0, tile_y: 0 },
+            TileKey { layer_id: "z-vis-top".into(), tile_x: 3, tile_y: 3 },
+            TileKey { layer_id: "y-vis-mid".into(), tile_x: 0, tile_y: 0 },
+            TileKey { layer_id: "layer-bg".into(), tile_x: 1, tile_y: 1 },
+            TileKey { layer_id: "a-hidden-top".into(), tile_x: 1, tile_y: 1 },
+            TileKey { layer_id: "c-child-hidden".into(), tile_x: 1, tile_y: 1 },
+        ];
+        assert_eq!(ordered_keys, expected);
+
+        // Masks also prioritize visible layer before hidden layer
+        let ordered_mask_layers: Vec<String> = snap
+            .masks
+            .iter()
+            .map(|pkt| parse_mask_data_header(&pkt[BINARY_HEADER_BYTES..]).unwrap().0)
+            .collect();
+        assert_eq!(ordered_mask_layers, vec!["z-vis-top", "a-hidden-top"]);
+    }
+
+    #[test]
+    fn test_stateless_binary_parsing_extracts_vector_stroke_and_selective_undo() {
+        let mut room = RoomState::new("VecRoom".to_string());
+        let _rx_host = register_test_client(&mut room, 1);
+
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "DOC_SYNC_RESPONSE",
+                "targetPeerId": "__server__",
+                "dimensions": { "width": 512, "height": 512 },
+                "colorMode": "color",
+                "layers": [
+                    { "id": "vec-1", "name": "Vector", "type": "vector", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                ]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+
+        // Malformed magic rejected before lock
+        assert!(parse_incoming_binary_frame(vec![0u8; 20]).is_none());
+
+        // CODE_STROKE_FINISH parsed outside lock extracts layerId and vectorStroke
+        let finish_json = serde_json::json!({
+            "strokeId": "vs-1",
+            "peerId": "host-1",
+            "layerId": "vec-1",
+            "vectorStroke": { "id": "vs-1", "points": [{ "x": 10, "y": 20 }] }
+        })
+        .to_string();
+        let finish_pkt = make_simple_binary_packet(CODE_STROKE_FINISH, finish_json.as_bytes());
+        let parsed_finish = parse_incoming_binary_frame(finish_pkt).expect("valid stroke finish");
+        room.apply_binary_frame(1, parsed_finish);
+
+        let strokes = room.doc.layers[0]["vectorStrokes"].as_array().unwrap();
+        assert_eq!(strokes.len(), 1);
+        assert_eq!(strokes[0]["id"], "vs-1");
+
+        // CODE_SELECTIVE_UNDO parsed outside lock marks vector stroke deleted
+        let undo_json = serde_json::json!({
+            "strokeId": "vs-1",
+            "peerId": "host-1",
+            "lamport": 2
+        })
+        .to_string();
+        let undo_pkt = make_simple_binary_packet(CODE_SELECTIVE_UNDO, undo_json.as_bytes());
+        let parsed_undo = parse_incoming_binary_frame(undo_pkt).expect("valid selective undo");
+        room.apply_binary_frame(1, parsed_undo);
+
+        assert_eq!(
+            room.doc.layers[0]["vectorStrokes"][0]["deleted"].as_bool(),
+            Some(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn test_resync_retry_limit_evicts_perpetually_stalled_client() {
+        let state = make_test_app_state();
+        // Capacity-1 channel lets us deterministically pause run_client_sync_task mid-transfer
+        let (guest_tx, mut rx_guest) = mpsc::channel::<OutboundFrame>(1);
+        let guest_kick = Arc::new(Notify::new());
+
+        let sync_plan = {
+            let mut room = state.room.lock().unwrap();
+            let _rx_host = register_test_client(&mut room, 1);
+
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE",
+                    "targetPeerId": "__server__",
+                    "dimensions": { "width": 512, "height": 512 },
+                    "colorMode": "color",
+                    "layers": [
+                        { "id": "l1", "name": "Layer 1", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_binary_frame(1, make_tile_packet("l1", 0, 0, 1, TILE_CODEC_LZ4, &[1, 2]));
+            room.handle_binary_frame(1, make_tile_packet("l1", 1, 0, 1, TILE_CODEC_LZ4, &[3, 4]));
+            room.clients.insert(
+                2,
+                ClientHandle {
+                    tx: guest_tx.clone(),
+                    kick: Arc::clone(&guest_kick),
+                    live: false,
+                    sync_in_progress: true,
+                },
+            );
+            room.build_full_sync_plan(2, "stalled-guest", None, false, false)
+        };
+
+        let sync_handle = tokio::spawn(run_client_sync_task(
+            state.clone(),
+            2,
+            guest_tx,
+            sync_plan,
+        ));
+
+        let advance_floor_past_current = |ver: u32| {
+            let mut room = state.room.lock().unwrap();
+            // Re-seeding doc via host advances op_log_floor to the new room.seq cleanly,
+            // then updating both tiles ensures each delta resync emits 2 tiles (keeping capacity-1 paused).
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE",
+                    "targetPeerId": "__server__",
+                    "dimensions": { "width": 512, "height": 512 },
+                    "colorMode": "color",
+                    "layers": [
+                        { "id": "l1", "name": "Layer 1", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_binary_frame(1, make_tile_packet("l1", 0, 0, ver, TILE_CODEC_LZ4, &[ver as u8; 8]));
+            room.handle_binary_frame(1, make_tile_packet("l1", 1, 0, ver, TILE_CODEC_LZ4, &[ver as u8; 8]));
+        };
+
+        // Pass 0 (initial snapshot): receive doc0 while task cannot yet finish sending tile2 on cap-1 channel
+        let OutboundFrame::Text(doc0) = rx_guest.recv().await.unwrap() else { panic!("expected initial DOC_SYNC_RESPONSE") };
+        assert_eq!(serde_json::from_str::<serde_json::Value>(&doc0).unwrap()["type"], "DOC_SYNC_RESPONSE");
+        advance_floor_past_current(2);
+        let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected initial tile 1") };
+        let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected initial tile 2") };
+
+        // Resync #1: receive delta doc1 while task is still blocked before completing tile 2
+        let OutboundFrame::Text(doc1) = rx_guest.recv().await.unwrap() else { panic!("expected resync #1 DOC_SYNC_RESPONSE") };
+        let j1: serde_json::Value = serde_json::from_str(&doc1).unwrap();
+        assert_eq!(j1["type"], "DOC_SYNC_RESPONSE");
+        assert_eq!(j1["isDeltaResync"], true);
+        advance_floor_past_current(3);
+        let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #1 tile 1") };
+        let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #1 tile 2") };
+
+        // Resync #2 (final allowed retry): receive delta doc2, advance floor a 3rd time -> exceeds MAX_SYNC_RESYNC_RETRIES -> evicted!
+        let OutboundFrame::Text(doc2) = rx_guest.recv().await.unwrap() else { panic!("expected resync #2 DOC_SYNC_RESPONSE") };
+        let j2: serde_json::Value = serde_json::from_str(&doc2).unwrap();
+        assert_eq!(j2["type"], "DOC_SYNC_RESPONSE");
+        assert_eq!(j2["isDeltaResync"], true);
+        advance_floor_past_current(4);
+        let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #2 tile 1") };
+        let OutboundFrame::Binary(_) = rx_guest.recv().await.unwrap() else { panic!("expected resync #2 tile 2") };
+
+        sync_handle.await.unwrap();
+        assert!(
+            !state.room.lock().unwrap().clients.contains_key(&2),
+            "perpetually stalled client exceeding MAX_SYNC_RESYNC_RETRIES must be evicted"
+        );
+    }
+
+    fn make_tile_packet_with_format(
+        layer_id: &str,
+        tx: i32,
+        ty: i32,
+        version: u32,
+        format_code: u8,
+        codec: u8,
+        data: &[u8],
+    ) -> Vec<u8> {
+        let lid = layer_id.as_bytes();
+        let payload_len = 2 + lid.len() + 14 + data.len();
+        let mut pkt = Vec::with_capacity(BINARY_HEADER_BYTES + payload_len);
+        pkt.push(BINARY_MAGIC_0);
+        pkt.push(BINARY_MAGIC_1);
+        pkt.push(CODE_TILE_DELTA);
+        pkt.extend_from_slice(&0u32.to_le_bytes());
+        pkt.extend_from_slice(&(payload_len as u32).to_le_bytes());
+        pkt.extend_from_slice(&(lid.len() as u16).to_le_bytes());
+        pkt.extend_from_slice(lid);
+        pkt.extend_from_slice(&tx.to_le_bytes());
+        pkt.extend_from_slice(&ty.to_le_bytes());
+        pkt.push(format_code);
+        pkt.extend_from_slice(&version.to_le_bytes());
+        pkt.push(codec);
+        pkt.extend_from_slice(data);
+        pkt
+    }
+
+    #[tokio::test]
+    async fn test_tile_codec_solid_validation_and_late_joiner_snapshot() {
+        let state = AppState {
+            room_name: "SolidRoom".to_string(),
+            room_token: Arc::new("tok".to_string()),
+            local_ip: "127.0.0.1".to_string(),
+            port: 0,
+            tunnel_origin: Arc::new(std::sync::RwLock::new(None)),
+            room: Arc::new(std::sync::Mutex::new(RoomState::new("SolidRoom".to_string()))),
+            client_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENTS)),
+            connect_limiter: Arc::new(std::sync::Mutex::new(TokenBucket::new(
+                CONNECT_BURST,
+                CONNECT_REFILL_PER_SEC,
+            ))),
+        };
+
+        let (guest_tx, mut rx_guest) = mpsc::channel::<OutboundFrame>(64);
+        let guest_kick = Arc::new(Notify::new());
+
+        let sync_plan = {
+            let mut room = state.room.lock().unwrap();
+            let _rx_host = register_test_client(&mut room, 1);
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE",
+                    "targetPeerId": "__server__",
+                    "dimensions": { "width": 512, "height": 512 },
+                    "colorMode": "color",
+                    "layers": [
+                        { "id": "l-rgba", "name": "RGBA", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null },
+                        { "id": "l-gray", "name": "Gray", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null },
+                        { "id": "l-mono", "name": "Mono", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+
+            // Valid SOLID tiles across 32-bit, 8-bit, and 1-bit formats
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l-rgba", 0, 0, 1, 4, TILE_CODEC_SOLID, &[10, 20, 30, 255]),
+            );
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l-gray", 0, 0, 1, 2, TILE_CODEC_SOLID, &[128]),
+            );
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l-mono", 0, 0, 1, 1, TILE_CODEC_SOLID, &[0xff]),
+            );
+            let seq_after_valid = room.seq;
+            assert_eq!(room.tiles.len(), 3);
+
+            // Malformed SOLID tiles MUST be strictly rejected without advancing seq
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l-rgba", 1, 0, 1, 4, TILE_CODEC_SOLID, &[10, 20, 30]), // 3B instead of 4B
+            );
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l-gray", 1, 0, 1, 2, TILE_CODEC_SOLID, &[1, 2]), // 2B instead of 1B
+            );
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l-mono", 1, 0, 1, 1, TILE_CODEC_SOLID, &[0xaa]), // non-uniform 1-bit byte
+            );
+            assert_eq!(room.seq, seq_after_valid, "malformed SOLID packets must not advance seq");
+            assert_eq!(room.tiles.len(), 3, "malformed SOLID packets must not be stored");
+
+            room.clients.insert(
+                2,
+                ClientHandle {
+                    tx: guest_tx.clone(),
+                    kick: Arc::clone(&guest_kick),
+                    live: false,
+                    sync_in_progress: true,
+                },
+            );
+            room.build_full_sync_plan(2, "late-guest", None, false, false)
+        };
+
+        run_client_sync_task(state.clone(), 2, guest_tx, sync_plan).await;
+
+        let mut solid_tiles = 0usize;
+        while let Ok(frame) = rx_guest.try_recv() {
+            if let OutboundFrame::Binary(bin) = frame {
+                if bin[2] == CODE_TILE_DELTA {
+                    let (_, _, codec) = parse_tile_delta_header(&bin[BINARY_HEADER_BYTES..]).unwrap();
+                    assert_eq!(codec, TILE_CODEC_SOLID);
+                    solid_tiles += 1;
+                }
+            }
+        }
+        assert_eq!(solid_tiles, 3, "late joiner must receive all 3 valid SOLID tiles");
+    }
+
+    #[tokio::test]
+    async fn test_tile_codec_subrect_composition_and_orphan_rejection() {
+        let state = AppState {
+            room_name: "SubRectRoom".to_string(),
+            room_token: Arc::new("tok".to_string()),
+            local_ip: "127.0.0.1".to_string(),
+            port: 0,
+            tunnel_origin: Arc::new(std::sync::RwLock::new(None)),
+            room: Arc::new(std::sync::Mutex::new(RoomState::new("SubRectRoom".to_string()))),
+            client_slots: Arc::new(Semaphore::new(MAX_CONCURRENT_CLIENTS)),
+            connect_limiter: Arc::new(std::sync::Mutex::new(TokenBucket::new(
+                CONNECT_BURST,
+                CONNECT_REFILL_PER_SEC,
+            ))),
+        };
+
+        let make_subrect_payload = |rx: u8, ry: u8, rw: u16, rh: u16, raw: &[u8]| -> Vec<u8> {
+            let compressed = lz4_flex::block::compress(raw);
+            let mut body = Vec::with_capacity(6 + compressed.len());
+            body.push(rx);
+            body.push(ry);
+            body.extend_from_slice(&rw.to_le_bytes());
+            body.extend_from_slice(&rh.to_le_bytes());
+            body.extend_from_slice(&compressed);
+            body
+        };
+
+        let (late_tx, mut rx_late) = mpsc::channel::<OutboundFrame>(64);
+        let late_kick = Arc::new(Notify::new());
+
+        let (mut rx_live_peer, sync_plan) = {
+            let mut room = state.room.lock().unwrap();
+            let _rx_host = register_test_client(&mut room, 1);
+            let rx_live = register_test_client(&mut room, 2);
+
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_text_object(
+                2,
+                serde_json::json!({
+                    "type": "JOIN_REQUEST",
+                    "peer": { "id": "peer-live", "name": "Live", "color": "#0f0" }
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+            room.handle_text_object(
+                1,
+                serde_json::json!({
+                    "type": "DOC_SYNC_RESPONSE",
+                    "targetPeerId": "__server__",
+                    "dimensions": { "width": 512, "height": 512 },
+                    "colorMode": "color",
+                    "layers": [
+                        { "id": "l1", "name": "Layer 1", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                    ]
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            );
+
+            // 1. Orphaned SUBRECT_LZ4 before any base tile exists MUST be rejected
+            let orphan_raw = vec![0xeeu8; 8 * 8 * 4];
+            let orphan_body = make_subrect_payload(10, 10, 8, 8, &orphan_raw);
+            let seq_before_orphan = room.seq;
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l1", 0, 0, 1, 4, TILE_CODEC_SUBRECT_LZ4, &orphan_body),
+            );
+            assert_eq!(room.seq, seq_before_orphan, "orphaned sub-rect must be rejected");
+            assert!(room.tiles.is_empty());
+
+            // 2. Seed base SOLID tile at (0,0) with RGBA=(10, 20, 30, 255)
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l1", 0, 0, 1, 4, TILE_CODEC_SOLID, &[10, 20, 30, 255]),
+            );
+            let seq_after_base = room.seq;
+
+            // 3. Out-of-bounds sub-rect (rx=250, rw=16 -> 266 > 256) & misaligned 1-bit sub-rect rejected
+            let oob_body = make_subrect_payload(250, 0, 16, 4, &vec![255u8; 16 * 4 * 4]);
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l1", 0, 0, 2, 4, TILE_CODEC_SUBRECT_LZ4, &oob_body),
+            );
+            assert_eq!(room.seq, seq_after_base, "out-of-bounds sub-rect must be rejected");
+
+            // 4. Valid 4x4 sub-rect patch at (8, 12) painting RGBA=(200, 100, 50, 255)
+            let mut patch_rgba = Vec::with_capacity(4 * 4 * 4);
+            for _ in 0..16 {
+                patch_rgba.extend_from_slice(&[200, 100, 50, 255]);
+            }
+            let valid_body = make_subrect_payload(8, 12, 4, 4, &patch_rgba);
+            room.handle_binary_frame(
+                1,
+                make_tile_packet_with_format("l1", 0, 0, 2, 4, TILE_CODEC_SUBRECT_LZ4, &valid_body),
+            );
+            assert_eq!(room.seq, seq_after_base + 1);
+
+            // Verify server tile store holds a SELF-CONTAINED full tile (NEVER SUBRECT_LZ4!)
+            let key = TileKey { layer_id: "l1".to_string(), tile_x: 0, tile_y: 0 };
+            let stored = room.tiles.get(&key).expect("composed tile stored");
+            let (_, stored_ver, stored_codec) =
+                parse_tile_delta_header(&stored[BINARY_HEADER_BYTES..]).unwrap();
+            assert_eq!(stored_ver, 2);
+            assert_ne!(stored_codec, TILE_CODEC_SUBRECT_LZ4);
+
+            // Decompress stored full tile & verify exact pixel composition
+            let lid_len = u16::from_le_bytes([stored[11], stored[12]]) as usize;
+            let body_off = 13 + lid_len + 14;
+            let full_pixels = match stored_codec {
+                TILE_CODEC_LZ4 => lz4_flex::block::decompress(&stored[body_off..], 256 * 256 * 4).unwrap(),
+                TILE_CODEC_RAW => stored[body_off..].to_vec(),
+                other => panic!("unexpected stored codec {}", other),
+            };
+            // Outside patch (0, 0) stays original solid base
+            assert_eq!(&full_pixels[0..4], &[10, 20, 30, 255]);
+            // Inside patch (8, 12) has exact patched pixel
+            let patched_idx = (12 * 256 + 8) * 4;
+            assert_eq!(&full_pixels[patched_idx..patched_idx + 4], &[200, 100, 50, 255]);
+
+            // Verify op_log also holds self-contained full tile, NEVER sub-rect
+            let last_op = room.op_log.back().unwrap();
+            if let OpPayload::Binary(op_bin) = &last_op.payload {
+                let (_, _, op_codec) =
+                    parse_tile_delta_header(&op_bin[BINARY_HEADER_BYTES..]).unwrap();
+                assert_ne!(op_codec, TILE_CODEC_SUBRECT_LZ4);
+            } else {
+                panic!("expected binary op_log entry");
+            }
+
+            // Register late joiner to verify snapshot delivers composed full tile
+            room.clients.insert(
+                3,
+                ClientHandle {
+                    tx: late_tx.clone(),
+                    kick: Arc::clone(&late_kick),
+                    live: false,
+                    sync_in_progress: true,
+                },
+            );
+            let plan = room.build_full_sync_plan(3, "late-joiner", None, false, false);
+            (rx_live, plan)
+        };
+
+        // Live peer received base SOLID tile followed by compact SUBRECT_LZ4 wire patch
+        let mut live_codecs = Vec::new();
+        while let Ok(frame) = rx_live_peer.try_recv() {
+            if let OutboundFrame::Binary(bin) = frame {
+                if bin[2] == CODE_TILE_DELTA {
+                    let (_, _, codec) = parse_tile_delta_header(&bin[BINARY_HEADER_BYTES..]).unwrap();
+                    live_codecs.push(codec);
+                }
+            }
+        }
+        assert_eq!(live_codecs, vec![TILE_CODEC_SOLID, TILE_CODEC_SUBRECT_LZ4]);
+
+        // Late joiner receives complete self-contained tile (NEVER orphaned sub-rect!)
+        run_client_sync_task(state.clone(), 3, late_tx, sync_plan).await;
+        let mut late_codecs = Vec::new();
+        while let Ok(frame) = rx_late.try_recv() {
+            if let OutboundFrame::Binary(bin) = frame {
+                if bin[2] == CODE_TILE_DELTA {
+                    let (_, ver, codec) = parse_tile_delta_header(&bin[BINARY_HEADER_BYTES..]).unwrap();
+                    assert_eq!(ver, 2);
+                    assert_ne!(codec, TILE_CODEC_SUBRECT_LZ4);
+                    late_codecs.push(codec);
+                }
+            }
+        }
+        assert_eq!(late_codecs.len(), 1);
+    }
+
+    #[test]
+    fn test_brush_profile_cache_and_slim_stroke_start_layer_lock() {
+        let mut room = RoomState::new("ProfileRoom".to_string());
+        let mut rx_host = register_test_client(&mut room, 1);
+        let mut rx_guest = register_test_client(&mut room, 2);
+
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            2,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "guest-1", "name": "Guest", "color": "#0ff" }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "DOC_SYNC_RESPONSE",
+                "targetPeerId": "__server__",
+                "dimensions": { "width": 512, "height": 512 },
+                "colorMode": "color",
+                "layers": [
+                    {
+                        "id": "layer-locked",
+                        "name": "Locked",
+                        "type": "raster",
+                        "visible": true,
+                        "opacity": 1.0,
+                        "blendMode": "normal",
+                        "locked": false,
+                        "ownerPeerId": "host-1",
+                        "reservedByPeerId": "host-1",
+                        "parentId": null
+                    }
+                ]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        // Drain setup frames
+        while rx_host.try_recv().is_ok() {}
+        while rx_guest.try_recv().is_ok() {}
+
+        // 1. Host sends full JSON STROKE_START carrying brushProfileHash -> server caches profile
+        let hash = "0123456789abcdef0123456789abcdef";
+        let full_start_json = serde_json::json!({
+            "strokeId": "s-1",
+            "peerId": "host-1",
+            "peerName": "Host",
+            "peerColor": "#fff",
+            "layerId": "layer-locked",
+            "tool": "brush",
+            "brushProfileHash": hash,
+            "brushSettings": { "size": 12, "opacity": 1, "color": "#000000" },
+            "startPoint": { "x": 10, "y": 20, "pressure": 0.5, "width": 12 }
+        })
+        .to_string();
+        let mut full_pkt = Vec::with_capacity(BINARY_HEADER_BYTES + full_start_json.len());
+        full_pkt.extend_from_slice(&[BINARY_MAGIC_0, BINARY_MAGIC_1, CODE_STROKE_START]);
+        full_pkt.extend_from_slice(&0u32.to_le_bytes());
+        full_pkt.extend_from_slice(&(full_start_json.len() as u32).to_le_bytes());
+        full_pkt.extend_from_slice(full_start_json.as_bytes());
+        room.handle_binary_frame(1, full_pkt);
+        assert!(room.brush_profiles.get(hash).is_some());
+        while rx_guest.try_recv().is_ok() {}
+
+        // 2. Guest requests profile via CODE_BRUSH_PROFILE_REQUEST -> unicast reply from cache (host NOT spammed)
+        let req_json = serde_json::json!({ "hash": hash, "senderId": "guest-1" }).to_string();
+        let mut req_pkt = Vec::with_capacity(BINARY_HEADER_BYTES + req_json.len());
+        req_pkt.extend_from_slice(&[BINARY_MAGIC_0, BINARY_MAGIC_1, CODE_BRUSH_PROFILE_REQUEST]);
+        req_pkt.extend_from_slice(&0u32.to_le_bytes());
+        req_pkt.extend_from_slice(&(req_json.len() as u32).to_le_bytes());
+        req_pkt.extend_from_slice(req_json.as_bytes());
+        room.handle_binary_frame(2, req_pkt);
+
+        let OutboundFrame::Binary(profile_reply) = rx_guest.try_recv().unwrap() else {
+            panic!("expected unicast CODE_BRUSH_PROFILE_DATA reply");
+        };
+        assert_eq!(profile_reply[2], CODE_BRUSH_PROFILE_DATA);
+        assert_eq!(profile_reply[11], 32);
+        assert_eq!(&profile_reply[12..44], hash.as_bytes());
+        assert!(rx_host.try_recv().is_err(), "host must not be flooded on server cache hit");
+
+        // 3. Guest attempts slim binary STROKE_START v2 on host's locked layer -> LAYER_LOCKED ACCESS_DENIED
+        let lid = b"layer-locked";
+        let mut slim_payload = vec![0u8; 20 + lid.len() + 20];
+        slim_payload[0] = STROKE_START_BINARY_VERSION;
+        slim_payload[1] = 0; // flags
+        // bytes 2..18 = 16-byte hash, byte 18 = toolCode, byte 19 = layerIdLen
+        slim_payload[19] = lid.len() as u8;
+        slim_payload[20..20 + lid.len()].copy_from_slice(lid);
+        let mut slim_pkt = Vec::with_capacity(BINARY_HEADER_BYTES + slim_payload.len());
+        slim_pkt.extend_from_slice(&[BINARY_MAGIC_0, BINARY_MAGIC_1, CODE_STROKE_START]);
+        slim_pkt.extend_from_slice(&0u32.to_le_bytes());
+        slim_pkt.extend_from_slice(&(slim_payload.len() as u32).to_le_bytes());
+        slim_pkt.extend_from_slice(&slim_payload);
+
+        room.handle_binary_frame(2, slim_pkt);
+        let OutboundFrame::Text(denied) = rx_guest.try_recv().unwrap() else {
+            panic!("expected ACCESS_DENIED for locked layer on slim STROKE_START v2");
+        };
+        let v: serde_json::Value = serde_json::from_str(&denied).unwrap();
+        assert_eq!(v["type"], "ACCESS_DENIED");
+        assert_eq!(v["code"], "LAYER_LOCKED");
+        assert!(rx_host.try_recv().is_err(), "blocked slim STROKE_START must not relay to host");
+    }
+
+    #[test]
+    fn test_ping_pong_chunk_v2_and_consistency_audit_resync() {
+        let mut room = RoomState::new("AuditRoom".to_string());
+        let mut rx_host = register_test_client(&mut room, 1);
+        let mut rx_guest = register_test_client(&mut room, 2);
+        let mut rx_viewer = register_test_client(&mut room, 3);
+
+        // Pre-join CODE_PING works immediately without advancing seq or broadcasting
+        let mut ping_pkt = Vec::with_capacity(BINARY_HEADER_BYTES + PING_PAYLOAD_BYTES);
+        ping_pkt.extend_from_slice(&[BINARY_MAGIC_0, BINARY_MAGIC_1, CODE_PING]);
+        ping_pkt.extend_from_slice(&0u32.to_le_bytes());
+        ping_pkt.extend_from_slice(&(PING_PAYLOAD_BYTES as u32).to_le_bytes());
+        ping_pkt.extend_from_slice(&42u32.to_le_bytes());
+        ping_pkt.extend_from_slice(&12345.5f64.to_le_bytes());
+        room.handle_binary_frame(2, ping_pkt);
+        assert_eq!(room.seq, 0, "CODE_PING must never advance seq");
+        let OutboundFrame::Binary(pong) = rx_guest.try_recv().unwrap() else {
+            panic!("expected immediate CODE_PONG echo");
+        };
+        assert_eq!(pong[2], CODE_PONG);
+        assert_eq!(&pong[11..23], &[42, 0, 0, 0, 0, 0, 0, 0, 192, 28, 200, 64]);
+        assert!(rx_host.try_recv().is_err());
+
+        // Join host, editor guest, and viewer
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "host-1", "name": "Host", "color": "#fff", "isHost": true }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            2,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "guest-1", "name": "Guest", "color": "#0f0" }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            3,
+            serde_json::json!({
+                "type": "JOIN_REQUEST",
+                "peer": { "id": "viewer-1", "name": "Viewer", "color": "#00f" }
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "PEER_ROLE_UPDATE",
+                "targetPeerId": "viewer-1",
+                "role": "viewer"
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_text_object(
+            1,
+            serde_json::json!({
+                "type": "DOC_SYNC_RESPONSE",
+                "targetPeerId": "__server__",
+                "dimensions": { "width": 512, "height": 512 },
+                "colorMode": "color",
+                "layers": [
+                    { "id": "l1", "name": "Layer 1", "type": "raster", "visible": true, "opacity": 1.0, "blendMode": "normal", "locked": false, "parentId": null }
+                ]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        room.handle_binary_frame(
+            1,
+            make_tile_packet_with_format("l1", 0, 0, 5, 4, TILE_CODEC_SOLID, &[1, 2, 3, 255]),
+        );
+        while rx_host.try_recv().is_ok() {}
+        while rx_guest.try_recv().is_ok() {}
+        while rx_viewer.try_recv().is_ok() {}
+
+        // CODE_STROKE_CHUNK_V2 relayed for editor, blocked for viewer
+        let mut chunk_v2 = Vec::with_capacity(BINARY_HEADER_BYTES + 12);
+        chunk_v2.extend_from_slice(&[BINARY_MAGIC_0, BINARY_MAGIC_1, CODE_STROKE_CHUNK_V2]);
+        chunk_v2.extend_from_slice(&0u32.to_le_bytes());
+        chunk_v2.extend_from_slice(&12u32.to_le_bytes());
+        chunk_v2.extend_from_slice(&[1, b's', 1, b'p', 1, 0, 0x02, 0, 0, 0, 0, 0]);
+        room.handle_binary_frame(2, chunk_v2.clone());
+        let OutboundFrame::Binary(relayed) = rx_host.try_recv().unwrap() else {
+            panic!("expected relayed CODE_STROKE_CHUNK_V2");
+        };
+        assert_eq!(relayed[2], CODE_STROKE_CHUNK_V2);
+        while rx_viewer.try_recv().is_ok() {}
+
+        // Viewer CODE_STROKE_CHUNK_V2 is silently dropped (never relayed to host/editors)
+        let seq_before_viewer_chunk = room.seq;
+        room.handle_binary_frame(3, chunk_v2);
+        assert_eq!(room.seq, seq_before_viewer_chunk);
+        assert!(rx_host.try_recv().is_err(), "viewer CODE_STROKE_CHUNK_V2 must not relay");
+        assert!(rx_guest.try_recv().is_err(), "viewer CODE_STROKE_CHUNK_V2 must not relay");
+
+        // STATE_CHECKSUM_AUDIT allowed from Host only, ignored from Guest
+        let audit_obj = serde_json::json!({
+            "type": "STATE_CHECKSUM_AUDIT",
+            "auditSeq": room.seq,
+            "docHash": 123456u32,
+            "layers": [{ "layerId": "l1", "hash": 789u32, "tileCount": 1 }]
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        room.handle_text_object(2, audit_obj.clone());
+        assert!(rx_host.try_recv().is_err(), "non-host audit must be ignored");
+        room.handle_text_object(1, audit_obj);
+        let OutboundFrame::Text(audit_rx) = rx_guest.try_recv().unwrap() else {
+            panic!("expected host STATE_CHECKSUM_AUDIT broadcast");
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&audit_rx).unwrap()["type"],
+            "STATE_CHECKSUM_AUDIT"
+        );
+        while rx_viewer.try_recv().is_ok() {}
+
+        // TILE_RESYNC_REQUEST returns existing stored tile + empty tombstone for missing phantom tile
+        room.handle_text_object(
+            2,
+            serde_json::json!({
+                "type": "TILE_RESYNC_REQUEST",
+                "tileKeys": ["l1:0:0", "l1:9:9"]
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        );
+        let OutboundFrame::Binary(resync_1) = rx_guest.try_recv().unwrap() else {
+            panic!("expected stored tile resync");
+        };
+        let (k1, v1, c1) = parse_tile_delta_header(&resync_1[BINARY_HEADER_BYTES..]).unwrap();
+        assert_eq!(k1, TileKey { layer_id: "l1".into(), tile_x: 0, tile_y: 0 });
+        assert_eq!(v1, 5);
+        assert_eq!(c1, TILE_CODEC_SOLID);
+
+        let OutboundFrame::Binary(resync_2) = rx_guest.try_recv().unwrap() else {
+            panic!("expected empty tombstone resync for missing tile");
+        };
+        let (k2, _, c2) = parse_tile_delta_header(&resync_2[BINARY_HEADER_BYTES..]).unwrap();
+        assert_eq!(k2, TileKey { layer_id: "l1".into(), tile_x: 9, tile_y: 9 });
+        assert_eq!(c2, TILE_CODEC_EMPTY);
+        assert!(rx_host.try_recv().is_err(), "TILE_RESYNC_REQUEST must reply unicast only");
     }
 }

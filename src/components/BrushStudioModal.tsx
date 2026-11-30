@@ -9,9 +9,11 @@ import {
   Sparkles,
   Sliders,
   Info,
+  RotateCcw,
 } from 'lucide-react';
 import type { BrushCategory, BrushSettings, CspBrush } from '../types/editor';
 import { useToolStore, toolStoreActions } from '../stores';
+import { IconButton } from './ui';
 import { ALL_BUILTIN_BRUSHES } from '../utils/presetBrushes';
 import {
   DEFAULT_BRUSH_PRESET_ID,
@@ -198,77 +200,130 @@ export const BrushStudioModal: React.FC<BrushStudioModalProps> = ({
 
   if (!isOpen) return null;
 
+  const isTabFeatureActive = (tabId: StudioTabId): boolean => {
+    switch (tabId) {
+      case 'texture':
+        return (brushSettings.grain ?? brushSettings.textureDensity ?? 0) > 0.01;
+      case 'dual':
+        return Boolean(brushSettings.dualBrush);
+      case 'mixing':
+        return Boolean(brushSettings.naturalPaint?.enabled || brushSettings.colorMixing);
+      case 'impasto':
+        return Boolean(brushSettings.impasto?.enabled || (brushSettings.wetEdge ?? 0) > 0.01);
+      default:
+        return false;
+    }
+  };
+
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Brush Studio — ${brushName}`}
+      data-testid="brush-studio-modal"
+      className="fixed inset-0 z-50 bg-ui-overlay flex items-center justify-center p-4 select-none"
       onPointerDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <div className="w-full max-w-[1060px] h-[min(86vh,720px)] bg-[#202020] border border-white/12 rounded-xl shadow-2xl flex flex-col overflow-hidden text-[#e5e5e5]">
-        {/* Header */}
-        <div className="px-4 py-2.5 bg-[#191919] border-b border-white/[0.08] flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
-            <Paintbrush className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <h2 className="text-[13px] font-semibold tracking-tight truncate">
-              Brush Studio — {brushName}
-            </h2>
-            <span className="text-[10px] px-1.5 py-0.5 rounded bg-white/[0.06] text-[#a3a3a3] uppercase">
+      <div className="w-full max-w-[1080px] h-[min(86vh,740px)] bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover flex flex-col overflow-hidden text-ui-primary">
+        {/* Instrument Header */}
+        <div className="h-11 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-6 h-6 rounded-ui-xs bg-ui-panel border border-ui-subtle flex items-center justify-center text-ui-accent shrink-0">
+              <Paintbrush className="w-3.5 h-3.5" />
+            </div>
+            <div className="flex items-baseline gap-2 min-w-0">
+              <span className="text-[10px] font-ui-mono uppercase tracking-[0.1em] text-ui-muted shrink-0">
+                Brush Studio
+              </span>
+              <span className="text-ui-disabled shrink-0">/</span>
+              <h2 className="text-[13px] font-medium tracking-tight truncate text-ui-primary">
+                {brushName}
+              </h2>
+            </div>
+            <span className="text-[9.5px] font-ui-mono px-1.5 py-0.5 rounded-ui-xs bg-ui-input border border-ui-subtle text-ui-secondary uppercase shrink-0">
               {brushSettings.renderMode ?? 'stamp'}
             </span>
           </div>
-          <div className="flex items-center gap-2">
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <IconButton
+              size="sm"
+              variant="subtle"
+              onClick={handleResetDefault}
+              title="Reset brush to default"
+              icon={<RotateCcw className="w-3.5 h-3.5" />}
+            />
             <button
               type="button"
               onClick={() => handleSaveAsNewPreset()}
-              className="px-2.5 py-1 rounded bg-[var(--accent)] hover:opacity-90 text-[11px] font-medium text-white cursor-pointer"
+              className="h-[var(--ui-control-height)] px-3 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-[11px] font-medium transition-opacity cursor-pointer"
             >
               Save New Preset
             </button>
-            <button
-              type="button"
+            <IconButton
+              size="sm"
               onClick={onClose}
               title="Close Brush Studio (Esc)"
-              className="p-1 rounded text-[#8a8a8a] hover:text-white hover:bg-white/10 cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+              icon={<X className="w-4 h-4" />}
+            />
           </div>
         </div>
 
-        {/* Main 3-Column Layout: Tabs | Scratchpad | Inspector */}
+        {/* Main 3-Column Instrument Layout: Category Rail | Framed Scratchpad | Property Inspector */}
         <div className="flex-1 flex min-h-0">
-          {/* Left Tab Rail */}
-          <nav className="w-[156px] bg-[#181818] border-r border-white/[0.08] p-2 space-y-0.5 shrink-0 overflow-y-auto">
+          {/* Left Category Navigation Rail */}
+          <nav
+            aria-label="Brush Studio Sections"
+            className="w-[164px] bg-ui-header border-r border-ui-subtle p-1.5 space-y-0.5 shrink-0 overflow-y-auto"
+          >
             {STUDIO_TABS.map((tab) => {
               const selected = activeTab === tab.id;
+              const featureOn = isTabFeatureActive(tab.id);
               return (
                 <button
                   key={tab.id}
                   type="button"
+                  data-testid={`brush-studio-tab-${tab.id}`}
+                  aria-current={selected ? 'page' : undefined}
                   onClick={() => setActiveTab(tab.id)}
-                  className={`w-full flex items-center gap-2 px-2.5 py-2 rounded-md text-[11px] transition-colors cursor-pointer ${
+                  className={`ui-icon-stroke relative w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-ui-xs text-[11px] transition-colors cursor-pointer border text-left ${
                     selected
-                      ? 'bg-[#2c2c2c] text-white font-medium border border-white/[0.08]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-white/[0.04]'
+                      ? 'bg-ui-accent-subtle text-ui-primary font-medium border-ui-accent-border/40'
+                      : 'text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover border-transparent'
                   }`}
                 >
-                  <span className={selected ? 'text-[var(--accent)]' : 'opacity-75'}>
-                    {tab.icon}
+                  {selected && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-ui-accent"
+                    />
+                  )}
+                  <span className="flex items-center gap-2 min-w-0">
+                    <span className={selected ? 'text-ui-accent shrink-0' : 'text-ui-icon-muted shrink-0'}>
+                      {tab.icon}
+                    </span>
+                    <span className="truncate">{tab.label}</span>
                   </span>
-                  <span className="truncate">{tab.label}</span>
+                  {featureOn && (
+                    <span
+                      aria-label={`${tab.label} active`}
+                      className="w-1.5 h-1.5 rounded-full bg-ui-accent shrink-0"
+                    />
+                  )}
                 </button>
               );
             })}
           </nav>
 
           {/* Center Interactive Live Scratchpad */}
-          <div className="flex-1 min-w-[320px] flex flex-col">
+          <div className="flex-1 min-w-[320px] flex flex-col min-h-0">
             <BrushStudioScratchpad brushSettings={brushSettings} />
           </div>
 
-          {/* Right Parameter Inspector */}
-          <div className="w-[370px] bg-[#1e1e1e] p-3.5 overflow-y-auto shrink-0">
+          {/* Right Parameter Inspector (Hairline SectionDisclosure stack) */}
+          <div className="w-[376px] bg-ui-panel border-l border-ui-subtle overflow-y-auto overflow-x-hidden shrink-0">
             {activeTab === 'shape' && (
               <ShapeBristlesTab bs={brushSettings} onPatch={handlePatchSettings} />
             )}

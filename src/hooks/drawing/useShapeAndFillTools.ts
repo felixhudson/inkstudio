@@ -113,7 +113,7 @@ export interface UseShapeAndFillToolsResult {
   lassoFillPreview: LassoFillPreview | null;
   openLayerForEditing: (layer: LayerItem) => boolean;
   isPipetteSamplingRef: React.MutableRefObject<boolean>;
-  handleSampleColor: (pt: { x: number; y: number }) => void;
+  handleSampleColor: (pt: { x: number; y: number }, commit?: boolean) => void;
   handleConfirmText: () => void;
   handleCancelText: () => void;
   handleConfirmBalloon: () => void;
@@ -376,7 +376,7 @@ export function useShapeAndFillTools({
   }, []);
 
   const handleSampleColor = useCallback(
-    (pt: { x: number; y: number }) => {
+    (pt: { x: number; y: number }, commit = true) => {
       const sampled = sampleCompositedColor(
         layers,
         documentStore.getActiveTileGrid(),
@@ -389,7 +389,7 @@ export function useShapeAndFillTools({
         selection?.floating
       );
       if (sampled) {
-        toolStoreActions.setPrimaryColor(sampled, true, colorMode);
+        toolStoreActions.setPrimaryColor(sampled, commit, colorMode);
       }
     },
     [
@@ -511,7 +511,7 @@ export function useShapeAndFillTools({
           // Ignore pointer capture errors
         }
         isPipetteSamplingRef.current = true;
-        handleSampleColor(pt);
+        handleSampleColor(pt, false);
         return true;
       }
 
@@ -914,7 +914,7 @@ export function useShapeAndFillTools({
       if (tool === 'pipette') {
         if (isPipetteSamplingRef.current) {
           const pt = getCanvasCoords(e);
-          handleSampleColor(pt);
+          handleSampleColor(pt, false);
         }
         return true;
       }
@@ -1066,7 +1066,7 @@ export function useShapeAndFillTools({
         }
         if (isPipetteSamplingRef.current) {
           isPipetteSamplingRef.current = false;
-          handleSampleColor(pt);
+          handleSampleColor(pt, true);
         }
         return true;
       }

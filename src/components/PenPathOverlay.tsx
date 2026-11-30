@@ -176,7 +176,7 @@ export const PenPathOverlay: React.FC<PenPathOverlayProps> = React.memo(
         {/* Floating Bézier Path Action Bar */}
         <div
           onPointerDown={(e) => e.stopPropagation()}
-          className="absolute z-40 pointer-events-auto flex items-center gap-1 px-1.5 py-1 rounded bg-[#181818]/95 border border-white/15 shadow-lg"
+          className="absolute z-40 pointer-events-auto flex items-center gap-1 px-1.5 py-1 rounded-ui-sm bg-ui-floating border border-ui-default shadow-ui-floating text-ui-primary"
           style={{
             left: `${barX}px`,
             top: `${barY}px`,
@@ -184,14 +184,14 @@ export const PenPathOverlay: React.FC<PenPathOverlayProps> = React.memo(
             transformOrigin: 'top left',
           }}
         >
-          <span className="text-[10px] text-[#8a8a8a] px-1 font-mono">
+          <span className="text-[10px] text-ui-muted px-1 font-ui-mono tabular-nums">
             {knots.length}pt{closed ? ' · Closed' : ''}
           </span>
           {knots.length >= 2 && (
             <button
               type="button"
               onClick={onToggleClose}
-              className="px-1.5 py-0.5 rounded bg-[#2c2c2c] text-[#e5e5e5] text-[10px] hover:bg-[#3a3a3a] cursor-pointer"
+              className="px-1.5 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary text-[10px] transition-colors cursor-pointer"
             >
               {closed ? 'Open' : 'Close'}
             </button>
@@ -200,7 +200,7 @@ export const PenPathOverlay: React.FC<PenPathOverlayProps> = React.memo(
             <button
               type="button"
               onClick={onCommit}
-              className="px-2 py-0.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] text-[10px] font-medium cursor-pointer"
+              className="px-2 py-0.5 rounded-ui-xs bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-[10px] font-medium transition-opacity cursor-pointer"
             >
               Commit
             </button>
@@ -208,7 +208,7 @@ export const PenPathOverlay: React.FC<PenPathOverlayProps> = React.memo(
           <button
             type="button"
             onClick={onCancel}
-            className="px-1.5 py-0.5 rounded bg-[#2c2c2c] text-[#e5e5e5] text-[10px] hover:bg-[#3a3a3a] cursor-pointer"
+            className="px-1.5 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-primary text-[10px] transition-colors cursor-pointer"
           >
             Cancel
           </button>

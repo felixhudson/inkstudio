@@ -757,3 +757,160 @@ export function resetBrushAssetCache(): void {
   readyListeners.clear();
   registeredListeners.clear();
 }
+
+// --- Content-Addressed BrushSettings Profile Caching Helpers ---
+
+const profileTextEncoder = new TextEncoder();
+
+export interface BrushProfileDynamicOverrides {
+  color: string;
+  size: number;
+  opacity: number;
+}
+
+export interface CanonicalBrushProfile {
+  /** Base BrushSettings with DOM/base64 fields stripped and dynamic color/size/opacity normalized. */
+  baseSettings: BrushSettings;
+  assetRefs?: BrushAssetRefs;
+}
+
+/**
+ * Produces a deterministic canonical JSON string with sorted object keys so identical
+ * brush configurations always yield the exact same 128-bit profile hash across peers & servers.
+ */
+function canonicalJsonStringify(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    const parts: string[] = [];
+    for (let i = 0; i < value.length; i++) {
+      const item = value[i];
+      parts.push(item === undefined ? 'null' : canonicalJsonStringify(item));
+    }
+    return `[${parts.join(',')}]`;
+  }
+  const obj = value as Record<string, unknown>;
+  const keys = Object.keys(obj).sort();
+  const parts: string[] = [];
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i];
+    const v = obj[k];
+    if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+    parts.push(`${JSON.stringify(k)}:${canonicalJsonStringify(v)}`);
+  }
+  return `{${parts.join(',')}}`;
+}
+
+/**
+ * Sanitizes and normalizes a BrushSettings object into a canonical base profile
+ * (independent of dynamic `color`, `size`, and `opacity` which travel cheaply in slim STROKE_START).
+ */
+export function canonicalizeBrushProfileSettings(raw: BrushSettings): BrushSettings {
+  const flow = Number.isFinite(raw.flow) ? Math.max(0.01, Math.min(1, raw.flow)) : 1;
+  const spacing = Number.isFinite(raw.spacing) ? Math.max(0.01, Math.min(2, raw.spacing)) : 0.1;
+  const dynamics = raw.dynamics
+    ? {
+        ...raw.dynamics,
+        count: Number.isFinite(raw.dynamics.count)
+          ? Math.max(1, Math.min(16, Math.round(raw.dynamics.count)))
+          : 1,
+      }
+    : undefined;
+  const spray = raw.spray
+    ? {
+        ...raw.spray,
+        density: Number.isFinite(raw.spray.density)
+          ? Math.max(1, Math.min(64, Math.round(raw.spray.density)))
+          : 12,
+        size: Number.isFinite(raw.spray.size)
+          ? Math.max(1, Math.min(200, raw.spray.size))
+          : 3,
+      }
+    : undefined;
+
+  const {
+    customTipDataUrl: _tipUrl,
+    customTipImage: _tipImg,
+    dualTipDataUrl: _dualUrl,
+    dualTipImage: _dualImg,
+    dualSubTips: _dualSubTips,
+    dualSubTipImages: _dualSubImgs,
+    dualBrushConfig: rawDualCfg,
+    paperTexture: _paperUrl,
+    paperTextureImage: _paperImg,
+    subTips: _subTips,
+    subTipImages: _subImgs,
+    color: _color,
+    size: _size,
+    opacity: _opacity,
+    ...rest
+  } = raw;
+
+  let cleanDualCfg: BrushSettings['dualBrushConfig'] = undefined;
+  if (rawDualCfg && typeof rawDualCfg === 'object') {
+    const {
+      tipDataUrl: _dUrl,
+      tipImage: _dImg,
+      subTips: _dSubTips,
+      subTipImages: _dSubImgs,
+      ...restDual
+    } = rawDualCfg;
+    cleanDualCfg = restDual;
+  }
+
+  return {
+    ...rest,
+    ...(cleanDualCfg ? { dualBrushConfig: cleanDualCfg } : {}),
+    color: '#000000',
+    size: 10,
+    opacity: 1,
+    flow,
+    spacing,
+    ...(dynamics ? { dynamics } : {}),
+    ...(spray ? { spray } : {}),
+  } as BrushSettings;
+}
+
+/**
+ * Computes a fast deterministic 128-bit hex hash (32 lowercase hex chars) for a
+ * brush configuration `{ wireSettings, assetRefs }`, normalized over dynamic color/size/opacity.
+ */
+export function computeBrushProfileHash(
+  wireSettings: BrushSettings,
+  assetRefs?: BrushAssetRefs
+): { hash: string; canonicalProfile: CanonicalBrushProfile; canonicalJson: string } {
+  const baseSettings = canonicalizeBrushProfileSettings(wireSettings);
+  const cleanRefs = sanitizeBrushAssetRefs(assetRefs);
+  const payloadObj = cleanRefs
+    ? { settings: baseSettings, assetRefs: cleanRefs }
+    : { settings: baseSettings };
+  const canonicalJson = canonicalJsonStringify(payloadObj);
+  const hash = computeBrushAssetHash(profileTextEncoder.encode(canonicalJson));
+  return {
+    hash,
+    canonicalProfile: {
+      baseSettings,
+      ...(cleanRefs ? { assetRefs: cleanRefs } : {}),
+    },
+    canonicalJson,
+  };
+}
+
+/**
+ * Reconstructs a full BrushSettings by applying slim STROKE_START dynamic overrides
+ * (`color`, `size`, `opacity`) onto a cached canonical base profile.
+ */
+export function applyBrushProfileOverrides(
+  baseSettings: BrushSettings,
+  overrides: BrushProfileDynamicOverrides
+): BrushSettings {
+  return {
+    ...baseSettings,
+    color: overrides.color,
+    size: Number.isFinite(overrides.size) ? Math.max(0.5, Math.min(2000, overrides.size)) : 8,
+    opacity: Number.isFinite(overrides.opacity)
+      ? Math.max(0, Math.min(1, overrides.opacity))
+      : 1,
+  };
+}

@@ -25,7 +25,7 @@ import {
 } from '../types/multiplayer';
 import { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import { ResizeCanvasOptions } from '../types/settings';
-import { useMultiplayer } from './useMultiplayer';
+import { RemoteTileBatchInfo, useMultiplayer } from './useMultiplayer';
 import { getNextCollabLayerName } from './useLayerManager';
 import { multiplayerService } from '../services/multiplayerService';
 import { get2DContext } from '../utils/canvasUtils';
@@ -33,6 +33,7 @@ import {
   deepEqualWireValue,
   diffWireLayerTrees,
   serializeLayerForWire,
+  serializeLayersForWireCached,
 } from '../utils/collabSyncUtils';
 import {
   canDeleteLayer,
@@ -58,7 +59,14 @@ import {
   stepInterpolatedFollowCamera,
 } from '../utils/collabFeatures';
 import { saveCustomBrush } from '../utils/brushStorage';
-import { RemoteStrokeSession } from '../engine/RemoteStrokeRenderer';
+import {
+  REMOTE_STROKE_COMMIT_FALLBACK_TIMEOUT_MS,
+  RemoteStrokeSession,
+} from '../engine/RemoteStrokeRenderer';
+import {
+  ComputeRemoteDraftSurfaceParams,
+  RemoteDraftCanvasManager,
+} from '../engine/RemoteDraftCanvasManager';
 import { renderVectorStroke } from '../utils/vectorEngine';
 import { documentStore } from '../utils/documentStore';
 import { TileFormat, releaseTemporaryCanvas } from '../utils/tileEngine';
@@ -193,8 +201,15 @@ export function useCollabSync({
   showToast,
 }: UseCollabSyncParams) {
   const remoteDraftCanvasesRef = useRef<Map<string | number, HTMLCanvasElement>>(new Map());
+  const remoteDraftManagerRef = useRef<RemoteDraftCanvasManager | null>(null);
+  if (!remoteDraftManagerRef.current) {
+    remoteDraftManagerRef.current = new RemoteDraftCanvasManager(remoteDraftCanvasesRef.current);
+  }
+  const remoteDraftManager = remoteDraftManagerRef.current;
+  const remoteDraftRecropRafRef = useRef<number | null>(null);
   const pendingAssignedLayerIdRef = useRef<string | undefined>(undefined);
   const remoteStrokeSessionsRef = useRef<Map<string, RemoteStrokeSession>>(new Map());
+  const hasPendingTilesForLayerRef = useRef<(layerId: string) => boolean>(() => false);
 
   const dimensionsRef = useRef(dimensions);
   dimensionsRef.current = dimensions;
@@ -203,6 +218,7 @@ export function useCollabSync({
   layersRef.current = layers;
 
   // Canonical last-synced snapshots to compute minimal diffs and prevent echo loops
+  const lastSyncedSourceLayersRef = useRef<LayerItem[]>([]);
   const lastSyncedWireLayersRef = useRef<WireLayerItem[]>([]);
   const wasConnectedRef = useRef(false);
   const lastSyncedPerspectiveRef = useRef<PerspectiveRuler | null>(perspectiveRuler);
@@ -212,7 +228,13 @@ export function useCollabSync({
   );
 
   const markRemoteLayersSynced = useCallback((committedLayers: LayerItem[]) => {
-    lastSyncedWireLayersRef.current = committedLayers.map(serializeLayerForWire);
+    const nextWire = serializeLayersForWireCached(
+      committedLayers,
+      lastSyncedSourceLayersRef.current,
+      lastSyncedWireLayersRef.current
+    );
+    lastSyncedSourceLayersRef.current = committedLayers;
+    lastSyncedWireLayersRef.current = nextWire;
   }, []);
 
   // Follow Camera state & refs
@@ -288,17 +310,73 @@ export function useCollabSync({
     }
   }, []);
 
+  const clearRemoteDraftRecropRaf = useCallback(() => {
+    if (remoteDraftRecropRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(remoteDraftRecropRafRef.current);
+      }
+      remoteDraftRecropRafRef.current = null;
+    }
+  }, []);
+
+  const getRemoteDraftSurfaceParams = useCallback((): ComputeRemoteDraftSurfaceParams => {
+    const vp = viewportRefRef.current?.current;
+    const rect = vp ? vp.getBoundingClientRect() : null;
+    const nav = navigationRef.current;
+    const cam = nav ? nav.getCameraState() : null;
+    return {
+      dimensions: dimensionsRef.current,
+      viewportRect:
+        rect && rect.width > 0 && rect.height > 0
+          ? {
+              left: rect.left,
+              top: rect.top,
+              right: rect.right,
+              bottom: rect.bottom,
+              width: rect.width,
+              height: rect.height,
+            }
+          : null,
+      camera: cam,
+    };
+  }, []);
+
+  const scheduleRemoteDraftRecropIfNeeded = useCallback(() => {
+    if (remoteStrokeSessionsRef.current.size === 0) return;
+    if (remoteDraftRecropRafRef.current !== null) return;
+
+    const runRecrop = () => {
+      remoteDraftRecropRafRef.current = null;
+      if (remoteStrokeSessionsRef.current.size === 0) return;
+      const surfaceParams = getRemoteDraftSurfaceParams();
+      for (const session of remoteStrokeSessionsRef.current.values()) {
+        const res = remoteDraftManager.reconfigureIfNeeded(session.peerId, surfaceParams);
+        if (res && res.reconfigured) {
+          session.replayPreview(res.canvas);
+        }
+      }
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      remoteDraftRecropRafRef.current = requestAnimationFrame(runRecrop);
+    } else {
+      runRecrop();
+    }
+  }, [getRemoteDraftSurfaceParams, remoteDraftManager]);
+
   // Dispose any active remote preview sessions, Follow Camera loop & brush waiters on unmount
   useEffect(() => {
     return () => {
       clearFollowRaf();
       clearPendingBrushTimers();
+      clearRemoteDraftRecropRaf();
       for (const session of remoteStrokeSessionsRef.current.values()) {
-        session.dispose(remoteDraftCanvasesRef.current.get(session.peerId));
+        session.dispose(remoteDraftManager.get(session.peerId));
       }
       remoteStrokeSessionsRef.current.clear();
+      remoteDraftManager.releaseAll();
     };
-  }, [clearFollowRaf, clearPendingBrushTimers]);
+  }, [clearFollowRaf, clearPendingBrushTimers, clearRemoteDraftRecropRaf, remoteDraftManager]);
 
   const broadcastMyCamera = useCallback(
     (immediate = false) => {
@@ -501,15 +579,63 @@ export function useCollabSync({
     [applyGrabbedBrushSnapshot]
   );
 
-  const disposePeerSessions = useCallback(
+  const disposePeerStrokeSessions = useCallback(
     (peerId: string | number) => {
       const peerKey = String(peerId);
       for (const [strokeId, session] of remoteStrokeSessionsRef.current.entries()) {
         if (String(session.peerId) === peerKey) {
-          session.dispose(remoteDraftCanvasesRef.current.get(session.peerId));
+          session.dispose(remoteDraftManager.get(session.peerId));
           remoteStrokeSessionsRef.current.delete(strokeId);
         }
       }
+      remoteDraftManager.release(peerId);
+    },
+    [remoteDraftManager]
+  );
+
+  const completeRemoteStrokeDisposal = useCallback(
+    (strokeId: string, peerId: string | number) => {
+      const session = remoteStrokeSessionsRef.current.get(strokeId);
+      if (session) {
+        const draftCanvas = remoteDraftManager.get(peerId);
+        session.dispose(draftCanvas);
+        remoteStrokeSessionsRef.current.delete(strokeId);
+      }
+
+      // Release/recycle the peer's bounded draft canvas backing store once no active stroke remains
+      const peerKey = String(peerId);
+      let hasOtherActiveSession = false;
+      for (const active of remoteStrokeSessionsRef.current.values()) {
+        if (String(active.peerId) === peerKey) {
+          hasOtherActiveSession = true;
+          break;
+        }
+      }
+      if (!hasOtherActiveSession) {
+        remoteDraftManager.release(peerId);
+      }
+    },
+    [remoteDraftManager]
+  );
+
+  const disposeLayerAwaitingSessions = useCallback(
+    (layerId: string) => {
+      const toDispose: Array<{ strokeId: string; peerId: string | number }> = [];
+      for (const [strokeId, session] of remoteStrokeSessionsRef.current.entries()) {
+        if (session.layerId === layerId && session.isAwaitingTileCommit()) {
+          toDispose.push({ strokeId, peerId: session.peerId });
+        }
+      }
+      for (let i = 0; i < toDispose.length; i++) {
+        completeRemoteStrokeDisposal(toDispose[i].strokeId, toDispose[i].peerId);
+      }
+    },
+    [completeRemoteStrokeDisposal]
+  );
+
+  const disposePeerSessions = useCallback(
+    (peerId: string | number) => {
+      disposePeerStrokeSessions(peerId);
       if (
         followingPeerIdRef.current !== null &&
         peerIdEquals(followingPeerIdRef.current, peerId)
@@ -527,13 +653,13 @@ export function useCollabSync({
         setGrabbingPeerId(null);
       }
     },
-    [clearFollowRaf, clearPendingBrushTimers]
+    [clearFollowRaf, clearPendingBrushTimers, disposePeerStrokeSessions]
   );
 
   const handleRemoteStrokeStart = useCallback(
     (msg: StrokeStartMessage) => {
       // Clean up any stale unfinished live preview from the same peer
-      disposePeerSessions(msg.peerId);
+      disposePeerStrokeSessions(msg.peerId);
 
       const targetLayer = layersRef.current.find((l) => l.id === msg.layerId);
       const session = new RemoteStrokeSession({
@@ -552,24 +678,27 @@ export function useCollabSync({
       });
 
       remoteStrokeSessionsRef.current.set(msg.strokeId, session);
-      const draftCanvas = remoteDraftCanvasesRef.current.get(msg.peerId);
-      session.start(draftCanvas, () => remoteDraftCanvasesRef.current.get(msg.peerId));
+      const draftCanvas = remoteDraftManager.acquire(msg.peerId, getRemoteDraftSurfaceParams());
+      session.start(draftCanvas, () => remoteDraftManager.get(msg.peerId));
     },
-    [colorMode, disposePeerSessions]
+    [colorMode, disposePeerStrokeSessions, getRemoteDraftSurfaceParams, remoteDraftManager]
   );
 
-  const handleRemoteStrokeChunk = useCallback((msg: StrokeChunkMessage) => {
-    const session = remoteStrokeSessionsRef.current.get(msg.strokeId);
-    if (!session) return;
+  const handleRemoteStrokeChunk = useCallback(
+    (msg: StrokeChunkMessage) => {
+      const session = remoteStrokeSessionsRef.current.get(msg.strokeId);
+      if (!session) return;
 
-    const draftCanvas = remoteDraftCanvasesRef.current.get(msg.peerId);
-    session.appendChunk(msg.points, draftCanvas);
-  }, []);
+      const draftCanvas = remoteDraftManager.get(msg.peerId);
+      session.appendChunk(msg.points, draftCanvas);
+    },
+    [remoteDraftManager]
+  );
 
   const handleRemoteStrokeFinish = useCallback(
     (msg: StrokeFinishMessage) => {
       const session = remoteStrokeSessionsRef.current.get(msg.strokeId);
-      const draftCanvas = remoteDraftCanvasesRef.current.get(msg.peerId);
+      const draftCanvas = remoteDraftManager.get(msg.peerId);
 
       // Vector strokes still commit vector geometry; raster strokes commit strictly via LZ4 BINARY_TILE
       if (msg.vectorStroke) {
@@ -644,18 +773,35 @@ export function useCollabSync({
       }
 
       if (session) {
-        session.dispose(draftCanvas);
-        remoteStrokeSessionsRef.current.delete(msg.strokeId);
-      } else if (draftCanvas) {
-        const ctx = get2DContext(draftCanvas);
-        if (ctx) {
-          ctx.resetTransform();
-          ctx.clearRect(0, 0, draftCanvas.width, draftCanvas.height);
+        session.finish(draftCanvas, msg.endPoint);
+
+        const expectsRasterTiles =
+          !msg.vectorStroke &&
+          (msg.expectedTileCount === undefined || msg.expectedTileCount > 0);
+
+        if (expectsRasterTiles) {
+          const expectedCount =
+            typeof msg.expectedTileCount === 'number' && msg.expectedTileCount > 0
+              ? msg.expectedTileCount
+              : 1;
+          const layerHasPendingTiles = hasPendingTilesForLayerRef.current(msg.layerId);
+          if (!session.isTileCommitSatisfied(expectedCount, layerHasPendingTiles)) {
+            session.beginTileCommitHandoff(
+              expectedCount,
+              () => completeRemoteStrokeDisposal(msg.strokeId, msg.peerId),
+              REMOTE_STROKE_COMMIT_FALLBACK_TIMEOUT_MS
+            );
+            return;
+          }
         }
-        draftCanvas.style.opacity = '';
+
+        completeRemoteStrokeDisposal(msg.strokeId, msg.peerId);
+        return;
       }
+
+      completeRemoteStrokeDisposal(msg.strokeId, msg.peerId);
     },
-    [colorMode, pushHistoryStepRef, updateLayerThumbnail]
+    [colorMode, completeRemoteStrokeDisposal, pushHistoryStepRef, remoteDraftManager, updateLayerThumbnail]
   );
 
   const handleRemoteDocSync = useCallback(
@@ -769,6 +915,7 @@ export function useCollabSync({
           )
         : [ownedLayer, ...layersRef.current];
       const insertIndex = updated.findIndex((l) => l.id === ownedLayer.id);
+      lastSyncedSourceLayersRef.current = updated;
       lastSyncedWireLayersRef.current = updated.map(serializeLayerForWire);
       multiplayerService.sendLayerAdd(ownedLayer, insertIndex >= 0 ? insertIndex : 0);
       return {
@@ -805,9 +952,11 @@ export function useCollabSync({
         }
       } else if (action.type === 'LAYER_DELETE') {
         if (action.layerId) {
+          disposeLayerAwaitingSessions(action.layerId);
           deleteRemoteLayer(action.layerId, markRemoteLayersSynced);
         }
       } else if (action.type === 'LAYER_CLEAR' && action.layerId) {
+        disposeLayerAwaitingSessions(action.layerId);
         const layerId = action.layerId;
         const activeGrid = documentStore.getActiveTileGrid();
         const dims = dimensionsRef.current;
@@ -819,6 +968,7 @@ export function useCollabSync({
           );
         }
         const isBg = layerId === 'layer-bg' || layerId.startsWith('layer-bg');
+        activeGrid.recordRemoteLayerMutation(layerId);
         if (isBg) {
           activeGrid.fillLayerSolidWhite(layerId, dims.width, dims.height, 'color-32bit');
         } else {
@@ -859,6 +1009,7 @@ export function useCollabSync({
     [
       addRemoteLayer,
       deleteRemoteLayer,
+      disposeLayerAwaitingSessions,
       applyRemoteLayerUpdate,
       applyRemoteLayerTree,
       markRemoteLayersSynced,
@@ -901,6 +1052,7 @@ export function useCollabSync({
       documentStoreActions.setDimensions(newDims);
       resetZoomAndCenter(newDims);
       resetHistory?.();
+      lastSyncedSourceLayersRef.current = layersRef.current;
       lastSyncedWireLayersRef.current = layersRef.current.map(serializeLayerForWire);
       showToast(`Canvas resized remotely to ${newDims.width} × ${newDims.height} px`);
     },
@@ -908,8 +1060,24 @@ export function useCollabSync({
   );
 
   const handleRemoteTileApplied = useCallback(
-    (layerId: string) => {
+    (layerId: string, batchInfo?: RemoteTileBatchInfo) => {
       updateLayerThumbnail(layerId, false);
+      if (remoteStrokeSessionsRef.current.size === 0) return;
+
+      const appliedTiles =
+        batchInfo && batchInfo.tiles.length > 0
+          ? batchInfo.tiles
+          : [{ tileKey: `batch-${Date.now()}` }];
+      const hasPending = hasPendingTilesForLayerRef.current(layerId);
+
+      // Snapshot active sessions because notifyTilesPresented can dispose & remove from the map
+      const sessions = Array.from(remoteStrokeSessionsRef.current.values());
+      for (let i = 0; i < sessions.length; i++) {
+        const session = sessions[i];
+        if (session.layerId === layerId) {
+          session.notifyTilesPresented(appliedTiles, hasPending);
+        }
+      }
     },
     [updateLayerThumbnail]
   );
@@ -934,7 +1102,20 @@ export function useCollabSync({
     onRemoteAnimationSync: handleRemoteAnimationSync,
     onRemoteCanvasResize: handleRemoteCanvasResize,
     onRemoteSelectiveUndo: (strokeId, peerId) => {
-      selectiveUndoRef.current(peerId, strokeId);
+      const pending = selectiveUndoRef.current(peerId, strokeId);
+      Promise.resolve(pending).then((undone: unknown) => {
+        const layerId =
+          undone && typeof undone === 'object' && 'layerId' in undone
+            ? (undone as { layerId?: string }).layerId
+            : undefined;
+        if (!layerId) return;
+        const target = layersRef.current.find((l) => l.id === layerId);
+        if (target?.type === 'vector') {
+          lastSyncedWireLayersRef.current = lastSyncedWireLayersRef.current.map((wl) =>
+            wl.id === layerId ? { ...wl, vectorStrokes: target.vectorStrokes } : wl
+          );
+        }
+      });
     },
     onRemoteTileApplied: handleRemoteTileApplied,
     onRemotePeerLeft: disposePeerSessions,
@@ -944,6 +1125,7 @@ export function useCollabSync({
     onRemoteBrushShare: handleRemoteBrushShare,
     showToast,
   });
+  hasPendingTilesForLayerRef.current = mp.hasPendingTilesForLayer;
 
   const stopFollowing = useCallback(
     (silent = false) => {
@@ -1099,6 +1281,12 @@ export function useCollabSync({
   useEffect(() => {
     if (!mp.isConnected) {
       clearFollowRaf();
+      clearRemoteDraftRecropRaf();
+      for (const session of remoteStrokeSessionsRef.current.values()) {
+        session.dispose(remoteDraftManager.get(session.peerId));
+      }
+      remoteStrokeSessionsRef.current.clear();
+      remoteDraftManager.releaseAll();
       followTargetCamRef.current = null;
       followingPeerIdRef.current = null;
       setFollowingPeerId(null);
@@ -1112,6 +1300,9 @@ export function useCollabSync({
     if (!navigation) return;
 
     return navigation.subscribeCamera((_cam, meta) => {
+      // Keep active bounded remote stroke surfaces cropped to the live viewport (including Follow Camera)
+      scheduleRemoteDraftRecropIfNeeded();
+
       const source = meta?.source ?? 'user';
       if (source === 'programmatic') return;
 
@@ -1143,7 +1334,10 @@ export function useCollabSync({
     broadcastMyCamera,
     clearFollowRaf,
     clearPendingBrushTimers,
+    clearRemoteDraftRecropRaf,
     getLocalViewportSize,
+    remoteDraftManager,
+    scheduleRemoteDraftRecropIfNeeded,
     stopFollowing,
   ]);
 
@@ -1151,24 +1345,40 @@ export function useCollabSync({
   useEffect(() => {
     if (!mp.isConnected) {
       wasConnectedRef.current = false;
+      lastSyncedSourceLayersRef.current = [];
+      lastSyncedWireLayersRef.current = [];
+      return;
+    }
+
+    if (!wasConnectedRef.current) {
+      wasConnectedRef.current = true;
+      lastSyncedSourceLayersRef.current = layers;
       lastSyncedWireLayersRef.current = layers.map(serializeLayerForWire);
       return;
     }
 
-    const nextWire = layers.map(serializeLayerForWire);
-    if (!wasConnectedRef.current) {
-      wasConnectedRef.current = true;
-      lastSyncedWireLayersRef.current = nextWire;
+    if (layers === lastSyncedSourceLayersRef.current) {
       return;
     }
+
+    const nextWire = serializeLayersForWireCached(
+      layers,
+      lastSyncedSourceLayersRef.current,
+      lastSyncedWireLayersRef.current
+    );
 
     if (!canMutateCanvas(mp.myRole)) {
+      lastSyncedSourceLayersRef.current = layers;
       lastSyncedWireLayersRef.current = nextWire;
       return;
     }
 
-    const diff = diffWireLayerTrees(lastSyncedWireLayersRef.current, nextWire);
+    const prevWire = lastSyncedWireLayersRef.current;
+    lastSyncedSourceLayersRef.current = layers;
     lastSyncedWireLayersRef.current = nextWire;
+    if (nextWire === prevWire) return;
+
+    const diff = diffWireLayerTrees(prevWire, nextWire);
     if (diff.kind === 'none') return;
 
     const activeGrid = documentStore.getActiveTileGrid();
@@ -1217,10 +1427,31 @@ export function useCollabSync({
       }
     }
 
-    multiplayerService.sendLayerTreeSync(nextWire, {
-      dirtyTileLayerIds,
-      removedLayerIds: diff.removedLayerIds,
-    });
+    // Fast-path pure single-layer addition via granular LAYER_ADD (avoids broadcasting full tree
+    // and converges cleanly with concurrent reorders on other peers)
+    let sentGranularAdd = false;
+    if (
+      diff.addedLayerIds.length === 1 &&
+      diff.removedLayerIds.length === 0 &&
+      nextWire.length === prevWire.length + 1
+    ) {
+      const addedId = diff.addedLayerIds[0];
+      const insertIndex = nextWire.findIndex((l) => l.id === addedId);
+      if (insertIndex >= 0) {
+        const remaining = nextWire.filter((l) => l.id !== addedId);
+        if (diffWireLayerTrees(prevWire, remaining).kind === 'none') {
+          multiplayerService.sendLayerAdd(nextWire[insertIndex], insertIndex);
+          sentGranularAdd = true;
+        }
+      }
+    }
+
+    if (!sentGranularAdd) {
+      multiplayerService.sendLayerTreeSync(nextWire, {
+        dirtyTileLayerIds,
+        removedLayerIds: diff.removedLayerIds,
+      });
+    }
 
     for (const tileLayerId of dirtyTileLayerIds) {
       multiplayerService.streamLayerTiles(tileLayerId, activeGrid);
@@ -1593,6 +1824,7 @@ export function useCollabSync({
   return {
     ...mp,
     remoteDraftCanvasesRef,
+    remoteDraftManager,
     followingPeerId,
     followPeer,
     stopFollowing,

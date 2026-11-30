@@ -361,8 +361,11 @@ export function App() {
     }
     if (collab.isConnected && collab.myPeer.id) {
       void drawing.selectiveUndo('local').then((undone) => {
-        if (!undone || !multiplayerService.isConnected()) return;
-        if (undone.syncedRemotely) return;
+        if (!undone) return;
+        if (undone.conflictNotice) {
+          showToast(undone.conflictNotice);
+        }
+        if (!multiplayerService.isConnected() || undone.syncedRemotely) return;
         if (undone.tileDeltas && undone.tileDeltas.length > 0) {
           const grid = documentStore.getActiveTileGrid();
           multiplayerService.sendTileDeltas(undone.tileDeltas, grid, { force: true });
@@ -389,8 +392,22 @@ export function App() {
         return;
       }
     }
-    drawing.redo();
-  }, [collab.isConnected, collab.isReconnecting, collab.myRole, drawing, showToast]);
+    if (collab.isConnected && collab.myPeer.id) {
+      void drawing.selectiveRedo('local').then((redone) => {
+        if (!redone) return;
+        if (redone.conflictNotice) {
+          showToast(redone.conflictNotice);
+        }
+        if (!multiplayerService.isConnected() || redone.syncedRemotely) return;
+        if (redone.tileDeltas && redone.tileDeltas.length > 0) {
+          const grid = documentStore.getActiveTileGrid();
+          multiplayerService.sendTileDeltas(redone.tileDeltas, grid, { force: true });
+        }
+      });
+    } else {
+      drawing.redo();
+    }
+  }, [collab.isConnected, collab.isReconnecting, collab.myPeer.id, collab.myRole, drawing, showToast]);
 
   const getCanvasCoords = useCallback(
     (e: React.PointerEvent<HTMLElement> | PointerEvent) => {
@@ -1336,6 +1353,7 @@ export function App() {
       },
       onDismissGrabbedBrush: collab.dismissActiveGrabbedBrush,
       onOpenHostModal: handleOpenCollabModal,
+      diagnostics: collab.diagnostics,
     }),
     [
       collab.isConnected,
@@ -1359,6 +1377,7 @@ export function App() {
       collab.activeGrabbedBrush,
       collab.saveActiveGrabbedBrush,
       collab.dismissActiveGrabbedBrush,
+      collab.diagnostics,
       handleOpenCollabModal,
     ]
   );
@@ -1403,8 +1422,10 @@ export function App() {
       draftCanvasRef,
       strokeCanvasRef,
       peers: collab.peers,
+      peerCursorStore: collab.peerCursorStore,
       activePings: collab.activePings,
       remoteDraftCanvasesRef: collab.remoteDraftCanvasesRef,
+      remoteDraftManager: collab.remoteDraftManager,
       selection: selectionTools.selection,
       onDeselect: selectionTools.handleDeselect,
       onTransformSelection: selectionTools.handleStartTransform,
@@ -1475,8 +1496,10 @@ export function App() {
       layerMgr.setActiveLayerId,
       activeTileGrid,
       collab.peers,
+      collab.peerCursorStore,
       collab.activePings,
       collab.remoteDraftCanvasesRef,
+      collab.remoteDraftManager,
       selectionTools,
       tonalActions.handleFillScreentone,
       tonalActions.handleInsert3DRasterLayer,
@@ -1578,6 +1601,7 @@ export function App() {
       collabRoomOverlayProps={collabRoomOverlayProps}
       handleTriggerOpenFile={docLifecycle.handleTriggerOpenFile}
       handleSelectWelcomeDocument={docLifecycle.handleSelectWelcomeDocument}
+      handleCreateNewCanvas={docLifecycle.handleCreateNewCanvas}
       showToast={showToast}
       canvasProps={canvasProps}
       historyList={drawing.historyList}

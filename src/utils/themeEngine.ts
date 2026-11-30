@@ -16,6 +16,7 @@ import {
   OklchColor,
   OverridableTokenKey,
   ParseThemePresetResult,
+  ScrollbarSize,
   VALID_ACCENT_PIGMENTS,
   VALID_BRUSH_LIST_STYLES,
   VALID_BUILT_IN_LOOK_PRESETS,
@@ -28,6 +29,7 @@ import {
   VALID_LAYER_THUMB_SIZES,
   VALID_LOOK_PRESETS,
   VALID_OVERRIDABLE_TOKEN_KEYS,
+  VALID_SCROLLBAR_SIZES,
   VALID_SLIDER_STYLES,
   isValidOverrideColorValue,
   normalizeHex6,
@@ -91,6 +93,7 @@ export interface SemanticTokenMap {
   '--ui-font-sans': string;
   '--ui-font-mono': string;
   '--ui-icon-stroke': string;
+  '--ui-scrollbar-size': string;
   '--ui-floating-opacity': string;
   '--ui-shadow-floating': string;
   '--ui-shadow-popover': string;
@@ -471,6 +474,13 @@ const FONT_STACKS: Record<FontProfile, { sans: string; mono: string }> = {
   },
 };
 
+const SCROLLBAR_SIZE_SCALES: Record<ScrollbarSize, string> = {
+  slim: '5px',
+  standard: '9px',
+  tablet: '13px',
+  large: '16px',
+};
+
 function resolvePanelGap(chromeStyle: ChromeStyle, density: DensityPreset): string {
   if (chromeStyle === 'islands') {
     return DENSITY_SCALES[density].islandsGap;
@@ -632,8 +642,7 @@ export function resolveAppearanceTokens(rawConfig: AppearanceConfig): ResolvedAp
     surfElevated: RgbColor
   ) => {
     const primarySurfaces = [surfPanel, surfControl, surfInput, surfHeader, surfElevated];
-    const iconSurfaces = [surfPanel, surfControl];
-    const panelOnly = [surfPanel];
+    const uiSurfaces = [surfPanel, surfControl, surfElevated];
 
     const primaryInitL = colorScheme === 'dark' ? 0.922 : 0.225;
     const secondaryInitL = colorScheme === 'dark' ? 0.785 : 0.365;
@@ -650,30 +659,75 @@ export function resolveAppearanceTokens(rawConfig: AppearanceConfig): ResolvedAp
     );
     const textSecondary = enforceContrastGuardrail(
       { l: secondaryInitL, c: textChroma, h: surfaceHue },
-      panelOnly,
+      uiSurfaces,
       textDirection,
       4.5
     );
     const textMuted = enforceContrastGuardrail(
       { l: mutedInitL, c: textChroma, h: surfaceHue },
-      panelOnly,
+      uiSurfaces,
       textDirection,
       3.0
     );
-    const textDisabled = oklchToHex(
-      disabledInitL,
-      surfaceChromaForLightness(textChroma, disabledInitL),
-      surfaceHue
+
+    const disabledFloor = 2.15;
+    let textDisabled = enforceContrastGuardrail(
+      {
+        l: disabledInitL,
+        c: surfaceChromaForLightness(textChroma, disabledInitL),
+        h: surfaceHue,
+      },
+      uiSurfaces,
+      textDirection,
+      disabledFloor
     );
+
+    // Ensure disabled text stays visibly dimmer than muted text whenever luminance headroom allows
+    // (including when surface tokenOverrides flip effective polarity).
+    const mutedRgb = parseHexColor(textMuted);
+    const disabledRgb = parseHexColor(textDisabled);
+    if (mutedRgb && disabledRgb) {
+      const mutedContrast = minContrastAgainst(mutedRgb, uiSurfaces);
+      const disabledContrast = minContrastAgainst(disabledRgb, uiSurfaces);
+      if (mutedContrast > disabledFloor + 0.15 && disabledContrast >= mutedContrast - 0.15) {
+        const bgLightnesses = uiSurfaces.map((s) => rgbToOklch(s).l);
+        const avgBgL = bgLightnesses.reduce((sum, l) => sum + l, 0) / bgLightnesses.length;
+        const mutedL = rgbToOklch(mutedRgb).l;
+        const effectiveDirection: 'lighter' | 'darker' =
+          mutedL >= avgBgL ? 'lighter' : 'darker';
+        const anchorBgL =
+          effectiveDirection === 'lighter'
+            ? Math.max(...bgLightnesses)
+            : Math.min(...bgLightnesses);
+        const recalibrated = enforceContrastGuardrail(
+          {
+            l: anchorBgL,
+            c: surfaceChromaForLightness(textChroma, anchorBgL),
+            h: surfaceHue,
+          },
+          uiSurfaces,
+          effectiveDirection,
+          disabledFloor
+        );
+        const recalibratedRgb = parseHexColor(recalibrated);
+        if (recalibratedRgb) {
+          const recalibratedContrast = minContrastAgainst(recalibratedRgb, uiSurfaces);
+          if (recalibratedContrast >= disabledFloor && recalibratedContrast < mutedContrast) {
+            textDisabled = recalibrated;
+          }
+        }
+      }
+    }
+
     const iconDefault = enforceContrastGuardrail(
       { l: iconDefaultInitL, c: textChroma, h: surfaceHue },
-      iconSurfaces,
+      uiSurfaces,
       textDirection,
       3.0
     );
     const iconMuted = enforceContrastGuardrail(
       { l: iconMutedInitL, c: textChroma, h: surfaceHue },
-      panelOnly,
+      uiSurfaces,
       textDirection,
       3.0
     );
@@ -685,9 +739,9 @@ export function resolveAppearanceTokens(rawConfig: AppearanceConfig): ResolvedAp
     const successInit: OklchColor =
       colorScheme === 'dark' ? { l: 0.73, c: 0.11, h: 150 } : { l: 0.49, c: 0.12, h: 150 };
 
-    const danger = enforceContrastGuardrail(dangerInit, panelOnly, textDirection, 3.0);
-    const warning = enforceContrastGuardrail(warningInit, panelOnly, textDirection, 3.0);
-    const success = enforceContrastGuardrail(successInit, panelOnly, textDirection, 3.0);
+    const danger = enforceContrastGuardrail(dangerInit, uiSurfaces, textDirection, 3.0);
+    const warning = enforceContrastGuardrail(warningInit, uiSurfaces, textDirection, 3.0);
+    const success = enforceContrastGuardrail(successInit, uiSurfaces, textDirection, 3.0);
 
     return {
       textPrimary,
@@ -771,6 +825,7 @@ export function resolveAppearanceTokens(rawConfig: AppearanceConfig): ResolvedAp
     '--ui-font-sans': fonts.sans,
     '--ui-font-mono': fonts.mono,
     '--ui-icon-stroke': String(config.iconStrokeWidth),
+    '--ui-scrollbar-size': SCROLLBAR_SIZE_SCALES[config.scrollbarSize] ?? SCROLLBAR_SIZE_SCALES.standard,
     '--ui-floating-opacity': String(config.floatingOpacity),
     '--ui-shadow-floating': shadowFloating,
     '--ui-shadow-popover': shadowPopover,
@@ -844,8 +899,12 @@ export function resolveAppearanceTokens(rawConfig: AppearanceConfig): ResolvedAp
       if (!overrides['--ui-text-primary']) tokens['--ui-text-primary'] = textTokens.textPrimary;
       if (!overrides['--ui-text-secondary']) tokens['--ui-text-secondary'] = textTokens.textSecondary;
       if (!overrides['--ui-text-muted']) tokens['--ui-text-muted'] = textTokens.textMuted;
+      if (!overrides['--ui-text-disabled']) tokens['--ui-text-disabled'] = textTokens.textDisabled;
       if (!overrides['--ui-icon-default']) tokens['--ui-icon-default'] = textTokens.iconDefault;
       if (!overrides['--ui-icon-muted']) tokens['--ui-icon-muted'] = textTokens.iconMuted;
+      if (!overrides['--ui-danger']) tokens['--ui-danger'] = textTokens.danger;
+      if (!overrides['--ui-warning']) tokens['--ui-warning'] = textTokens.warning;
+      if (!overrides['--ui-success']) tokens['--ui-success'] = textTokens.success;
     }
   }
 
@@ -975,6 +1034,7 @@ export function applyAppearanceTokens(
     setAttrCached(root, attrCache, 'data-density', sanitized.density);
     setAttrCached(root, attrCache, 'data-radius', sanitized.cornerRadius);
     setAttrCached(root, attrCache, 'data-slider-style', sanitized.sliderStyle);
+    setAttrCached(root, attrCache, 'data-scrollbar-size', sanitized.scrollbarSize);
     setAttrCached(root, attrCache, 'data-theme', options?.themePreset ?? 'modern');
     setAttrCached(root, attrCache, 'data-accent', options?.legacyAccent ?? sanitized.accent);
   }
@@ -1227,6 +1287,14 @@ export function parseThemePreset(rawJson: string): ParseThemePresetResult {
     return { ok: false, error: `Invalid layerThumbSize "${String(app.layerThumbSize)}".` };
   }
 
+  if (
+    app.scrollbarSize !== undefined &&
+    (typeof app.scrollbarSize !== 'string' ||
+      !VALID_SCROLLBAR_SIZES.has(app.scrollbarSize as AppearanceConfig['scrollbarSize']))
+  ) {
+    return { ok: false, error: `Invalid scrollbarSize "${String(app.scrollbarSize)}".` };
+  }
+
   if (app.tokenOverrides !== undefined) {
     if (
       !app.tokenOverrides ||
@@ -1267,4 +1335,361 @@ export function parseThemePreset(rawJson: string): ParseThemePresetResult {
   };
 
   return { ok: true, preset, warnings };
+}
+
+// ============================================================================
+// Compact Shareable Theme Codes (Base64URL .inktheme) & Curated Harmonious Mixes
+// ============================================================================
+
+export const INK_THEME_CODE_PREFIX = 'INKTHEME1:' as const;
+
+const BASE64_ALPHABET =
+  'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+
+function encodeBytesToBase64(bytes: Uint8Array): string {
+  if (typeof btoa === 'function') {
+    let binary = '';
+    for (let i = 0; i < bytes.length; i += 1) {
+      binary += String.fromCharCode(bytes[i]);
+    }
+    return btoa(binary);
+  }
+  let out = '';
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b0 = bytes[i];
+    const b1 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b2 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    const triple = (b0 << 16) | (b1 << 8) | b2;
+    out += BASE64_ALPHABET[(triple >> 18) & 63];
+    out += BASE64_ALPHABET[(triple >> 12) & 63];
+    out += i + 1 < bytes.length ? BASE64_ALPHABET[(triple >> 6) & 63] : '=';
+    out += i + 2 < bytes.length ? BASE64_ALPHABET[triple & 63] : '=';
+  }
+  return out;
+}
+
+function decodeBase64ToBytes(padded: string): Uint8Array | null {
+  try {
+    if (typeof atob === 'function') {
+      const binary = atob(padded);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      return bytes;
+    }
+    const clean = padded.replace(/=+$/, '');
+    const out: number[] = [];
+    for (let i = 0; i < clean.length; i += 4) {
+      const c0 = BASE64_ALPHABET.indexOf(clean[i]);
+      const c1 = BASE64_ALPHABET.indexOf(clean[i + 1]);
+      const c2 = i + 2 < clean.length ? BASE64_ALPHABET.indexOf(clean[i + 2]) : -1;
+      const c3 = i + 3 < clean.length ? BASE64_ALPHABET.indexOf(clean[i + 3]) : -1;
+      if (c0 < 0 || c1 < 0) return null;
+      out.push((c0 << 2) | (c1 >> 4));
+      if (c2 >= 0) out.push(((c1 & 15) << 4) | (c2 >> 2));
+      if (c3 >= 0) out.push(((c2 & 3) << 6) | c3);
+    }
+    return new Uint8Array(out);
+  } catch {
+    return null;
+  }
+}
+
+function utf8ToBase64Url(input: string): string {
+  const bytes = new TextEncoder().encode(input);
+  return encodeBytesToBase64(bytes)
+    .replace(/\+/g, '-')
+    .replace(/\//g, '_')
+    .replace(/=+$/g, '');
+}
+
+function base64UrlToUtf8(b64url: string): string | null {
+  const normalized = b64url.replace(/-/g, '+').replace(/_/g, '/').replace(/\s+/g, '');
+  if (!normalized || !/^[A-Za-z0-9+/]+={0,2}$/.test(normalized)) {
+    return null;
+  }
+  const padLen = (4 - (normalized.length % 4)) % 4;
+  const padded = normalized + '='.repeat(padLen);
+  const bytes = decodeBase64ToBytes(padded);
+  if (!bytes) return null;
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Encodes an `AppearanceConfig` into a compact, Discord-friendly single-line share code
+ * (`INKTHEME1:<base64url>`).
+ */
+export function encodeThemeShareCode(
+  config: AppearanceConfig,
+  metadata: SerializeThemePresetMetadata = {}
+): string {
+  const pretty = serializeThemePreset(config, metadata);
+  const compactJson = JSON.stringify(JSON.parse(pretty));
+  return `${INK_THEME_CODE_PREFIX}${utf8ToBase64Url(compactJson)}`;
+}
+
+/**
+ * Decodes either a compact `INKTHEME1:<base64url>` share code OR raw `.inktheme` JSON,
+ * routing everything through strict `parseThemePreset` validation.
+ */
+export function decodeThemeShareCode(rawInput: string): ParseThemePresetResult {
+  if (typeof rawInput !== 'string') {
+    return { ok: false, error: 'Theme code input must be a string.' };
+  }
+
+  // Strip surrounding whitespace and optional Discord markdown backticks / code fences
+  let cleaned = rawInput.trim();
+  if (cleaned.startsWith('```')) {
+    cleaned = cleaned.replace(/^```[a-zA-Z0-9_-]*\s*/, '').replace(/\s*```$/, '').trim();
+  } else if (cleaned.startsWith('`') && cleaned.endsWith('`') && cleaned.length >= 2) {
+    cleaned = cleaned.slice(1, -1).trim();
+  }
+
+  if (cleaned.length === 0) {
+    return { ok: false, error: 'Theme code is empty.' };
+  }
+
+  if (cleaned.length > MAX_THEME_FILE_BYTES) {
+    return { ok: false, error: 'Theme code exceeds maximum allowed size (64 KB).' };
+  }
+
+  if (cleaned.toUpperCase().startsWith(INK_THEME_CODE_PREFIX)) {
+    const encoded = cleaned.slice(INK_THEME_CODE_PREFIX.length).trim();
+    const decodedJson = base64UrlToUtf8(encoded);
+    if (!decodedJson) {
+      return { ok: false, error: 'Theme code is corrupted or not valid base64.' };
+    }
+    return parseThemePreset(decodedJson);
+  }
+
+  if (cleaned.startsWith('{')) {
+    return parseThemePreset(cleaned);
+  }
+
+  return {
+    ok: false,
+    error: `Unrecognized theme code. Expected "${INK_THEME_CODE_PREFIX}..." or .inktheme JSON.`,
+  };
+}
+
+export interface CuratedAppearanceMix {
+  id: string;
+  name: string;
+  baseLookPreset: BuiltInLookPresetId;
+  surfaceBrightness: number;
+  surfaceContrast: number;
+  surfaceWarmth: number;
+  accent: AppearanceConfig['accent'];
+  chromeStyle: ChromeStyle;
+  cornerRadius: CornerRadiusPreset;
+  canvasMatteMode: AppearanceConfig['canvasMatteMode'];
+  borderCrispness: number;
+}
+
+/**
+ * Curated, artist-grade combinations of tone + warmth + restrained pigment + chrome style.
+ * Never produces garish random neon colors; every entry is WCAG-calibrated.
+ */
+export const CURATED_APPEARANCE_MIXES: readonly CuratedAppearanceMix[] = [
+  {
+    id: 'kyoto-sumi',
+    name: 'Kyoto Sumi',
+    baseLookPreset: 'sumi-sepia',
+    surfaceBrightness: 4,
+    surfaceContrast: 1.04,
+    surfaceWarmth: 54,
+    accent: 'vermilion',
+    chromeStyle: 'hairline',
+    cornerRadius: 'machined',
+    canvasMatteMode: 'linked',
+    borderCrispness: 58,
+  },
+  {
+    id: 'architect-slate',
+    name: 'Architect Slate',
+    baseLookPreset: 'graphite-atelier',
+    surfaceBrightness: -4,
+    surfaceContrast: 1.08,
+    surfaceWarmth: -26,
+    accent: 'prussian',
+    chromeStyle: 'hairline',
+    cornerRadius: 'sharp',
+    canvasMatteMode: 'neutral-dark',
+    borderCrispness: 62,
+  },
+  {
+    id: 'botanical-linen',
+    name: 'Botanical Linen',
+    baseLookPreset: 'warm-paper-light',
+    surfaceBrightness: 0,
+    surfaceContrast: 1.02,
+    surfaceWarmth: 38,
+    accent: 'matcha',
+    chromeStyle: 'islands',
+    cornerRadius: 'soft',
+    canvasMatteMode: 'neutral-mid',
+    borderCrispness: 56,
+  },
+  {
+    id: 'nocturne-ochre',
+    name: 'Nocturne Ochre',
+    baseLookPreset: 'obsidian-oled',
+    surfaceBrightness: 6,
+    surfaceContrast: 1.08,
+    surfaceWarmth: 18,
+    accent: 'ochre',
+    chromeStyle: 'islands',
+    cornerRadius: 'machined',
+    canvasMatteMode: 'neutral-dark',
+    borderCrispness: 62,
+  },
+  {
+    id: 'calibration-18',
+    name: 'Calibration 18%',
+    baseLookPreset: 'studio-neutral-18',
+    surfaceBrightness: 0,
+    surfaceContrast: 0.98,
+    surfaceWarmth: 0,
+    accent: 'neutral',
+    chromeStyle: 'flat',
+    cornerRadius: 'sharp',
+    canvasMatteMode: 'neutral-mid',
+    borderCrispness: 48,
+  },
+  {
+    id: 'gallery-daylight',
+    name: 'Gallery Daylight',
+    baseLookPreset: 'daylight-crisp',
+    surfaceBrightness: -6,
+    surfaceContrast: 1.06,
+    surfaceWarmth: -10,
+    accent: 'prussian',
+    chromeStyle: 'islands',
+    cornerRadius: 'soft',
+    canvasMatteMode: 'neutral-light',
+    borderCrispness: 58,
+  },
+  {
+    id: 'smoked-plum-atelier',
+    name: 'Smoked Atelier',
+    baseLookPreset: 'graphite-atelier',
+    surfaceBrightness: -10,
+    surfaceContrast: 1.04,
+    surfaceWarmth: -14,
+    accent: 'plum',
+    chromeStyle: 'islands',
+    cornerRadius: 'soft',
+    canvasMatteMode: 'neutral-dark',
+    borderCrispness: 54,
+  },
+  {
+    id: 'washi-vermilion',
+    name: 'Washi Seal',
+    baseLookPreset: 'warm-paper-light',
+    surfaceBrightness: -10,
+    surfaceContrast: 1.05,
+    surfaceWarmth: 62,
+    accent: 'vermilion',
+    chromeStyle: 'hairline',
+    cornerRadius: 'machined',
+    canvasMatteMode: 'linked',
+    borderCrispness: 58,
+  },
+  {
+    id: 'midnight-celadon',
+    name: 'Midnight Celadon',
+    baseLookPreset: 'obsidian-oled',
+    surfaceBrightness: 8,
+    surfaceContrast: 1.02,
+    surfaceWarmth: -16,
+    accent: 'matcha',
+    chromeStyle: 'flat',
+    cornerRadius: 'machined',
+    canvasMatteMode: 'neutral-dark',
+    borderCrispness: 52,
+  },
+  {
+    id: 'drafting-ochre',
+    name: 'Drafting Ochre',
+    baseLookPreset: 'studio-neutral-18',
+    surfaceBrightness: -14,
+    surfaceContrast: 1.06,
+    surfaceWarmth: 24,
+    accent: 'ochre',
+    chromeStyle: 'hairline',
+    cornerRadius: 'machined',
+    canvasMatteMode: 'neutral-mid',
+    borderCrispness: 56,
+  },
+] as const;
+
+function matchesCuratedMix(config: AppearanceConfig, mix: CuratedAppearanceMix): boolean {
+  const currentBase =
+    config.lookPreset === 'custom'
+      ? (config.baseLookPreset ?? 'graphite-atelier')
+      : config.lookPreset;
+  return (
+    currentBase === mix.baseLookPreset &&
+    Math.abs(config.surfaceBrightness - mix.surfaceBrightness) <= 2 &&
+    Math.abs(config.surfaceWarmth - mix.surfaceWarmth) <= 4 &&
+    config.accent === mix.accent &&
+    config.chromeStyle === mix.chromeStyle
+  );
+}
+
+/**
+ * Cycles cleanly to the next curated harmonious studio look while preserving ergonomic
+ * workflow controls (density, font profile, icon weight, slider/brush/layer preferences).
+ */
+export function pickNextCuratedMix(
+  current: AppearanceConfig,
+  lastIndex = -1
+): { index: number; name: string; appearance: AppearanceConfig } {
+  const total = CURATED_APPEARANCE_MIXES.length;
+  let chosenIdx = ((lastIndex + 1) % total + total) % total;
+
+  for (let attempt = 0; attempt < total; attempt += 1) {
+    const candidateIdx = (chosenIdx + attempt) % total;
+    if (!matchesCuratedMix(current, CURATED_APPEARANCE_MIXES[candidateIdx])) {
+      chosenIdx = candidateIdx;
+      break;
+    }
+  }
+
+  const mix = CURATED_APPEARANCE_MIXES[chosenIdx];
+  const nextAppearance = sanitizeAppearanceConfig({
+    ...current,
+    lookPreset: 'custom',
+    baseLookPreset: mix.baseLookPreset,
+    surfaceBrightness: mix.surfaceBrightness,
+    surfaceContrast: mix.surfaceContrast,
+    surfaceWarmth: mix.surfaceWarmth,
+    accent: mix.accent,
+    chromeStyle: mix.chromeStyle,
+    cornerRadius: mix.cornerRadius,
+    canvasMatteMode: mix.canvasMatteMode,
+    borderCrispness: mix.borderCrispness,
+    tokenOverrides: undefined,
+  });
+
+  return { index: chosenIdx, name: mix.name, appearance: nextAppearance };
+}
+
+export type ContrastGradeTone = 'success' | 'warning' | 'danger';
+
+export interface ContrastGrade {
+  label: 'AAA' | 'AA' | 'AA Large' | 'Low';
+  tone: ContrastGradeTone;
+}
+
+export function getContrastGrade(ratio: number): ContrastGrade {
+  if (ratio >= 7.0) return { label: 'AAA', tone: 'success' };
+  if (ratio >= 4.5) return { label: 'AA', tone: 'success' };
+  if (ratio >= 3.0) return { label: 'AA Large', tone: 'warning' };
+  return { label: 'Low', tone: 'danger' };
 }

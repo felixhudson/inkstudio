@@ -238,6 +238,7 @@ export function useCanvasDrawing({
     clearCanvas: history.clearCanvas,
     resetHistory: history.resetHistory,
     selectiveUndo: history.selectiveUndo,
+    selectiveRedo: history.selectiveRedo,
     quickShapePreview,
     cursorPos: null as { x: number; y: number } | null,
     currentPressure: 0,

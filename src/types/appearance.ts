@@ -43,6 +43,8 @@ export type BrushListStyle = 'stroke' | 'compact' | 'grid';
 
 export type LayerThumbSize = 'compact' | 'standard' | 'large';
 
+export type ScrollbarSize = 'slim' | 'standard' | 'tablet' | 'large';
+
 export const OVERRIDABLE_TOKEN_KEYS = [
   '--ui-canvas-matte',
   '--ui-bg-void',
@@ -113,6 +115,7 @@ export interface AppearanceConfig {
   sliderStyle: SliderStyle;
   brushListStyle: BrushListStyle;
   layerThumbSize: LayerThumbSize;
+  scrollbarSize: ScrollbarSize;
 
   // Power-user semantic token overrides
   tokenOverrides?: AppearanceTokenOverrides;
@@ -346,6 +349,7 @@ export const DEFAULT_APPEARANCE_CONFIG: AppearanceConfig = {
   sliderStyle: 'scrubber',
   brushListStyle: 'stroke',
   layerThumbSize: 'standard',
+  scrollbarSize: 'standard',
 };
 
 export const INK_THEME_FORMAT_ID = 'ink-studio-theme' as const;
@@ -394,6 +398,7 @@ export const VALID_ICON_STROKE_WIDTHS = new Set<IconStrokeWidth>([1.25, 1.5, 1.8
 export const VALID_SLIDER_STYLES = new Set<SliderStyle>(['scrubber', 'track']);
 export const VALID_BRUSH_LIST_STYLES = new Set<BrushListStyle>(['stroke', 'compact', 'grid']);
 export const VALID_LAYER_THUMB_SIZES = new Set<LayerThumbSize>(['compact', 'standard', 'large']);
+export const VALID_SCROLLBAR_SIZES = new Set<ScrollbarSize>(['slim', 'standard', 'tablet', 'large']);
 export const VALID_OVERRIDABLE_TOKEN_KEYS = new Set<OverridableTokenKey>(OVERRIDABLE_TOKEN_KEYS);
 
 const HEX_COLOR_RE = /^#([0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/;
@@ -651,6 +656,12 @@ export function sanitizeAppearanceConfig(
       ? (obj.layerThumbSize as LayerThumbSize)
       : DEFAULT_APPEARANCE_CONFIG.layerThumbSize;
 
+  const scrollbarSize: ScrollbarSize =
+    typeof obj.scrollbarSize === 'string' &&
+    VALID_SCROLLBAR_SIZES.has(obj.scrollbarSize as ScrollbarSize)
+      ? (obj.scrollbarSize as ScrollbarSize)
+      : DEFAULT_APPEARANCE_CONFIG.scrollbarSize;
+
   const tokenOverrides = sanitizeTokenOverrides(obj.tokenOverrides);
 
   const sanitized: AppearanceConfig = {
@@ -673,6 +684,7 @@ export function sanitizeAppearanceConfig(
     sliderStyle,
     brushListStyle,
     layerThumbSize,
+    scrollbarSize,
   };
 
   if (tokenOverrides) {

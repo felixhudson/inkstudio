@@ -7,10 +7,10 @@ export interface ChangelogBoxProps {
 }
 
 const SECTION_BADGE_CLASSES: Record<string, string> = {
-  new: 'text-emerald-400',
-  improvements: 'text-sky-400',
-  'bug fixes': 'text-amber-400',
-  other: 'text-[#a0a0a0]',
+  new: 'text-ui-success',
+  improvements: 'text-ui-accent',
+  'bug fixes': 'text-ui-warning',
+  other: 'text-ui-muted',
 };
 
 const INLINE_CODE_RE = /(`[^`]+`)/g;
@@ -30,7 +30,7 @@ function renderInlineCode(text: string): React.ReactNode {
       return (
         <code
           key={idx}
-          className="font-mono text-[10px] px-1 py-0.5 rounded bg-[#242424] border border-[#323232] text-[#e5e5e5]"
+          className="font-ui-mono text-[10px] px-1 py-0.5 rounded-ui-xs bg-ui-control border border-ui-subtle text-ui-primary"
         >
           {part.slice(1, -1)}
         </code>
@@ -49,11 +49,11 @@ export const ChangelogBox: React.FC<ChangelogBoxProps> = ({
 }) => {
   return (
     <div
-      className={`bg-[#161616] rounded border border-[#2c2c2c] p-3 ${maxHeightClass} overflow-y-auto space-y-3 select-text`}
+      className={`bg-ui-header rounded-ui-md border border-ui-subtle p-3 ${maxHeightClass} overflow-y-auto space-y-3 select-text`}
     >
       {entry.sections.map((section, sectionIdx) => {
         const titleColor =
-          SECTION_BADGE_CLASSES[section.title.toLowerCase()] ?? 'text-[#d4d4d4]';
+          SECTION_BADGE_CLASSES[section.title.toLowerCase()] ?? 'text-ui-secondary';
         return (
           <div key={`${section.title || 'items'}-${sectionIdx}`} className="space-y-1">
             {section.title && (
@@ -61,7 +61,7 @@ export const ChangelogBox: React.FC<ChangelogBoxProps> = ({
                 {section.title}
               </div>
             )}
-            <ul className="space-y-1 pl-3.5 list-disc text-[11px] text-[#c8c8c8] leading-relaxed">
+            <ul className="space-y-1 pl-3.5 list-disc text-[11px] text-ui-secondary leading-relaxed">
               {section.items.map((item, idx) => (
                 <li key={`${section.title}-${idx}`}>{renderInlineCode(item)}</li>
               ))}

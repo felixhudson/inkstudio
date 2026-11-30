@@ -2,7 +2,7 @@
 
 A free, open source desktop app for digital painting, comics, and drawing together live.
 
-[Website](https://praisesora.github.io/inkstudio/) · [Download](https://github.com/praisesora/inkstudio/releases/latest) · [Changelog](./CHANGELOG.md) · [Discord](https://discord.gg/37dYhgBePe) · [Issues](https://github.com/praisesora/inkstudio/issues) · [Privacy](./PRIVACY.md) · [License](./LICENSE)
+[Website](https://praisesora.github.io/inkstudio/) · [Download](https://github.com/praisesora/inkstudio/releases/latest) · [Changelog](./CHANGELOG.md) · [Discord](https://discord.gg/37dYhgBePe) · [X (Twitter)](https://x.com/inkstudio_app) · [Issues](https://github.com/praisesora/inkstudio/issues) · [Privacy](./PRIVACY.md) · [License](./LICENSE)
 
 ![Ink Studio workspace](./docs/images/01-workspace.webp)
 
@@ -21,21 +21,29 @@ No subscriptions, no login, and no AI tools. Everything runs offline on your com
 - **3D reference**: Drag and drop `.glb`, `.gltf`, or `.obj` models or add built-in 3D shapes (Cube, Sphere, Capsule, Cylinder, Pyramid), pose the 3D mannequin, adjust lights and ground shadows, sync camera angles to perspective rulers, or bake clean lineart and tones.
 - **Animation & time-lapse**: Frame-by-frame cel animation timeline with onion skinning, plus background time-lapse recording saved right inside `.ink` files so recording resumes automatically when you reopen your project.
 - **Draw together live**: Start a shared canvas with a short P2P room code (`INK-XXXX-XXXXXX`), over local Wi-Fi, or with a web link so friends can join right from their browser (up to 16 people). Includes live cursors, room chat, Host/Editor/Viewer roles, layer locking, follow-peer view, and sharing brushes live.
-- **Flexible workspace**: Detach any panel into a floating window, pin favorite brushes to the floating Quick Brush panel (`Shift+B`) even when all other palettes are hidden (`Tab`), scale the interface (`60%` to `200%`), customize any shortcut in Settings (`Ctrl+,`), and rely on automatic crash recovery.
+- **Flexible workspace & Appearance Studio**: Choose from six calibrated dark and light look presets (`Graphite Atelier`, `Obsidian OLED`, `Studio Neutral 18%`, `Warm Paper Light`, `Daylight Crisp`, `Sumi Sepia`), tune OKLCH surface brightness/contrast/warmth, chrome style (`Flat`, `Hairline`, `Islands`), and pigment accents live, switch between `Default Illustration`, `Photoshop Studio`, `Clip Studio`, `Manga Studio`, and `Minimalist Tablet` layouts, or jump into Focus Mode (`Tab`) with floating Atelier HUDs. Detach any panel into a floating window, pin favorite brushes to Quick Brushes (`Shift+B`), scale the interface (`60%` to `200%`), customize any shortcut in Settings (`Ctrl+,`), and rely on automatic crash recovery.
 
 ## Screenshots
 
+| Warm Paper Light & Islands Chrome | Appearance Studio (Themes & OKLCH Dials) |
+| :---: | :---: |
+| ![Warm Paper Light workspace](./docs/images/02-light-theme.webp) | ![Appearance Studio](./docs/images/03-appearance-studio.webp) |
+
+| Focus Mode (Atelier HUD) | Sumi Sepia Atelier (Clip Studio Layout) |
+| :---: | :---: |
+| ![Focus Mode Atelier HUD](./docs/images/04-focus-mode.webp) | ![Sumi Sepia Atelier](./docs/images/05-sumi-sepia.webp) |
+
 | Brush Studio (Impasto & Pigment) | 3D Color Sphere & Value Split |
 | :---: | :---: |
-| ![Brush Studio](./docs/images/02-brush-studio.webp) | ![3D Color Sphere and Value Split](./docs/images/03-color-sphere.webp) |
+| ![Brush Studio](./docs/images/06-brush-studio.webp) | ![3D Color Sphere and Value Split](./docs/images/07-color-sphere.webp) |
 
-| Manga Studio | Collaborative Drawing |
+| Manga Studio (Daylight Crisp & Screentone) | Collaborative Drawing |
 | :---: | :---: |
-| ![Manga Studio](./docs/images/05-manga-studio.webp) | ![Collaborative Drawing](./docs/images/04-collab.webp) |
+| ![Manga Studio](./docs/images/08-manga-studio.webp) | ![Collaborative Drawing](./docs/images/09-collab.webp) |
 
-| 3D Reference | Animation Timeline |
+| 3D Reference Studio | Animation Timeline & Onion Skin |
 | :---: | :---: |
-| ![3D Reference](./docs/images/06-3d-reference.webp) | ![Animation Timeline](./docs/images/07-animation.webp) |
+| ![3D Reference](./docs/images/10-3d-reference.webp) | ![Animation Timeline](./docs/images/11-animation.webp) |
 
 ## File Formats
 

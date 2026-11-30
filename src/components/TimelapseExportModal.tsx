@@ -200,19 +200,19 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="timelapse-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={() => {
         if (!isExporting) onClose();
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[540px] max-w-[95vw] bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] overflow-hidden text-xs text-[#e5e5e5]"
+        className="w-[540px] max-w-[95vw] bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover overflow-hidden text-xs text-ui-primary"
       >
         {/* Header */}
-        <div className="h-10 px-4 bg-[#161616] border-b border-[#2c2c2c] flex items-center justify-between">
-          <div className="flex items-center gap-2 font-medium">
-            <Film className="w-3.5 h-3.5 text-[var(--accent)]" />
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between">
+          <div className="flex items-center gap-2 font-medium text-ui-primary">
+            <Film className="w-3.5 h-3.5 text-ui-accent" />
             <span id="timelapse-modal-title">Time-lapse Recording &amp; Export</span>
           </div>
           <button
@@ -221,7 +221,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
             disabled={isExporting}
             aria-label="Close"
             title="Cancel (Esc)"
-            className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer disabled:opacity-40"
+            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer disabled:opacity-40"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -229,17 +229,17 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
 
         <div className="p-4 space-y-4">
           {/* Status & Record Toggle */}
-          <div className="flex items-center justify-between bg-[#161616] rounded-md px-3 py-2.5 border border-[#2c2c2c]">
+          <div className="flex items-center justify-between bg-ui-header rounded-ui-md px-3 py-2.5 border border-ui-subtle">
             <div className="space-y-0.5">
-              <div className="flex items-center gap-2 font-medium">
+              <div className="flex items-center gap-2 font-medium text-ui-primary">
                 <span
                   className={`w-2 h-2 rounded-full ${
-                    stats.enabled ? 'bg-red-500 animate-pulse' : 'bg-[#555555]'
+                    stats.enabled ? 'bg-ui-danger animate-pulse' : 'bg-ui-disabled'
                   }`}
                 />
                 <span>{stats.enabled ? 'Recording Keyframes' : 'Recording Paused'}</span>
               </div>
-              <div className="text-[10px] text-[#8a8a8a] font-mono">
+              <div className="text-[10px] text-ui-muted font-ui-mono tabular-nums">
                 {stats.frameCount} keyframes · {memMb} MB RAM
                 {stats.diskFrames > 0 ? ` · ${stats.diskFrames} offloaded to scratch disk` : ''}
               </div>
@@ -250,10 +250,10 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                 type="button"
                 disabled={!documentId || isExporting}
                 onClick={handleToggleRecording}
-                className={`px-2.5 py-1.5 rounded text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40 ${
+                className={`px-2.5 py-1.5 rounded-ui-sm text-[11px] font-medium flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-40 border ${
                   stats.enabled
-                    ? 'bg-red-500/90 hover:bg-red-500 text-white'
-                    : 'bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5]'
+                    ? 'bg-ui-danger/20 hover:bg-ui-danger/30 text-ui-danger border-ui-danger/45'
+                    : 'bg-ui-control hover:bg-ui-control-hover text-ui-primary border-ui-default'
                 }`}
               >
                 {stats.enabled ? (
@@ -263,7 +263,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                   </>
                 ) : (
                   <>
-                    <Circle className="w-3 h-3 text-red-400 fill-red-400" />
+                    <Circle className="w-3 h-3 text-ui-danger fill-ui-danger" />
                     <span>Record</span>
                   </>
                 )}
@@ -274,7 +274,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                 disabled={!documentId || stats.frameCount === 0 || isExporting}
                 onClick={handleClear}
                 title="Clear recorded keyframes"
-                className="p-1.5 rounded bg-[#2a2a2a] hover:bg-red-500/20 text-[#8a8a8a] hover:text-red-400 transition-colors cursor-pointer disabled:opacity-35"
+                className="p-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-danger/15 border border-ui-subtle hover:border-ui-danger/40 text-ui-muted hover:text-ui-danger transition-colors cursor-pointer disabled:opacity-35"
               >
                 <Trash2 className="w-3.5 h-3.5" />
               </button>
@@ -282,8 +282,8 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
           </div>
 
           {/* Preview Player */}
-          <div className="bg-[#161616] rounded-md border border-[#2c2c2c] p-2 space-y-2">
-            <div className="h-44 flex items-center justify-center overflow-hidden rounded bg-[#121212]">
+          <div className="bg-ui-header rounded-ui-md border border-ui-subtle p-2 space-y-2">
+            <div className="h-44 flex items-center justify-center overflow-hidden rounded-ui-sm bg-ui-void border border-ui-subtle">
               {previewUrl ? (
                 <img
                   src={previewUrl}
@@ -291,7 +291,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                   className="max-h-full max-w-full object-contain"
                 />
               ) : (
-                <div className="text-[11px] text-[#777777] text-center px-4">
+                <div className="text-[11px] text-ui-muted text-center px-4">
                   Enable Record and draw strokes to capture time-lapse keyframes automatically.
                 </div>
               )}
@@ -302,7 +302,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setIsPlayingPreview((p) => !p)}
-                  className="p-1 rounded bg-[#2c2c2c] hover:bg-[#383838] text-[#e5e5e5] cursor-pointer"
+                  className="p-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-ui-primary cursor-pointer transition-colors"
                 >
                   {isPlayingPreview ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
                 </button>
@@ -314,7 +314,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                   onChange={(e) => setPreviewIdx(Number(e.target.value))}
                   className="flex-1"
                 />
-                <span className="text-[10px] font-mono text-[#8a8a8a] w-14 text-right">
+                <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted w-14 text-right">
                   {Math.min(previewIdx + 1, stats.frameCount)} / {stats.frameCount}
                 </span>
               </div>
@@ -324,17 +324,17 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
           {/* Export Settings Grid */}
           <div className="grid grid-cols-2 gap-3">
             <div className="space-y-1">
-              <label className="text-[11px] text-[#8a8a8a] block">Length</label>
-              <div className="grid grid-cols-4 gap-1 bg-[#161616] p-0.5 rounded">
+              <label className="text-[11px] text-ui-muted block">Length</label>
+              <div className="grid grid-cols-4 gap-1 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
                 {(['15s', '30s', '60s', 'full'] as const).map((d) => (
                   <button
                     key={d}
                     type="button"
                     onClick={() => setDuration(d)}
-                    className={`py-1 rounded text-[10px] uppercase cursor-pointer ${
+                    className={`py-1 rounded-ui-xs font-ui-mono tabular-nums text-[10px] uppercase cursor-pointer transition-colors ${
                       duration === d
-                        ? 'bg-[#2c2c2c] text-white font-semibold'
-                        : 'text-[#8a8a8a] hover:text-white'
+                        ? 'bg-ui-control-active text-ui-primary font-semibold'
+                        : 'text-ui-muted hover:text-ui-primary'
                     }`}
                   >
                     {d}
@@ -344,17 +344,17 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-[#8a8a8a] block">Aspect Ratio</label>
-              <div className="grid grid-cols-4 gap-1 bg-[#161616] p-0.5 rounded">
+              <label className="text-[11px] text-ui-muted block">Aspect Ratio</label>
+              <div className="grid grid-cols-4 gap-1 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
                 {(['original', '16:9', '9:16', '1:1'] as const).map((ar) => (
                   <button
                     key={ar}
                     type="button"
                     onClick={() => setAspectRatio(ar)}
-                    className={`py-1 rounded text-[10px] cursor-pointer ${
+                    className={`py-1 rounded-ui-xs font-ui-mono tabular-nums text-[10px] cursor-pointer transition-colors ${
                       aspectRatio === ar
-                        ? 'bg-[#2c2c2c] text-white font-semibold'
-                        : 'text-[#8a8a8a] hover:text-white'
+                        ? 'bg-ui-control-active text-ui-primary font-semibold'
+                        : 'text-ui-muted hover:text-ui-primary'
                     }`}
                   >
                     {ar === 'original' ? 'Orig' : ar}
@@ -364,17 +364,17 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-[#8a8a8a] block">Resolution</label>
-              <div className="grid grid-cols-2 gap-1 bg-[#161616] p-0.5 rounded">
+              <label className="text-[11px] text-ui-muted block">Resolution</label>
+              <div className="grid grid-cols-2 gap-1 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
                 {(['720p', '1080p'] as const).map((res) => (
                   <button
                     key={res}
                     type="button"
                     onClick={() => setResolution(res)}
-                    className={`py-1 rounded text-[10px] cursor-pointer ${
+                    className={`py-1 rounded-ui-xs font-ui-mono tabular-nums text-[10px] cursor-pointer transition-colors ${
                       resolution === res
-                        ? 'bg-[#2c2c2c] text-white font-semibold'
-                        : 'text-[#8a8a8a] hover:text-white'
+                        ? 'bg-ui-control-active text-ui-primary font-semibold'
+                        : 'text-ui-muted hover:text-ui-primary'
                     }`}
                   >
                     {res}
@@ -384,15 +384,15 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
             </div>
 
             <div className="space-y-1">
-              <label className="text-[11px] text-[#8a8a8a] block">Letterbox Background</label>
-              <div className="grid grid-cols-2 gap-1 bg-[#161616] p-0.5 rounded">
+              <label className="text-[11px] text-ui-muted block">Letterbox Background</label>
+              <div className="grid grid-cols-2 gap-1 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
                 <button
                   type="button"
                   onClick={() => setBackgroundColor('#ffffff')}
-                  className={`py-1 rounded text-[10px] cursor-pointer ${
+                  className={`py-1 rounded-ui-xs text-[10px] cursor-pointer transition-colors ${
                     backgroundColor === '#ffffff'
-                      ? 'bg-[#2c2c2c] text-white font-semibold'
-                      : 'text-[#8a8a8a] hover:text-white'
+                      ? 'bg-ui-control-active text-ui-primary font-semibold'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   White
@@ -400,10 +400,10 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
                 <button
                   type="button"
                   onClick={() => setBackgroundColor('#141414')}
-                  className={`py-1 rounded text-[10px] cursor-pointer ${
+                  className={`py-1 rounded-ui-xs text-[10px] cursor-pointer transition-colors ${
                     backgroundColor === '#141414'
-                      ? 'bg-[#2c2c2c] text-white font-semibold'
-                      : 'text-[#8a8a8a] hover:text-white'
+                      ? 'bg-ui-control-active text-ui-primary font-semibold'
+                      : 'text-ui-muted hover:text-ui-primary'
                   }`}
                 >
                   Dark
@@ -413,7 +413,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
           </div>
 
           {ffmpegAvailable && (
-            <label className="flex items-center justify-between bg-[#161616] px-3 py-2 rounded text-[11px] cursor-pointer">
+            <label className="flex items-center justify-between bg-ui-header border border-ui-subtle px-3 py-2 rounded-ui-sm text-[11px] text-ui-primary cursor-pointer">
               <span>Use native FFmpeg encoder (.mp4)</span>
               <input
                 type="checkbox"
@@ -425,13 +425,13 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
 
           {isExporting && (
             <div className="space-y-1">
-              <div className="flex items-center justify-between text-[10px] text-[#8a8a8a]">
+              <div className="flex items-center justify-between text-[10px] text-ui-muted">
                 <span>Rendering video frames...</span>
-                <span className="font-mono">{Math.round(exportProgress * 100)}%</span>
+                <span className="font-ui-mono tabular-nums">{Math.round(exportProgress * 100)}%</span>
               </div>
-              <div className="w-full h-1.5 bg-[#161616] rounded overflow-hidden">
+              <div className="w-full h-1.5 bg-ui-input border border-ui-subtle rounded-full overflow-hidden">
                 <div
-                  className="h-full bg-[var(--accent)] transition-all duration-100"
+                  className="h-full bg-ui-accent transition-all duration-100"
                   style={{ width: `${Math.round(exportProgress * 100)}%` }}
                 />
               </div>
@@ -439,19 +439,19 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
           )}
 
           {errorMsg && (
-            <div className="text-[11px] text-rose-400 bg-rose-500/10 border border-rose-500/30 rounded px-3 py-2">
+            <div className="text-[11px] text-ui-danger bg-ui-danger/15 border border-ui-danger/40 rounded-ui-sm px-3 py-2">
               {errorMsg}
             </div>
           )}
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-end gap-2">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-end gap-2">
           <button
             type="button"
             onClick={onClose}
             disabled={isExporting}
-            className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5] font-medium transition-colors cursor-pointer disabled:opacity-40"
+            className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-ui-primary font-medium transition-colors cursor-pointer disabled:opacity-40"
           >
             Close
           </button>
@@ -459,7 +459,7 @@ export const TimelapseExportModal: React.FC<TimelapseExportModalProps> = ({
             type="button"
             disabled={!documentId || stats.frameCount === 0 || isExporting}
             onClick={handleExport}
-            className="px-4 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 font-medium flex items-center gap-1.5 transition-opacity cursor-pointer disabled:opacity-40"
+            className="px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 font-medium flex items-center gap-1.5 transition-opacity cursor-pointer disabled:opacity-40"
           >
             {isExporting ? (
               <>

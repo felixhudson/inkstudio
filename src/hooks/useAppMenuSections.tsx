@@ -22,8 +22,9 @@ import {
 } from '../utils/inkbBrushFormat';
 import { getCachedCustomBrushes } from '../utils/brushStorage';
 import { DEFAULT_BRUSH_PRESET_ID } from '../utils/brushPresetManager';
-import { DiscordIcon } from '../components/DiscordIcon';
-import { DISCORD_INVITE_URL, openExternalUrl } from '../utils/externalLinks';
+import { Bug } from 'lucide-react';
+import { COMMUNITY_LINKS } from '../components/SocialIcons';
+import { GITHUB_ISSUES_URL, openExternalUrl } from '../utils/externalLinks';
 import { TonalCorrectionType } from '../utils/tonalEngine';
 import { AnyFilterParams } from './useTonalAndFilterActions';
 import {
@@ -32,14 +33,15 @@ import {
   uiStoreActions,
   useDocumentStore,
   useToolStore,
+  useUiStore,
   useWorkspaceStore,
   workspaceStoreActions,
 } from '../stores';
 import {
   ALL_DOCK_PANEL_IDS,
+  BUILT_IN_WORKSPACE_PRESET_IDS,
   DOCK_PANEL_META,
   WORKSPACE_PRESET_LABELS,
-  WorkspacePresetId,
 } from '../types/workspace';
 import { listVisiblePanelIds } from '../utils/workspacePresets';
 import { isTauriEnvironment } from './useMultiplayer';
@@ -205,13 +207,19 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
   } = params;
 
   const activePreset = useWorkspaceStore((s) => s.activePreset);
+  const activeSavedWorkspaceId = useWorkspaceStore((s) => s.activeSavedWorkspaceId);
+  const savedWorkspaces = useWorkspaceStore((s) => s.savedWorkspaces);
+  const leftHandedMode = useWorkspaceStore((s) => s.leftHandedMode);
+  const workspaceLocks = useWorkspaceStore((s) => s.workspaceLocks);
   const workspaceLayout = useWorkspaceStore((s) => s.layout);
   const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
   const quickBrushPanelVisible = useWorkspaceStore((s) => s.quickBrushPanel.visible);
   const showStatusBar = useWorkspaceStore((s) => s.showStatusBar);
   const showDocumentTabs = useWorkspaceStore((s) => s.showDocumentTabs);
   const showCommandBar = useWorkspaceStore((s) => s.showCommandBar);
+  const showToolOptionsBar = useWorkspaceStore((s) => s.showToolOptionsBar);
   const navigatorPreviewMode = useWorkspaceStore((s) => s.navigatorPreviewMode);
+  const isAppearanceStudioOpen = useUiStore((s) => s.isAppearanceStudioOpen);
   const valueCheckEnabled = useDocumentStore((s) => s.valueCheckEnabled);
   const visiblePanels = useMemo(() => listVisiblePanelIds(workspaceLayout), [workspaceLayout]);
 
@@ -1391,15 +1399,38 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             id: 'window-workspace',
             label: 'Workspace',
             submenu: [
-              ...(
-                ['default-illustration', 'manga-studio', 'minimalist-tablet', 'custom'] as WorkspacePresetId[]
-              ).map((preset) => ({
+              ...BUILT_IN_WORKSPACE_PRESET_IDS.map((preset) => ({
                 id: `window-preset-${preset}`,
                 label: WORKSPACE_PRESET_LABELS[preset],
-                checked: activePreset === preset,
+                checked: activePreset === preset && !activeSavedWorkspaceId,
                 onClick: () => workspaceStoreActions.applyPreset(preset),
               })),
+              ...(savedWorkspaces.length > 0
+                ? [
+                    { id: 'window-ws-div-saved', label: '', divider: true },
+                    ...savedWorkspaces.map((ws) => ({
+                      id: `window-saved-ws-${ws.id}`,
+                      label: ws.name,
+                      checked: activeSavedWorkspaceId === ws.id,
+                      onClick: () => {
+                        workspaceStoreActions.loadCustomWorkspace(ws.id);
+                        showToast(`Loaded workspace "${ws.name}"`);
+                      },
+                    })),
+                  ]
+                : []),
               { id: 'window-ws-div-1', label: '', divider: true },
+              {
+                id: 'window-ws-left-handed',
+                label: 'Left-Handed Workspace Mirror',
+                checked: leftHandedMode,
+                onClick: () => {
+                  const next = workspaceStoreActions.toggleLeftHandedMode();
+                  showToast(
+                    next ? 'Left-Handed Workspace Mirror: ON' : 'Left-Handed Workspace Mirror: OFF'
+                  );
+                },
+              },
               {
                 id: 'window-ws-save-custom',
                 label: 'Register Current Layout as Custom',
@@ -1415,6 +1446,44 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                   workspaceStoreActions.resetWorkspace();
                   showToast('Workspace reset to preset defaults');
                 },
+              },
+            ],
+          },
+          {
+            id: 'window-palette-locks',
+            label: 'Palette Locks',
+            submenu: [
+              {
+                id: 'window-lock-all',
+                label:
+                  workspaceLocks.lockWidth && workspaceLocks.lockHeight && workspaceLocks.lockMove
+                    ? 'Unlock All Palettes'
+                    : 'Lock All Palettes',
+                checked:
+                  workspaceLocks.lockWidth && workspaceLocks.lockHeight && workspaceLocks.lockMove,
+                onClick: () => {
+                  const locked = workspaceStoreActions.toggleLockAllWorkspace();
+                  showToast(locked ? 'All palette locks: ON' : 'All palette locks: OFF');
+                },
+              },
+              { id: 'window-lock-div', label: '', divider: true },
+              {
+                id: 'window-lock-width',
+                label: 'Lock Width',
+                checked: workspaceLocks.lockWidth,
+                onClick: () => workspaceStoreActions.toggleWorkspaceLock('lockWidth'),
+              },
+              {
+                id: 'window-lock-height',
+                label: 'Lock Height',
+                checked: workspaceLocks.lockHeight,
+                onClick: () => workspaceStoreActions.toggleWorkspaceLock('lockHeight'),
+              },
+              {
+                id: 'window-lock-move',
+                label: 'Lock Position / Move',
+                checked: workspaceLocks.lockMove,
+                onClick: () => workspaceStoreActions.toggleWorkspaceLock('lockMove'),
               },
             ],
           },
@@ -1441,6 +1510,12 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
           })),
           { id: 'window-div-bars', label: '', divider: true },
           {
+            id: 'window-toggle-tool-options-bar',
+            label: 'Contextual Tool Options Bar',
+            checked: showToolOptionsBar,
+            onClick: () => workspaceStoreActions.setShowToolOptionsBar(!showToolOptionsBar),
+          },
+          {
             id: 'window-toggle-command-bar',
             label: 'Command Bar',
             checked: showCommandBar,
@@ -1457,6 +1532,13 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
             label: 'Status Bar',
             checked: showStatusBar,
             onClick: () => workspaceStoreActions.setShowStatusBar(!showStatusBar),
+          },
+          { id: 'window-div-appearance', label: '', divider: true },
+          {
+            id: 'window-appearance-studio',
+            label: 'Appearance Studio...',
+            checked: isAppearanceStudioOpen,
+            onClick: () => uiStoreActions.toggleAppearanceStudio(),
           },
         ],
       },
@@ -1480,13 +1562,26 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
                 { id: 'help-div-1', label: '', divider: true },
               ]
             : []),
-          {
-            id: 'help-discord',
-            label: 'Discord Community',
-            icon: <DiscordIcon className="w-3.5 h-3.5 text-[#5865F2]" />,
-            href: DISCORD_INVITE_URL,
+          ...COMMUNITY_LINKS.map((link) => ({
+            id: `help-${link.id}`,
+            label: link.menuLabel,
+            icon: link.renderIcon(
+              'w-3.5 h-3.5 text-ui-icon-muted group-hover:text-ui-primary transition-colors'
+            ),
+            href: link.url,
             onClick: () => {
-              void openExternalUrl(DISCORD_INVITE_URL);
+              void openExternalUrl(link.url);
+            },
+          })),
+          {
+            id: 'help-issues',
+            label: 'Report an Issue',
+            icon: (
+              <Bug className="w-3.5 h-3.5 text-ui-icon-muted group-hover:text-ui-primary transition-colors" />
+            ),
+            href: GITHUB_ISSUES_URL,
+            onClick: () => {
+              void openExternalUrl(GITHUB_ISSUES_URL);
             },
           },
           { id: 'help-div-discord', label: '', divider: true },
@@ -1505,6 +1600,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       activeLayer,
       activeLayerId,
       activePreset,
+      activeSavedWorkspaceId,
       addLayerMask,
       canRedo,
       canUndo,
@@ -1553,13 +1649,16 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       handleUndo,
       handleUpdateAnimationTimeline,
       hasOpenDocument,
+      isAppearanceStudioOpen,
       isTimelapseRecording,
       isWebtoonMode,
       layers,
+      leftHandedMode,
       navigatorPreviewMode,
       palettesHidden,
       quickBrushPanelVisible,
       perspectiveRuler,
+      savedWorkspaces,
       straightRuler,
       redo,
       removeLayerMask,
@@ -1571,6 +1670,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       showCommandBar,
       showDocumentTabs,
       showStatusBar,
+      showToolOptionsBar,
       showToast,
       softProofSettings.enabled,
       softProofSettings.gamutWarning,
@@ -1583,6 +1683,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
       toggleTone,
       valueCheckEnabled,
       visiblePanels,
+      workspaceLocks,
       zoomIn,
       zoomOut,
     ]

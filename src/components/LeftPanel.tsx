@@ -101,7 +101,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = React.memo(
     const isBrushOrEraser = isBrushLikeTool(currentTool);
 
     return (
-      <div className="flex h-full select-none z-10 shrink-0 gap-px bg-[#161616]">
+      <div className="flex h-full select-none z-10 shrink-0 gap-px bg-ui-void">
         <ToolStrip
           onTransformSelection={onTransformSelection}
           onToggleTransparentColor={onToggleTransparentColor}
@@ -110,7 +110,7 @@ export const LeftPanel: React.FC<LeftPanelProps> = React.memo(
         {!isHidden && (
           <aside
             style={{ width }}
-            className="relative bg-[#202020] flex flex-col text-[#e5e5e5] text-xs shrink-0 overflow-hidden"
+            className="relative bg-ui-panel border-r border-ui-subtle flex flex-col text-ui-primary text-xs shrink-0 overflow-hidden"
           >
             {isBrushOrEraser && (
               <SubToolList
@@ -146,7 +146,11 @@ export const LeftPanel: React.FC<LeftPanelProps> = React.memo(
                 dragStartWidthRef.current = width;
               }}
               title="Resize brush panel"
-              className="absolute right-0 top-0 bottom-0 w-1 cursor-col-resize hover:bg-[var(--accent)]/40 transition-colors z-30"
+              className={`absolute right-0 top-0 bottom-0 w-1 cursor-col-resize transition-colors z-30 ${
+                isDraggingWidth
+                  ? 'bg-[var(--ui-accent-border)]'
+                  : 'hover:bg-[var(--ui-accent-border)]'
+              }`}
             />
           </aside>
         )}

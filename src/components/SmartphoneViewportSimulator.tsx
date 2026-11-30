@@ -76,32 +76,32 @@ export const SmartphoneViewportSimulator: React.FC<SmartphoneViewportSimulatorPr
       }}
     >
       {/* Smartphone Outer Chassis & Bezel */}
-      <div className="relative w-full h-full rounded-[42px] border-[5px] border-[#383a42]/80 ring-1 ring-white/20 shadow-[0_25px_60px_-15px_rgba(0,0,0,0.7)] flex flex-col overflow-hidden pointer-events-auto">
+      <div className="relative w-full h-full rounded-[42px] border-[5px] border-ui-strong ring-1 ring-ui-default shadow-ui-popover flex flex-col overflow-hidden pointer-events-auto">
         {/* Dynamic Island / Camera Notch */}
         <div
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          className="absolute top-2.5 left-1/2 -translate-x-1/2 w-28 h-6 bg-black/90 rounded-full flex items-center justify-between px-3 cursor-move z-30 shadow-md group"
+          className="absolute top-2.5 left-1/2 -translate-x-1/2 w-28 h-6 bg-ui-floating border border-ui-default rounded-full flex items-center justify-between px-3 cursor-move z-30 shadow-ui-floating group"
           title="Drag to reposition smartphone preview frame"
         >
-          <div className="w-2.5 h-2.5 rounded-full bg-[#111111] border border-[#222222] ring-1 ring-cyan-500/20" />
-          <GripHorizontal className="w-3.5 h-3.5 text-[#555555] group-hover:text-white transition-colors" />
-          <div className="w-2 h-2 rounded-full bg-[#16202c]" />
+          <div className="w-2.5 h-2.5 rounded-full bg-ui-input border border-ui-default" />
+          <GripHorizontal className="w-3.5 h-3.5 text-ui-icon-muted group-hover:text-ui-primary transition-colors" />
+          <div className="w-2 h-2 rounded-full bg-ui-input border border-ui-subtle" />
         </div>
 
         {/* Top Status Bar Mockup */}
-        <div className="w-full h-8 pt-1.5 px-6 flex items-center justify-between text-[11px] font-semibold text-white/90 z-20 pointer-events-none bg-gradient-to-b from-black/40 to-transparent">
+        <div className="w-full h-8 pt-1.5 px-6 flex items-center justify-between text-[11px] font-semibold font-ui-mono tabular-nums text-ui-primary z-20 pointer-events-none bg-ui-floating border-b border-ui-subtle">
           <span>9:41</span>
           <div className="flex items-center space-x-1.5 text-[10px]">
             <span>5G</span>
-            <div className="w-5 h-2.5 rounded-xs border border-white/80 p-0.5 flex items-center">
-              <div className="h-full w-full bg-white/90 rounded-xs" />
+            <div className="w-5 h-2.5 rounded-ui-xs border border-ui-strong p-0.5 flex items-center">
+              <div className="h-full w-full bg-ui-primary rounded-[1px]" />
             </div>
             <button
               type="button"
               onClick={onToggleVisible}
-              className="text-white/60 hover:text-white transition-colors pointer-events-auto ml-1 p-0.5"
+              className="text-ui-icon-muted hover:text-ui-primary transition-colors pointer-events-auto ml-1 p-0.5 cursor-pointer"
               title="Hide Viewport Simulator"
             >
               <X className="w-3.5 h-3.5" />
@@ -112,18 +112,18 @@ export const SmartphoneViewportSimulator: React.FC<SmartphoneViewportSimulatorPr
         {/* Translucent Cutout Viewport showing Canvas through */}
         <div className="flex-1 w-full relative pointer-events-none">
           {/* Subtle 9:16 guide overlay */}
-          <div className="absolute inset-0 border border-cyan-400/30 rounded-lg pointer-events-none" />
+          <div className="absolute inset-0 border border-ui-accent/50 rounded-ui-md pointer-events-none" />
 
           {/* Webtoon Reader Badge */}
-          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 px-3 py-1 bg-black/60 backdrop-blur-md rounded-full border border-white/10 text-[10px] text-cyan-300 font-medium flex items-center space-x-1.5 shadow-lg">
-            <Smartphone className="w-3 h-3 text-cyan-400" />
-            <span>9:16 Webtoon Simulator</span>
+          <div className="absolute bottom-6 left-1/2 -translate-x-1/2 px-3 py-1 bg-ui-floating rounded-full border border-ui-default text-[10px] text-ui-primary font-medium flex items-center space-x-1.5 shadow-ui-floating">
+            <Smartphone className="w-3 h-3 text-ui-accent" />
+            <span className="tabular-nums">9:16 Webtoon Simulator</span>
           </div>
         </div>
 
         {/* Bottom Home Indicator Bar */}
-        <div className="w-full h-5 flex items-center justify-center pb-1.5 z-20 pointer-events-none bg-gradient-to-t from-black/40 to-transparent">
-          <div className="w-32 h-1 bg-white/70 rounded-full" />
+        <div className="w-full h-5 flex items-center justify-center pb-1.5 z-20 pointer-events-none bg-ui-floating border-t border-ui-subtle">
+          <div className="w-32 h-1 bg-ui-strong rounded-full" />
         </div>
       </div>
     </div>

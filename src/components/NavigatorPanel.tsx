@@ -36,6 +36,7 @@ import {
   MIN_ZOOM,
   formatZoomPercent,
 } from '../hooks/useCanvasNavigation';
+import { IconButton, ScrubSlider, SegmentedControl, type ScrubSliderHandle } from './ui';
 
 export const NAVIGATOR_PREVIEW_THROTTLE_MS = 120;
 const PREVIEW_PADDING = 8;
@@ -313,7 +314,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
     const colorGenRef = useRef<number>(0);
     const bwGenRef = useRef<number>(-1);
     const overlayCanvasRef = useRef<HTMLCanvasElement | null>(null);
-    const zoomSliderRef = useRef<HTMLInputElement | null>(null);
+    const zoomSliderRef = useRef<ScrubSliderHandle | null>(null);
     const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
     const angleLabelRef = useRef<HTMLSpanElement | null>(null);
 
@@ -454,7 +455,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
 
         // Live DOM sync for zoom slider/readout and angle without React re-render
         if (zoomSliderRef.current) {
-          zoomSliderRef.current.value = String(zoomToSliderPos(activeCam.zoom));
+          zoomSliderRef.current.setLiveValue(activeCam.zoom * 100);
         }
         if (zoomLabelRef.current) {
           zoomLabelRef.current.textContent = formatZoomPercent(activeCam.zoom);
@@ -821,10 +822,9 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
       [navigation]
     );
 
-    const handleZoomSliderInput = useCallback(
-      (e: React.ChangeEvent<HTMLInputElement>) => {
-        const pos = Number(e.target.value);
-        const nextZoom = sliderPosToZoom(pos);
+    const handleZoomSliderChange = useCallback(
+      (zoomPct: number) => {
+        const nextZoom = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, zoomPct / 100));
         if (navigation.setZoomLive) {
           navigation.setZoomLive(nextZoom, false);
         }
@@ -941,18 +941,12 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
     const splitLeftWidth = m.drawW * activeSplitRatio;
     const splitRightWidth = m.drawW * (1 - activeSplitRatio);
 
-    const btnBase =
-      'h-5 px-1 rounded text-[10px] flex items-center justify-center text-[#a3a3a3] hover:text-[#f5f5f5] hover:bg-[#2c2c2c] transition-colors cursor-pointer';
-
-    const btnActive =
-      'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent-border)]';
-
     return (
       <div
         data-testid="navigator-panel"
         data-theme-preset={themePreset}
         data-preview-mode={activePreviewMode}
-        className="flex flex-col h-full min-h-0 select-none bg-[#202020] text-[#e5e5e5]"
+        className="flex flex-col h-full min-h-0 select-none bg-ui-panel text-ui-primary"
       >
         {/* Interactive Canvas Preview Stage */}
         <div
@@ -962,7 +956,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
           onPointerMove={handleStagePointerMove}
           onPointerUp={finishStageDrag}
           onPointerCancel={finishStageDrag}
-          className={`relative flex-1 min-h-[76px] overflow-hidden bg-[#141414] ${
+          className={`relative flex-1 min-h-[76px] overflow-hidden bg-ui-void ${
             isDraggingSplit
               ? 'cursor-ew-resize'
               : isDraggingFrame
@@ -994,7 +988,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
           {activePreviewMode === 'bw' && (
             <span
               data-testid="nav-bw-badge"
-              className="pointer-events-none absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded bg-black/70 border border-white/15 text-[9px] font-mono uppercase tracking-wider text-[#e5e5e5]"
+              className="pointer-events-none absolute top-1.5 left-1.5 z-10 px-1.5 py-0.5 rounded-ui-xs bg-ui-floating border border-ui-default shadow-ui-floating text-[9px] font-ui-mono uppercase tracking-wider text-ui-primary"
             >
               B/W Tone
             </span>
@@ -1010,7 +1004,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
                     left: `${m.offsetX + 4}px`,
                     top: `${m.offsetY + 4}px`,
                   }}
-                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded bg-black/65 border border-white/10 text-[8px] font-mono uppercase tracking-wider text-[#e5e5e5]"
+                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded-ui-xs bg-ui-floating border border-ui-default text-[8px] font-ui-mono uppercase tracking-wider text-ui-primary"
                 >
                   CLR
                 </span>
@@ -1022,7 +1016,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
                     right: `${Math.max(4, m.stageW - (m.offsetX + m.drawW) + 4)}px`,
                     top: `${m.offsetY + 4}px`,
                   }}
-                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded bg-black/65 border border-white/10 text-[8px] font-mono uppercase tracking-wider text-[#e5e5e5]"
+                  className="pointer-events-none absolute z-10 px-1 py-[1px] rounded-ui-xs bg-ui-floating border border-ui-default text-[8px] font-ui-mono uppercase tracking-wider text-ui-primary"
                 >
                   B/W
                 </span>
@@ -1049,16 +1043,24 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
                 }}
                 className="absolute z-20 w-3 -ml-1.5 flex items-center justify-center cursor-ew-resize group focus:outline-none"
               >
-                <div className="w-[1.5px] h-full bg-white/85 shadow-[0_0_3px_rgba(0,0,0,0.9)] group-hover:bg-[var(--accent)] transition-colors" />
+                <div className="w-[1.5px] h-full bg-white/85 shadow-[0_0_2px_rgba(0,0,0,0.85)] group-hover:bg-ui-accent transition-colors" />
                 <div
-                  className={`absolute w-3.5 h-3.5 rounded-full flex items-center justify-center border shadow-md transition-transform ${
+                  className={`absolute w-3.5 h-3.5 rounded-full flex items-center justify-center border shadow-ui-floating transition-transform ${
                     isDraggingSplit
-                      ? 'bg-[var(--accent)] border-white scale-110'
-                      : 'bg-[#1b1b1b]/95 border-white/80 group-hover:border-[var(--accent)] group-hover:scale-105'
+                      ? 'bg-ui-accent border-ui-accent-contrast scale-110'
+                      : 'bg-ui-floating border-ui-strong group-hover:border-ui-accent group-hover:scale-105'
                   }`}
                 >
-                  <span className="w-[1px] h-1.5 bg-white/80 mr-[1.5px]" />
-                  <span className="w-[1px] h-1.5 bg-white/80" />
+                  <span
+                    className={`w-[1px] h-1.5 mr-[1.5px] ${
+                      isDraggingSplit ? 'bg-ui-accent-contrast' : 'bg-ui-primary/80'
+                    }`}
+                  />
+                  <span
+                    className={`w-[1px] h-1.5 ${
+                      isDraggingSplit ? 'bg-ui-accent-contrast' : 'bg-ui-primary/80'
+                    }`}
+                  />
                 </div>
               </div>
             </>
@@ -1072,7 +1074,7 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
               onPointerDown={(e) => e.stopPropagation()}
               onClick={handleToggleValueCheck}
               title="Main Canvas Value Check (Live B/W) is ON — Click to return main canvas to Color"
-              className="absolute top-1.5 right-1.5 z-20 px-1.5 py-0.5 rounded bg-black/75 hover:bg-black/90 border border-[var(--accent)]/60 text-[9px] font-mono uppercase tracking-wider text-[var(--accent)] cursor-pointer transition-colors"
+              className="absolute top-1.5 right-1.5 z-20 px-1.5 py-0.5 rounded-ui-xs bg-ui-floating hover:bg-ui-elevated border border-ui-accent-border shadow-ui-floating text-[9px] font-ui-mono uppercase tracking-wider text-ui-accent cursor-pointer transition-colors"
             >
               Canvas B/W
             </button>
@@ -1080,44 +1082,45 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
         </div>
 
         {/* Compact Control Bar */}
-        <div className="shrink-0 px-1.5 py-1 flex flex-col gap-1 border-t bg-[#1b1b1b] border-white/[0.06]">
+        <div className="shrink-0 px-1.5 py-1 flex flex-col gap-1 border-t bg-ui-header border-ui-subtle">
           {/* Row 1: Zoom Controls */}
           <div className="flex items-center gap-1">
-            <button
-              type="button"
+            <IconButton
+              size="xs"
               data-testid="nav-zoom-out"
               onClick={onZoomOut}
               title="Zoom Out"
-              className={`${btnBase} w-5 shrink-0`}
-            >
-              <ZoomOut className="w-3 h-3" />
-            </button>
-            <input
-              ref={zoomSliderRef}
-              type="range"
-              data-testid="nav-zoom-slider"
-              min={0}
-              max={SLIDER_MAX}
-              defaultValue={zoomToSliderPos(zoom)}
-              onChange={handleZoomSliderInput}
-              onPointerUp={handleZoomSliderCommit}
-              onKeyUp={handleZoomSliderCommit}
-              aria-label="Zoom"
-              className="flex-1 min-w-0 h-1 accent-[var(--accent)] cursor-pointer"
+              icon={<ZoomOut className="w-3 h-3" />}
             />
-            <button
-              type="button"
+            <ScrubSlider
+              liveRef={zoomSliderRef}
+              data-testid="nav-zoom-slider"
+              aria-label="Zoom"
+              min={MIN_ZOOM * 100}
+              max={MAX_ZOOM * 100}
+              step={1}
+              defaultValue={100}
+              unit="%"
+              logarithmic
+              hideLabel
+              hideValue
+              size="xs"
+              value={Math.round(zoom * 100)}
+              onChange={handleZoomSliderChange}
+              onCommit={handleZoomSliderCommit}
+              className="flex-1 min-w-0"
+            />
+            <IconButton
+              size="xs"
               data-testid="nav-zoom-in"
               onClick={onZoomIn}
               title="Zoom In"
-              className={`${btnBase} w-5 shrink-0`}
-            >
-              <ZoomIn className="w-3 h-3" />
-            </button>
+              icon={<ZoomIn className="w-3 h-3" />}
+            />
             <span
               ref={zoomLabelRef}
               data-testid="nav-zoom-readout"
-              className="text-[10px] font-mono tabular-nums text-[#b5b5b5] w-10 text-right shrink-0"
+              className="text-[10px] font-ui-mono tabular-nums text-ui-secondary w-10 text-right shrink-0"
             >
               {formatZoomPercent(zoom)}
             </span>
@@ -1126,148 +1129,119 @@ export const NavigatorPanel: React.FC<NavigatorPanelProps> = React.memo(
           {/* Row 2: Fit / 100% / Rotate / Reset Angle / Flip H & V */}
           <div className="flex items-center justify-between gap-0.5 flex-wrap">
             <div className="flex items-center gap-0.5">
-              <button
-                type="button"
+              <IconButton
+                size="xs"
                 data-testid="nav-fit-screen"
                 onClick={onFitToScreen}
                 title="Fit to Screen (Ctrl+0)"
-                className={btnBase}
-              >
-                <Maximize className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
+                icon={<Maximize className="w-3 h-3" />}
+              />
+              <IconButton
+                size="xs"
                 data-testid="nav-zoom-100"
                 onClick={onZoomActualSize}
                 title="Reset Zoom to 100% (Ctrl+1)"
-                className={`${btnBase} px-1 font-mono`}
-              >
-                100%
-              </button>
+                label="100%"
+                className="px-1 font-ui-mono tabular-nums"
+              />
             </div>
 
             <div className="flex items-center gap-0.5">
-              <button
-                type="button"
+              <IconButton
+                size="xs"
                 data-testid="nav-rotate-left"
                 onClick={onRotateLeft}
                 title="Rotate Left (-15°)"
-                className={`${btnBase} w-5`}
-              >
-                <RotateCcw className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
+                icon={<RotateCcw className="w-3 h-3" />}
+              />
+              <IconButton
+                size="xs"
                 data-testid="nav-reset-rotation"
                 onClick={onResetRotation}
                 title="Reset Canvas Angle (0°)"
-                className={`${btnBase} gap-0.5 px-1 font-mono tabular-nums`}
-              >
-                <Compass className="w-2.5 h-2.5 opacity-70" />
-                <span ref={angleLabelRef} data-testid="nav-angle-readout">
-                  {formatRotationDegrees(rotation)}
-                </span>
-              </button>
-              <button
-                type="button"
+                icon={<Compass className="w-2.5 h-2.5 opacity-70" />}
+                label={
+                  <span ref={angleLabelRef} data-testid="nav-angle-readout">
+                    {formatRotationDegrees(rotation)}
+                  </span>
+                }
+                className="px-1 font-ui-mono tabular-nums"
+              />
+              <IconButton
+                size="xs"
                 data-testid="nav-rotate-right"
                 onClick={onRotateRight}
                 title="Rotate Right (+15°)"
-                className={`${btnBase} w-5`}
-              >
-                <RotateCw className="w-3 h-3" />
-              </button>
+                icon={<RotateCw className="w-3 h-3" />}
+              />
             </div>
 
             <div className="flex items-center gap-0.5">
-              <button
-                type="button"
+              <IconButton
+                size="xs"
                 data-testid="nav-flip-h"
+                active={flipX}
                 onClick={onToggleFlipHorizontal}
-                aria-pressed={flipX}
                 title="Flip Horizontal View (Shift+H)"
-                className={`${btnBase} w-5 ${flipX ? btnActive : ''}`}
-              >
-                <FlipHorizontal className="w-3 h-3" />
-              </button>
-              <button
-                type="button"
+                icon={<FlipHorizontal className="w-3 h-3" />}
+              />
+              <IconButton
+                size="xs"
                 data-testid="nav-flip-v"
+                active={flipY}
                 onClick={onToggleFlipVertical}
-                aria-pressed={flipY}
                 title="Flip Vertical View (Shift+V)"
-                className={`${btnBase} w-5 ${flipY ? btnActive : ''}`}
-              >
-                <FlipVertical className="w-3 h-3" />
-              </button>
+                icon={<FlipVertical className="w-3 h-3" />}
+              />
             </div>
           </div>
 
           {/* Row 3: Navigator Tone Preview Mode (Color / Split / B/W) + 1-Click Main Canvas Value Check */}
-          <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-white/[0.05]">
-            <div
-              role="group"
+          <div className="flex items-center justify-between gap-1 pt-0.5 border-t border-ui-subtle">
+            <SegmentedControl<NavigatorPreviewMode>
+              size="xs"
+              selectionRole="button"
               aria-label="Navigator Preview Mode"
-              className="flex items-center rounded bg-[#141414] p-[1px] border border-white/[0.06] gap-[1px]"
-            >
-              <button
-                type="button"
-                data-testid="nav-mode-color"
-                aria-pressed={activePreviewMode === 'color'}
-                onClick={() => handleSelectPreviewMode('color')}
-                title="Color Navigator Preview"
-                className={`h-[18px] px-1.5 rounded-[3px] text-[9px] font-medium transition-colors cursor-pointer ${
-                  activePreviewMode === 'color'
-                    ? 'bg-[#2c2c2c] text-white'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-                }`}
-              >
-                Color
-              </button>
-              <button
-                type="button"
-                data-testid="nav-mode-split"
-                aria-pressed={activePreviewMode === 'split'}
-                onClick={() => handleSelectPreviewMode('split')}
-                title="Split View — Compare Color & Live B/W Tones in Navigator (Alt+Shift+Y)"
-                className={`h-[18px] px-1.5 rounded-[3px] text-[9px] font-medium flex items-center gap-0.5 transition-colors cursor-pointer ${
-                  activePreviewMode === 'split'
-                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent-border)]'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-                }`}
-              >
-                <Columns2 className="w-2.5 h-2.5" />
-                <span>Split</span>
-              </button>
-              <button
-                type="button"
-                data-testid="nav-mode-bw"
-                aria-pressed={activePreviewMode === 'bw'}
-                onClick={() => handleSelectPreviewMode('bw')}
-                title="Live B/W Preview in Navigator — Paint in color on main canvas while monitoring B/W values in real time"
-                className={`h-[18px] px-1.5 rounded-[3px] text-[9px] font-mono font-medium transition-colors cursor-pointer ${
-                  activePreviewMode === 'bw'
-                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] ring-1 ring-inset ring-[var(--accent-border)]'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
-                }`}
-              >
-                B/W
-              </button>
-            </div>
+              value={activePreviewMode}
+              onChange={handleSelectPreviewMode}
+              options={[
+                {
+                  value: 'color',
+                  label: 'Color',
+                  title: 'Color Navigator Preview',
+                  'data-testid': 'nav-mode-color',
+                },
+                {
+                  value: 'split',
+                  label: 'Split',
+                  icon: <Columns2 className="w-2.5 h-2.5" />,
+                  title: 'Split View — Compare Color & Live B/W Tones in Navigator (Alt+Shift+Y)',
+                  accentOnActive: true,
+                  'data-testid': 'nav-mode-split',
+                },
+                {
+                  value: 'bw',
+                  label: 'B/W',
+                  title:
+                    'Live B/W Preview in Navigator — Paint in color on main canvas while monitoring B/W values in real time',
+                  accentOnActive: true,
+                  className: 'font-ui-mono',
+                  'data-testid': 'nav-mode-bw',
+                },
+              ]}
+            />
 
-            <button
-              type="button"
+            <IconButton
+              size="xs"
+              variant="subtle"
               data-testid="nav-value-check"
-              aria-pressed={isValueCheckEnabled}
+              active={isValueCheckEnabled}
               onClick={handleToggleValueCheck}
               title="1-Click Value Check — Toggle Live B/W Tone Check on Main Canvas (Shift+Y)"
-              className={`${btnBase} gap-1 px-1.5 font-medium shrink-0 ${
-                isValueCheckEnabled ? btnActive : 'bg-[#141414] border border-white/[0.06]'
-              }`}
-            >
-              <Contrast className="w-3 h-3" />
-              <span>Value</span>
-            </button>
+              icon={<Contrast className="w-3 h-3" />}
+              label="Value"
+              className="font-medium"
+            />
           </div>
         </div>
       </div>

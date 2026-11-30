@@ -180,7 +180,7 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
   return (
     <div
       data-testid="lt-extraction-modal"
-      className="fixed inset-0 z-[70] bg-black/65 backdrop-blur-xs flex items-center justify-center p-4 select-none"
+      className="fixed inset-0 z-[70] bg-ui-overlay flex items-center justify-center p-4 select-none"
       onPointerDown={(e) => {
         e.stopPropagation();
         if (e.target === e.currentTarget && !isExtracting) {
@@ -189,17 +189,17 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
       }}
     >
       <div
-        className="w-full max-w-3xl bg-[#202020] border border-white/[0.12] rounded-xl shadow-2xl overflow-hidden flex flex-col max-h-[88vh] text-[#e5e5e5]"
+        className="w-full max-w-3xl bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover overflow-hidden flex flex-col max-h-[88vh] text-ui-primary"
         onPointerDown={(e) => e.stopPropagation()}
       >
         {/* Modal Header */}
-        <div className="px-4 py-2.5 bg-[#1a1a1a] border-b border-white/[0.08] flex items-center justify-between shrink-0">
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between shrink-0">
           <div className="flex items-center gap-2 min-w-0">
-            <Layers className="w-4 h-4 text-[var(--accent)] shrink-0" />
-            <span className="text-xs font-semibold tracking-wide truncate">
+            <Layers className="w-4 h-4 text-ui-accent shrink-0" />
+            <span className="text-xs font-semibold tracking-wide truncate text-ui-primary">
               Line & Tone Extraction (LT Conversion)
             </span>
-            <span className="text-[10px] font-mono text-[#8a8a8a] hidden sm:inline">
+            <span className="text-[10px] font-ui-mono text-ui-muted hidden sm:inline">
               · {cleanModelName}
             </span>
           </div>
@@ -207,7 +207,7 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
             type="button"
             disabled={isExtracting}
             onClick={onClose}
-            className="p-1 rounded text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] disabled:opacity-40 cursor-pointer"
+            className="p-1 rounded-ui-sm text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover disabled:opacity-40 transition-colors cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -216,10 +216,10 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
         {/* Main Content: Live Preview (Left) + Controls (Right) */}
         <div className="flex flex-col md:flex-row flex-1 min-h-0 overflow-hidden">
           {/* Left Pane: Live Extraction Preview */}
-          <div className="flex-1 bg-[#141414] flex flex-col min-h-[280px] border-b md:border-b-0 md:border-r border-white/[0.08]">
+          <div className="flex-1 bg-ui-void flex flex-col min-h-[280px] border-b md:border-b-0 md:border-r border-ui-subtle">
             {/* Preview Toolbar */}
-            <div className="px-3 py-1.5 bg-[#181818] border-b border-white/[0.06] flex items-center justify-between gap-2 shrink-0">
-              <div className="flex items-center gap-1 bg-[#121212] p-0.5 rounded border border-white/[0.06]">
+            <div className="px-3 py-1.5 bg-ui-header border-b border-ui-subtle flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-1 bg-ui-input p-0.5 rounded-ui-sm border border-ui-subtle">
                 {(
                   [
                     ['combined', 'Line + Tone'],
@@ -231,10 +231,10 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                     key={mode}
                     type="button"
                     onClick={() => setPreviewLayerMode(mode)}
-                    className={`px-2 py-0.5 rounded text-[10px] transition-colors cursor-pointer ${
+                    className={`px-2 py-0.5 rounded-ui-xs text-[10px] transition-colors cursor-pointer ${
                       previewLayerMode === mode
-                        ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium'
-                        : 'text-[#8a8a8a] hover:text-[#e5e5e5]'
+                        ? 'bg-ui-control-active text-ui-primary font-medium'
+                        : 'text-ui-muted hover:text-ui-primary'
                     }`}
                   >
                     {label}
@@ -249,12 +249,12 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                     setPreviewBgMode((prev) => (prev === 'white' ? 'checker' : 'white'))
                   }
                   title="Toggle Paper / Transparent Preview Background"
-                  className="flex items-center gap-1 px-2 py-0.5 rounded bg-[#222] hover:bg-[#2c2c2c] border border-white/[0.06] text-[10px] text-[#cccccc] cursor-pointer"
+                  className="flex items-center gap-1 px-2 py-0.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-[10px] text-ui-primary cursor-pointer transition-colors"
                 >
-                  <Eye className="w-3 h-3 text-[var(--accent)]" />
+                  <Eye className="w-3 h-3 text-ui-accent" />
                   <span>{previewBgMode === 'white' ? 'Paper' : 'Alpha'}</span>
                 </button>
-                <span className="text-[10px] font-mono text-[#6e6e6e] hidden sm:inline">
+                <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted hidden sm:inline">
                   {docAspect}
                 </span>
               </div>
@@ -263,12 +263,12 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
             {/* Preview Viewport */}
             <div className="relative flex-1 flex items-center justify-center p-4 overflow-hidden">
               <div
-                className="relative max-w-full max-h-full flex items-center justify-center rounded shadow-2xl border border-white/[0.1] overflow-hidden"
+                className="relative max-w-full max-h-full flex items-center justify-center rounded-ui-sm shadow-ui-floating border border-ui-default overflow-hidden"
                 style={
                   previewBgMode === 'checker'
                     ? {
                         backgroundImage:
-                          'repeating-conic-gradient(#333 0% 25%, #444 0% 50%)',
+                          'repeating-conic-gradient(#c4c4c4 0% 25%, #9a9a9a 0% 50%)',
                         backgroundSize: '14px 14px',
                       }
                     : { backgroundColor: '#ffffff' }
@@ -281,8 +281,8 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
               </div>
 
               {isUpdatingPreview && (
-                <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-[#202020]/90 border border-white/[0.1] flex items-center gap-1.5 text-[10px] text-[#cccccc] shadow-lg">
-                  <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                <div className="absolute bottom-3 right-3 px-2.5 py-1 rounded-full bg-ui-floating border border-ui-default flex items-center gap-1.5 text-[10px] text-ui-primary shadow-ui-floating">
+                  <Loader2 className="w-3 h-3 animate-spin text-ui-accent" />
                   <span>Updating preview...</span>
                 </div>
               )}
@@ -290,17 +290,17 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
           </div>
 
           {/* Right Pane: LT Parameters */}
-          <div className="w-full md:w-72 p-4 space-y-4 overflow-y-auto shrink-0 bg-[#202020]">
+          <div className="w-full md:w-72 p-4 space-y-4 overflow-y-auto shrink-0 bg-ui-panel">
             {/* Line Extraction Section */}
             <div className="space-y-2.5">
-              <div className="text-[10px] uppercase tracking-wider text-[#8a8a8a] font-medium">
+              <div className="text-[10px] uppercase tracking-wider text-ui-muted font-medium">
                 Line Extraction
               </div>
 
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px]">
-                  <span className="text-[#a3a3a3]">Line Width</span>
-                  <span className="font-mono text-[#e5e5e5]">{lineWidth} px</span>
+                  <span className="text-ui-secondary">Line Width</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">{lineWidth} px</span>
                 </div>
                 <input
                   type="range"
@@ -315,8 +315,8 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
 
               <div className="space-y-1">
                 <div className="flex justify-between text-[11px]">
-                  <span className="text-[#a3a3a3]">Edge Sensitivity</span>
-                  <span className="font-mono text-[#e5e5e5]">
+                  <span className="text-ui-secondary">Edge Sensitivity</span>
+                  <span className="font-ui-mono tabular-nums text-ui-primary">
                     {Math.round((1 - lineThreshold) * 100)}%
                   </span>
                 </div>
@@ -331,7 +331,7 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                 />
               </div>
 
-              <label className="flex items-center justify-between text-[11px] text-[#cccccc] pt-0.5 cursor-pointer">
+              <label className="flex items-center justify-between text-[11px] text-ui-primary pt-0.5 cursor-pointer">
                 <span>Anti-Aliasing</span>
                 <input
                   type="checkbox"
@@ -342,9 +342,9 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
             </div>
 
             {/* Screentone Section */}
-            <div className="space-y-2.5 pt-3 border-t border-white/[0.08]">
+            <div className="space-y-2.5 pt-3 border-t border-ui-subtle">
               <label className="flex items-center justify-between cursor-pointer">
-                <span className="text-[10px] uppercase tracking-wider text-[#8a8a8a] font-medium">
+                <span className="text-[10px] uppercase tracking-wider text-ui-muted font-medium">
                   Screentones
                 </span>
                 <input
@@ -358,8 +358,8 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                 <>
                   <div className="space-y-1.5">
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[#a3a3a3]">Shadow Bands</span>
-                      <span className="text-[10px] text-[#8a8a8a] font-mono">
+                      <span className="text-ui-secondary">Shadow Bands</span>
+                      <span className="text-[10px] text-ui-muted font-ui-mono tabular-nums">
                         {toneFrequency} LPI
                       </span>
                     </div>
@@ -369,17 +369,17 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                           key={count}
                           type="button"
                           onClick={() => setToneCount(count)}
-                          className={`py-1 rounded text-[11px] transition-colors cursor-pointer ${
+                          className={`py-1 rounded-ui-sm font-ui-mono tabular-nums text-[11px] transition-colors cursor-pointer border ${
                             toneCount === count
-                              ? 'bg-[var(--accent)] text-[var(--accent-contrast)] font-medium'
-                              : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                              ? 'bg-ui-accent text-ui-accent-contrast border-transparent font-medium'
+                              : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                           }`}
                         >
                           {count}
                         </button>
                       ))}
                     </div>
-                    <p className="text-[10px] text-[#8a8a8a] font-mono">
+                    <p className="text-[10px] text-ui-muted font-ui-mono tabular-nums">
                       {toneCount === 1 && 'Deep Shadow (45%)'}
                       {toneCount === 2 && 'Light (20%) + Deep (45%)'}
                       {toneCount === 3 && 'Light (15%) + Mid (30%) + Deep (50%)'}
@@ -389,8 +389,8 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
 
                   <div className="space-y-1">
                     <div className="flex justify-between text-[11px]">
-                      <span className="text-[#a3a3a3]">Frequency</span>
-                      <span className="font-mono text-[#e5e5e5]">{toneFrequency} LPI</span>
+                      <span className="text-ui-secondary">Frequency</span>
+                      <span className="font-ui-mono tabular-nums text-ui-primary">{toneFrequency} LPI</span>
                     </div>
                     <div className="grid grid-cols-3 gap-1">
                       {([40, 60, 85] as const).map((lpi) => (
@@ -398,10 +398,10 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                           key={lpi}
                           type="button"
                           onClick={() => setToneFrequency(lpi)}
-                          className={`py-1 rounded text-[10px] font-mono transition-colors cursor-pointer ${
+                          className={`py-1 rounded-ui-sm text-[10px] font-ui-mono tabular-nums transition-colors cursor-pointer border ${
                             toneFrequency === lpi
-                              ? 'bg-[#2c2c2c] text-[#e5e5e5] font-medium border border-white/[0.12]'
-                              : 'bg-[#161616] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                              ? 'bg-ui-control-active text-ui-primary font-medium border-ui-accent-border'
+                              : 'bg-ui-input text-ui-secondary border-ui-subtle hover:text-ui-primary hover:bg-ui-control-hover'
                           }`}
                         >
                           {lpi} LPI
@@ -414,14 +414,14 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
             </div>
 
             {/* Output Folder Section */}
-            <div className="space-y-1.5 pt-3 border-t border-white/[0.08]">
-              <label className="text-[11px] text-[#a3a3a3] block">Output Folder</label>
+            <div className="space-y-1.5 pt-3 border-t border-ui-subtle">
+              <label className="text-[11px] text-ui-secondary block">Output Folder</label>
               <input
                 type="text"
                 value={folderName}
                 onChange={(e) => setFolderName(e.target.value)}
                 placeholder={defaultFolderName}
-                className="w-full px-2.5 py-1.5 text-xs bg-[#161616] border border-white/[0.08] rounded text-[#e5e5e5] font-mono outline-none focus:border-[var(--accent)]"
+                className="w-full px-2.5 py-1.5 text-xs bg-ui-input border border-ui-default rounded-ui-sm text-ui-primary font-ui-mono outline-none focus:border-ui-focus"
               />
             </div>
 
@@ -431,7 +431,7 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                 type="button"
                 disabled={isExtracting}
                 onClick={onClose}
-                className="flex-1 py-2 rounded text-xs text-[#a3a3a3] hover:text-[#e5e5e5] bg-[#161616] hover:bg-[#2c2c2c] border border-white/[0.06] transition-colors cursor-pointer disabled:opacity-40"
+                className="flex-1 py-2 rounded-ui-sm text-xs text-ui-primary bg-ui-control hover:bg-ui-control-hover border border-ui-default transition-colors cursor-pointer disabled:opacity-40"
               >
                 Cancel
               </button>
@@ -439,7 +439,7 @@ export const LTExtractionModal: React.FC<LTExtractionModalProps> = ({
                 type="button"
                 disabled={isExtracting}
                 onClick={() => onExtract(buildSettings())}
-                className="flex-1 py-2 bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 font-medium rounded text-xs transition-opacity disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
+                className="flex-1 py-2 bg-ui-accent text-ui-accent-contrast hover:opacity-90 font-medium rounded-ui-sm text-xs transition-opacity disabled:opacity-50 cursor-pointer flex items-center justify-center gap-1.5"
               >
                 {isExtracting && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                 <span>{isExtracting ? 'Extracting...' : 'Extract'}</span>

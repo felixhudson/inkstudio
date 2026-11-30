@@ -20,7 +20,7 @@ import {
   syncDualBrushRegionToDraft,
   syncStrokePaperTextureRegionToDraft,
 } from './strokeHelpers';
-import { useUiStore } from '../../../stores';
+import { uiStoreActions, useUiStore } from '../../../stores';
 import { recoveryService } from '../../../services/recoveryService';
 import { isLinearPressureCurve } from '../../../utils/pressureCurve';
 import { DraftCanvasElement, isBackgroundLayerId } from '../types';
@@ -36,6 +36,7 @@ import {
 } from './pointerDownInitialStamp';
 import { cleanupQuickShapeState } from './quickShapeController';
 import { NATIVE_PEN_POINTER_ID } from './nativeTabletBridge';
+import { isWorkspaceInteractionActive } from '../../../utils/workspacePointerGuard';
 
 export function runPointerDown(
   state: StrokeSessionState,
@@ -49,6 +50,7 @@ export function runPointerDown(
   if (
     !isBrushOrEraser ||
     params.disabled ||
+    isWorkspaceInteractionActive() ||
     e.button !== 0 ||
     params.activeLayerLockedRef.current ||
     !params.activeLayerVisibleRef.current
@@ -163,6 +165,7 @@ export function runPointerDown(
   state.activePointerId = e.pointerId;
   params.isDrawingRef.current = true;
   recoveryService.setDrawingActive(true);
+  uiStoreActions.setIsDrawing(true);
   cleanupQuickShapeState(state, params);
 
   const firstEvent = e.nativeEvent;

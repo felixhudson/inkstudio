@@ -8,6 +8,7 @@ import {
   CameraSyncRequestMessage,
   ChatMessage,
   CollabChatMessage,
+  CollabDiagnostics,
   CollabPeer,
   CollabPeerCamera,
   CollabRole,
@@ -15,6 +16,7 @@ import {
   ConnectionStatus,
   SessionHostInfo,
   MultiplayerMessage,
+  StateChecksumAuditMessage,
   StrokeStartMessage,
   StrokeChunkMessage,
   StrokeFinishMessage,
@@ -27,6 +29,7 @@ import {
   PeerKickMessage,
   PeerRoleUpdateMessage,
   PeerUnbanMessage,
+  TileResyncRequestMessage,
   TileStreamMessage,
   SelectiveUndoMessage,
   WireLayerItem,
@@ -68,13 +71,26 @@ import {
 } from '../types/editor';
 import { PerspectiveRuler, StraightRuler } from '../types/perspective';
 import { ResizeCanvasOptions } from '../types/settings';
-import { TileBuffer } from '../utils/tileEngine';
+import {
+  TileBuffer,
+  applyTileSubRectPatch,
+  getTileByteSize,
+  parseTileKey,
+} from '../utils/tileEngine';
+import {
+  DEFAULT_STATE_AUDIT_IDLE_MS,
+  DEFAULT_STATE_AUDIT_INTERVAL_MS,
+  TileContentHashCacheEntry,
+  computeDocumentStateChecksum,
+  diffStateChecksums,
+} from '../utils/collabDiagnostics';
 import { documentStore } from '../utils/documentStore';
 import { uiStoreActions, useUiStore } from '../stores';
 import {
   NICKNAME_CUSTOMIZED_STORAGE_KEY as NICKNAME_CUSTOMIZED_KEY,
   NICKNAME_STORAGE_KEY as NICKNAME_KEY,
 } from '../types/settings';
+import { createPeerCursorStore, PeerCursorStore } from '../utils/peerCursorStore';
 
 const PEER_COLORS = [
   '#f43f5e', // Rose
@@ -172,6 +188,105 @@ function getWebRtcNetworkConfigFromSettings(signalingOverride?: string): {
   return { customSignalingUrl, turnConfig };
 }
 
+export interface AuthoritativeTileCursor {
+  seq: number;
+  senderKey: string;
+}
+
+export interface RemoteAppliedTileEntry {
+  tileKey: string;
+  senderId?: string | number;
+}
+
+export interface RemoteTileBatchInfo {
+  layerId: string;
+  tiles: RemoteAppliedTileEntry[];
+  appliedCount: number;
+}
+
+/**
+ * Authoritative incoming tile ordering gate:
+ * - When `seq` is present (stateful Rust server or WebRTC Host Hub), strictly orders by
+ *   `(serverSeq, senderId)` and never rejects updates using client-local `tile.version`.
+ * - When `seq` is absent (unsequenced dumb relay), compares client-local `tile.version`
+ *   strictly per `(tileKey, senderId)` so independent peer counters never drop each other.
+ */
+export function evaluateIncomingTileOrder(
+  tMsg: Pick<
+    TileStreamMessage,
+    'layerId' | 'tileX' | 'tileY' | 'version' | 'data' | 'subRect' | 'seq' | 'senderId'
+  >,
+  authMap: Map<string, AuthoritativeTileCursor>,
+  unsequencedSenderVersions: Map<string, number>
+): boolean {
+  const tileKey = `${tMsg.layerId}:${tMsg.tileX}:${tMsg.tileY}`;
+  const senderKey =
+    tMsg.senderId !== undefined && tMsg.senderId !== null ? String(tMsg.senderId) : '';
+
+  if (typeof tMsg.seq === 'number' && Number.isSafeInteger(tMsg.seq) && tMsg.seq >= 0) {
+    const prev = authMap.get(tileKey);
+    if (prev !== undefined) {
+      if (tMsg.seq < prev.seq) {
+        return false;
+      }
+      if (tMsg.seq === prev.seq && senderKey <= prev.senderKey) {
+        return false;
+      }
+    }
+    authMap.set(tileKey, { seq: tMsg.seq, senderKey });
+    return true;
+  }
+
+  if (senderKey.length > 0) {
+    const senderTileKey = `${tileKey}\0${senderKey}`;
+    const prevVer = unsequencedSenderVersions.get(senderTileKey);
+    const isEmptyTombstone = tMsg.data === null && !tMsg.subRect;
+    if (
+      !isEmptyTombstone &&
+      prevVer !== undefined &&
+      tMsg.version > 0 &&
+      tMsg.version <= prevVer
+    ) {
+      return false;
+    }
+    if (isEmptyTombstone) {
+      unsequencedSenderVersions.delete(senderTileKey);
+    } else if (tMsg.version > 0) {
+      unsequencedSenderVersions.set(senderTileKey, tMsg.version);
+    }
+  }
+  return true;
+}
+
+type PendingTileBatchEntry =
+  | { kind: 'full'; msg: TileStreamMessage }
+  | { kind: 'subrects'; patches: TileStreamMessage[] };
+
+const DIAGNOSTICS_POLL_INTERVAL_MS = 1500;
+const AUDIT_RESYNC_COOLDOWN_MS = 15_000;
+
+function areDiagnosticsDisplayEqual(
+  a: CollabDiagnostics | null,
+  b: CollabDiagnostics | null
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return (
+    a.transport === b.transport &&
+    a.iceCandidateType === b.iceCandidateType &&
+    Math.round(a.rttMs ?? -1) === Math.round(b.rttMs ?? -1) &&
+    Math.round(a.txBytesPerSec / 64) === Math.round(b.txBytesPerSec / 64) &&
+    Math.round(a.rxBytesPerSec / 64) === Math.round(b.rxBytesPerSec / 64) &&
+    Math.round(a.txMsgsPerSec) === Math.round(b.txMsgsPerSec) &&
+    Math.round(a.rxMsgsPerSec) === Math.round(b.rxMsgsPerSec) &&
+    a.tileQueueDepth === b.tileQueueDepth &&
+    a.droppedEphemeralCount === b.droppedEphemeralCount &&
+    a.lastAuditStatus === b.lastAuditStatus &&
+    a.auditResyncCount === b.auditResyncCount &&
+    a.lastAuditAt === b.lastAuditAt
+  );
+}
+
 export interface UseMultiplayerProps {
   dimensions: CanvasDimensions;
   colorMode: CanvasColorMode;
@@ -204,12 +319,15 @@ export interface UseMultiplayerProps {
   ) => { assignedLayerId: string; updatedLayers: LayerItem[] } | void;
   onRemoteAssignedLayer?: (layerId: string) => void;
   onRemoteSelectiveUndo?: (strokeId: string, peerId: string | number) => void;
-  onRemoteTileApplied?: (layerId: string) => void;
+  onRemoteTileApplied?: (layerId: string, batchInfo?: RemoteTileBatchInfo) => void;
   onRemotePeerLeft?: (peerId: string | number) => void;
   onRemoteCameraSync?: (peerId: string | number, camera: CollabPeerCamera) => void;
   onCameraSyncRequest?: (requesterPeerId?: string | number) => void;
   onBrushRequest?: (requesterPeerId: string | number) => void;
   onRemoteBrushShare?: (snapshot: CollabSharedBrushSnapshot, explicit?: boolean) => void;
+  enableConsistencyAudit?: boolean;
+  auditIntervalMs?: number;
+  auditIdleMs?: number;
   showToast: (msg: string) => void;
 }
 
@@ -239,6 +357,9 @@ export function useMultiplayer({
   onCameraSyncRequest,
   onBrushRequest,
   onRemoteBrushShare,
+  enableConsistencyAudit = true,
+  auditIntervalMs = DEFAULT_STATE_AUDIT_INTERVAL_MS,
+  auditIdleMs = DEFAULT_STATE_AUDIT_IDLE_MS,
   showToast,
 }: UseMultiplayerProps) {
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
@@ -249,6 +370,7 @@ export function useMultiplayer({
   const [hostInfo, setHostInfo] = useState<SessionHostInfo | null>(null);
   const [peers, setPeers] = useState<CollabPeer[]>([]);
   const [bannedPeerIds, setBannedPeerIds] = useState<string[]>([]);
+  const [diagnostics, setDiagnostics] = useState<CollabDiagnostics | null>(null);
 
   const peersRef = useRef<CollabPeer[]>([]);
   const myRoleRef = useRef<CollabRole>('editor');
@@ -268,11 +390,16 @@ export function useMultiplayer({
   >([]);
   const [chatMessages, setChatMessages] = useState<CollabChatMessage[]>([]);
   const [unreadChatCount, setUnreadChatCount] = useState(0);
-  const [peerBrushes, setPeerBrushes] = useState<Record<string, CollabSharedBrushSnapshot>>({});
   const chatSeenIdsRef = useRef<Set<string>>(new Set());
   const isChatVisibleRef = useRef(false);
   const peerBrushesRef = useRef<Record<string, CollabSharedBrushSnapshot>>({});
   const peerCamerasRef = useRef<Map<string, CollabPeerCamera>>(new Map());
+  const peerCursorStoreRef = useRef<PeerCursorStore | null>(null);
+  if (!peerCursorStoreRef.current) {
+    peerCursorStoreRef.current = createPeerCursorStore();
+  }
+  const peerCursorStore = peerCursorStoreRef.current;
+  const peerCursorsRef = useRef(peerCursorStore.cursors);
   const [isHostModalOpen, setIsHostModalOpen] = useState(false);
 
   // Smart Clipboard Invitation Prompt (supports WS links, P2P links, and INK-XXXX room codes)
@@ -290,8 +417,19 @@ export function useMultiplayer({
   const isReconnectingInFlightRef = useRef(false);
   const pendingReconnectCatchUpRef = useRef(false);
   const lastAppliedSeqRef = useRef(0);
-  const tileSeqMapRef = useRef<Map<string, number>>(new Map());
+  const tileAuthMapRef = useRef<Map<string, AuthoritativeTileCursor>>(new Map());
   const tileVersionMapRef = useRef<Map<string, number>>(new Map());
+  const pendingTileBatchRef = useRef<Map<string, PendingTileBatchEntry>>(new Map());
+  const tileBatchRafRef = useRef<number | null>(null);
+  const tileBatchMicrotaskPendingRef = useRef(false);
+  const tileBatchEpochRef = useRef(0);
+  const lastActivityAtRef = useRef<number>(Date.now());
+  const tileHashCacheRef = useRef<Map<string, TileContentHashCacheEntry>>(new Map());
+  const lastAuditResyncAtRef = useRef<number>(0);
+  const enableConsistencyAuditRef = useRef(enableConsistencyAudit);
+  const auditIdleMsRef = useRef(auditIdleMs);
+  enableConsistencyAuditRef.current = enableConsistencyAudit;
+  auditIdleMsRef.current = auditIdleMs;
   const docFieldSeqRef = useRef({
     layerTree: 0,
     perspectiveRuler: 0,
@@ -365,6 +503,209 @@ export function useMultiplayer({
   onRemoteBrushShareRef.current = onRemoteBrushShare;
   showToastRef.current = showToast;
 
+  const clearPendingTileBatch = useCallback(() => {
+    tileBatchEpochRef.current++;
+    if (tileBatchRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(tileBatchRafRef.current);
+      } else if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(tileBatchRafRef.current);
+      }
+      tileBatchRafRef.current = null;
+    }
+    tileBatchMicrotaskPendingRef.current = false;
+    pendingTileBatchRef.current.clear();
+  }, []);
+
+  const dropPendingTilesForLayer = useCallback((layerId: string) => {
+    if (!layerId) return;
+    const prefix = `${layerId}:`;
+    for (const [key, entry] of pendingTileBatchRef.current.entries()) {
+      const entryLayerId = entry.kind === 'full' ? entry.msg.layerId : entry.patches[0]?.layerId;
+      if (entryLayerId === layerId) {
+        pendingTileBatchRef.current.delete(key);
+      }
+    }
+    for (const key of tileVersionMapRef.current.keys()) {
+      if (key.startsWith(prefix)) {
+        tileVersionMapRef.current.delete(key);
+      }
+    }
+  }, []);
+
+  const flushPendingTileBatch = useCallback(() => {
+    if (tileBatchRafRef.current !== null) {
+      if (typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(tileBatchRafRef.current);
+      } else if (typeof window !== 'undefined' && typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(tileBatchRafRef.current);
+      }
+      tileBatchRafRef.current = null;
+    }
+    tileBatchMicrotaskPendingRef.current = false;
+
+    if (pendingTileBatchRef.current.size === 0) return;
+    const batch = Array.from(pendingTileBatchRef.current.values());
+    pendingTileBatchRef.current.clear();
+
+    const activeGrid = documentStore.getActiveTileGrid();
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const touchedByLayer = new Map<string, RemoteAppliedTileEntry[]>();
+    const missingBaseTileKeys: string[] = [];
+
+    for (let i = 0; i < batch.length; i++) {
+      const entry = batch[i];
+      if (entry.kind === 'full') {
+        const tMsg = entry.msg;
+        activeGrid.markLayerIngested(tMsg.layerId);
+
+        let layerEntries = touchedByLayer.get(tMsg.layerId);
+        if (!layerEntries) {
+          layerEntries = [];
+          touchedByLayer.set(tMsg.layerId, layerEntries);
+        }
+        layerEntries.push({
+          tileKey: `${tMsg.tileX}:${tMsg.tileY}`,
+          senderId: tMsg.senderId,
+        });
+
+        if (tMsg.data === null) {
+          activeGrid.deleteTile(tMsg.layerId, tMsg.tileX, tMsg.tileY, 0);
+          activeGrid.bumpLayerVersion(tMsg.layerId);
+        } else {
+          const tile: TileBuffer = {
+            layerId: tMsg.layerId,
+            tileX: tMsg.tileX,
+            tileY: tMsg.tileY,
+            format: tMsg.format,
+            version: tMsg.version,
+            data: tMsg.data,
+            dirty: true,
+            isPagedToDisk: false,
+            lastAccessTimestamp: now,
+            lod: 0,
+          };
+          activeGrid.setTile(tMsg.layerId, tMsg.tileX, tMsg.tileY, tile, true);
+        }
+        activeGrid.recordRemoteTileMutation(tMsg.layerId, tMsg.tileX, tMsg.tileY);
+        continue;
+      }
+
+      // Ordered sub-rect patch chain targeting an existing tile in activeGrid
+      const patches = entry.patches;
+      if (patches.length === 0) continue;
+      const first = patches[0];
+      const last = patches[patches.length - 1];
+      const baseTile = activeGrid.getTile(first.layerId, first.tileX, first.tileY, 0);
+      const expectedBytes = getTileByteSize(first.format);
+      if (
+        !baseTile ||
+        !baseTile.data ||
+        baseTile.format !== first.format ||
+        baseTile.data.byteLength !== expectedBytes
+      ) {
+        missingBaseTileKeys.push(`${first.layerId}:${first.tileX}:${first.tileY}`);
+        continue;
+      }
+
+      const merged = new Uint8Array(expectedBytes);
+      merged.set(baseTile.data);
+      let appliedOk = true;
+      for (let pIdx = 0; pIdx < patches.length; pIdx++) {
+        const patchMsg = patches[pIdx];
+        if (
+          patchMsg.format !== first.format ||
+          !patchMsg.subRect ||
+          !applyTileSubRectPatch(merged, first.format, patchMsg.subRect)
+        ) {
+          appliedOk = false;
+          break;
+        }
+      }
+      if (!appliedOk) {
+        missingBaseTileKeys.push(`${first.layerId}:${first.tileX}:${first.tileY}`);
+        continue;
+      }
+
+      activeGrid.markLayerIngested(first.layerId);
+      let layerEntries = touchedByLayer.get(first.layerId);
+      if (!layerEntries) {
+        layerEntries = [];
+        touchedByLayer.set(first.layerId, layerEntries);
+      }
+      layerEntries.push({
+        tileKey: `${first.tileX}:${first.tileY}`,
+        senderId: last.senderId,
+      });
+
+      const patchedTile: TileBuffer = {
+        layerId: first.layerId,
+        tileX: first.tileX,
+        tileY: first.tileY,
+        format: first.format,
+        version: last.version,
+        data: merged,
+        dirty: true,
+        isPagedToDisk: false,
+        lastAccessTimestamp: now,
+        lod: 0,
+      };
+      activeGrid.setTile(first.layerId, first.tileX, first.tileY, patchedTile, true);
+      activeGrid.recordRemoteTileMutation(first.layerId, first.tileX, first.tileY);
+    }
+
+    if (touchedByLayer.size > 0) {
+      // Single compositor present for the entire per-frame tile batch
+      activeGrid.notifyChange(true);
+      for (const [layerId, tiles] of touchedByLayer.entries()) {
+        onRemoteTileAppliedRef.current?.(layerId, {
+          layerId,
+          tiles,
+          appliedCount: tiles.length,
+        });
+      }
+    }
+
+    if (missingBaseTileKeys.length > 0 && multiplayerService.isConnected()) {
+      multiplayerService.sendTileResyncRequest({ tileKeys: missingBaseTileKeys });
+    }
+  }, []);
+
+  const scheduleTileBatchFlush = useCallback(() => {
+    if (tileBatchRafRef.current !== null || tileBatchMicrotaskPendingRef.current) return;
+    const epoch = tileBatchEpochRef.current;
+    const rafFn =
+      typeof requestAnimationFrame === 'function'
+        ? requestAnimationFrame
+        : typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function'
+          ? window.requestAnimationFrame.bind(window)
+          : null;
+
+    if (rafFn) {
+      tileBatchRafRef.current = rafFn(() => {
+        tileBatchRafRef.current = null;
+        if (tileBatchEpochRef.current !== epoch) return;
+        flushPendingTileBatch();
+      });
+    } else {
+      tileBatchMicrotaskPendingRef.current = true;
+      queueMicrotask(() => {
+        tileBatchMicrotaskPendingRef.current = false;
+        if (tileBatchEpochRef.current !== epoch) return;
+        flushPendingTileBatch();
+      });
+    }
+  }, [flushPendingTileBatch]);
+
+  const hasPendingTilesForLayer = useCallback((layerId: string): boolean => {
+    if (!layerId) return false;
+    for (const entry of pendingTileBatchRef.current.values()) {
+      const entryLayerId = entry.kind === 'full' ? entry.msg.layerId : entry.patches[0]?.layerId;
+      if (entryLayerId === layerId) return true;
+    }
+    return multiplayerService.hasPendingIncomingTilesForLayer(layerId);
+  }, []);
+
   const clearReconnectTimer = useCallback(() => {
     if (reconnectTimerRef.current !== null) {
       clearTimeout(reconnectTimerRef.current);
@@ -392,6 +733,7 @@ export function useMultiplayer({
 
   const resetSessionState = useCallback(() => {
     clearReconnectTimer();
+    clearPendingTileBatch();
     isReconnectingInFlightRef.current = false;
     pendingReconnectCatchUpRef.current = false;
     reconnectAttemptRef.current = 0;
@@ -408,14 +750,17 @@ export function useMultiplayer({
     setChatMessages([]);
     chatSeenIdsRef.current.clear();
     setUnreadChatCount(0);
-    setPeerBrushes({});
     peerBrushesRef.current = {};
     peerCamerasRef.current.clear();
+    peerCursorStore.clear();
     bannedPeerIdsRef.current.clear();
     setBannedPeerIds([]);
+    setDiagnostics(null);
+    tileHashCacheRef.current.clear();
+    lastAuditResyncAtRef.current = 0;
     peerRolesRef.current.clear();
     lastAppliedSeqRef.current = 0;
-    tileSeqMapRef.current.clear();
+    tileAuthMapRef.current.clear();
     tileVersionMapRef.current.clear();
     docFieldSeqRef.current = {
       layerTree: 0,
@@ -425,7 +770,7 @@ export function useMultiplayer({
       canvasResize: 0,
     };
     applyLocalRole('editor');
-  }, [applyLocalRole, clearReconnectTimer]);
+  }, [applyLocalRole, clearPendingTileBatch, clearReconnectTimer]);
 
   // Desktop: resolve default peer name from OS account name unless explicitly customized
   useEffect(() => {
@@ -483,9 +828,9 @@ export function useMultiplayer({
     });
   }, []);
 
-  // Paced async tile streaming so large canvases never saturate WS or server mpsc buffers
+  // Off-main-thread paced async tile streaming so large canvases never saturate WS or UI thread
   const streamTilesPaced = useCallback(
-    (layersToStream: LayerItem[], targetPeerId?: string | number) => {
+    (layersToStream: LayerItem[], targetPeerId?: string | number, onFlushed?: () => void) => {
       const activeGrid = documentStore.getActiveTileGrid();
       const queue: Array<{ layerId: string; tile: TileBuffer }> = [];
       for (const layer of layersToStream) {
@@ -496,29 +841,15 @@ export function useMultiplayer({
           }
         }
       }
-      if (queue.length === 0) return;
-
-      let idx = 0;
-      const BATCH_SIZE = 16;
-      const MAX_BUFFERED_BYTES = 2 * 1024 * 1024;
-
-      const pump = () => {
-        if (!multiplayerService.isConnected()) return;
-        if (multiplayerService.getBufferedAmount() > MAX_BUFFERED_BYTES) {
-          setTimeout(pump, 20);
-          return;
-        }
-        const end = Math.min(idx + BATCH_SIZE, queue.length);
-        for (; idx < end; idx++) {
-          const entry = queue[idx];
-          multiplayerService.sendTileDelta(entry.layerId, entry.tile, targetPeerId);
-        }
-        if (idx < queue.length) {
-          setTimeout(pump, 4);
-        }
-      };
-
-      pump();
+      if (queue.length === 0) {
+        onFlushed?.();
+        return;
+      }
+      multiplayerService.streamTileEntries(
+        queue,
+        targetPeerId,
+        onFlushed ? { onFlushed } : undefined
+      );
     },
     []
   );
@@ -607,7 +938,8 @@ export function useMultiplayer({
             setReconnectAttempt(0);
             setIsConnected(true);
             setConnectionStatus('connected');
-            multiplayerService.clearSyncDedupeCaches();
+            // Refresh tile version dedupe on reconnect while keeping room brush asset cache intact
+            multiplayerService.clearSentTileVersions();
             showToastRef.current('Reconnected to collaborative session');
           })
           .catch(() => {
@@ -640,13 +972,81 @@ export function useMultiplayer({
     return () => window.removeEventListener('online', handleOnline);
   }, []);
 
-  // Clean up timers on unmount
+  // Clean up timers & pending rAF tile ingestion on unmount
   useEffect(() => {
     return () => {
       intentionalDisconnectRef.current = true;
       clearReconnectTimer();
+      clearPendingTileBatch();
     };
-  }, [clearReconnectTimer]);
+  }, [clearPendingTileBatch, clearReconnectTimer]);
+
+  // Lightweight throttled network diagnostics snapshot (max ~0.67 Hz, zero paint re-render overhead)
+  useEffect(() => {
+    if (!isConnected) {
+      setDiagnostics(null);
+      return;
+    }
+
+    let tickCount = 0;
+    const poll = () => {
+      if (tickCount % 3 === 0) {
+        void multiplayerService.refreshIceCandidateType();
+      }
+      tickCount += 1;
+      const snap = multiplayerService.getDiagnosticsSnapshot();
+      setDiagnostics((prev) => (areDiagnosticsDisplayEqual(prev, snap) ? prev : snap));
+    };
+
+    poll();
+    const timer = setInterval(poll, DIAGNOSTICS_POLL_INTERVAL_MS);
+    return () => {
+      clearInterval(timer);
+    };
+  }, [isConnected]);
+
+  // Manual or periodic Host-driven consistency checksum audit
+  const runConsistencyAuditNow = useCallback((): boolean => {
+    if (!isHostRef.current || !multiplayerService.isConnected()) return false;
+    const checksum = computeDocumentStateChecksum(
+      layersRef.current,
+      documentStore.getActiveTileGrid(),
+      { tileHashCache: tileHashCacheRef.current }
+    );
+    multiplayerService.sendStateChecksumAudit(
+      Math.max(lastAppliedSeqRef.current, multiplayerService.getLastServerSeq()),
+      checksum.docHash,
+      checksum.layers
+    );
+    multiplayerService.recordAuditResult('ok');
+    return true;
+  }, []);
+
+  // Periodic idle-gated Host state integrity checksum audit (default every 30s when idle)
+  useEffect(() => {
+    if (!isConnected || !isHost || !enableConsistencyAudit || auditIntervalMs <= 0) return;
+
+    const timer = setInterval(() => {
+      if (peersRef.current.length === 0) return;
+      if (multiplayerService.hasActiveLocalStroke()) return;
+      const lastActivity = Math.max(
+        lastActivityAtRef.current,
+        multiplayerService.getLastMutationTxAt()
+      );
+      if (Date.now() - lastActivity < auditIdleMs) return;
+      if (
+        multiplayerService.getActiveTileQueueDepth() > 0 ||
+        pendingTileBatchRef.current.size > 0
+      ) {
+        return;
+      }
+      runConsistencyAuditNow();
+    }, auditIntervalMs);
+
+    return () => {
+      clearInterval(timer);
+    };
+  }, [isConnected, isHost, enableConsistencyAudit, auditIntervalMs, auditIdleMs, runConsistencyAuditNow]);
 
   // Handle incoming messages & unexpected close
   useEffect(() => {
@@ -662,6 +1062,20 @@ export function useMultiplayer({
       // Track highest applied authoritative seq for reconnect catch-up
       if (typeof msg.seq === 'number' && Number.isSafeInteger(msg.seq) && msg.seq > lastAppliedSeqRef.current) {
         lastAppliedSeqRef.current = msg.seq;
+      }
+
+      if (
+        msg.type === 'STROKE_START' ||
+        msg.type === 'STROKE_CHUNK' ||
+        msg.type === 'STROKE_FINISH' ||
+        msg.type === 'BINARY_TILE' ||
+        msg.type === 'BINARY_MASK' ||
+        msg.type === 'SELECTIVE_UNDO' ||
+        msg.type === 'CANVAS_RESIZE' ||
+        msg.type === 'DOC_SYNC_RESPONSE' ||
+        msg.type.startsWith('LAYER_')
+      ) {
+        lastActivityAtRef.current = Date.now();
       }
 
       // Defense-in-depth validation against rogue viewer / unauthorized layer mutations
@@ -760,12 +1174,13 @@ export function useMultiplayer({
           }
 
           onRemotePeerLeftRef.current?.(modMsg.targetPeerId);
+          multiplayerService.clearPeerDedupeState(modMsg.targetPeerId);
           peerCamerasRef.current.delete(String(modMsg.targetPeerId));
+          peerCursorStore.delete(modMsg.targetPeerId);
           if (peerBrushesRef.current[String(modMsg.targetPeerId)]) {
             const nextBrushes = { ...peerBrushesRef.current };
             delete nextBrushes[String(modMsg.targetPeerId)];
             peerBrushesRef.current = nextBrushes;
-            setPeerBrushes(nextBrushes);
           }
           setPeers((prev) => {
             const target = prev.find((p) => peerIdEquals(p.id, modMsg.targetPeerId));
@@ -845,6 +1260,10 @@ export function useMultiplayer({
             }
 
             const roomName = hostInfoRef.current?.roomName || 'Studio';
+            const canIncremental =
+              Boolean(msg.isReconnect) &&
+              typeof msg.sinceSeq === 'number' &&
+              multiplayerService.canIncrementalCatchUp(msg.sinceSeq);
 
             const joinAcceptedMsg: JoinAcceptedMessage = {
               type: 'JOIN_ACCEPTED',
@@ -861,36 +1280,56 @@ export function useMultiplayer({
               assignedRole,
               isReconnect: Boolean(msg.isReconnect),
             };
-            multiplayerService.sendMessage(joinAcceptedMsg);
 
-            multiplayerService.clearSyncDedupeCaches();
+            if (canIncremental) {
+              // Incremental catch-up on WebRTC Host Hub: replay only missed op_log entries > sinceSeq
+              // instead of forcing a full canvas + tiles + masks re-download.
+              multiplayerService.sendMessage(joinAcceptedMsg);
+              multiplayerService.replayIncrementalToPeer(guestPeer.id, msg.sinceSeq!);
+            } else {
+              // Isolate the joining guest from live room broadcasts while the initial snapshot
+              // (DOC_SYNC_RESPONSE + paced tiles + masks) streams, then drain op_log > snapshotSeq.
+              multiplayerService.beginPeerSnapshot(guestPeer.id);
+              multiplayerService.sendMessage(joinAcceptedMsg);
 
-            const wireLayers = effectiveLayers.map(serializeLayerForWire);
-            const wireAnim = animationTimelineRef.current
-              ? { ...animationTimelineRef.current, isPlaying: false }
-              : null;
-            multiplayerService.sendMessage({
-              type: 'DOC_SYNC_RESPONSE',
-              targetPeerId: guestPeer.id,
-              roomName,
-              assignedLayerId,
-              dimensions: dimensionsRef.current,
-              colorMode: colorModeRef.current,
-              layers: wireLayers,
-              perspectiveRuler: perspectiveRulerRef.current,
-              straightRuler: straightRulerRef.current,
-              animationTimeline: wireAnim,
-            });
+              // Keep room-wide brush asset & tile dedupe caches intact for existing peers;
+              // targeted snapshot streaming below passes `guestPeer.id` explicitly, and
+              // newcomers fetch missing brush textures on demand via BRUSH_ASSET_REQUEST.
+              const wireLayers = effectiveLayers.map(serializeLayerForWire);
+              const wireAnim = animationTimelineRef.current
+                ? { ...animationTimelineRef.current, isPlaying: false }
+                : null;
+              multiplayerService.sendMessage({
+                type: 'DOC_SYNC_RESPONSE',
+                targetPeerId: guestPeer.id,
+                roomName,
+                assignedLayerId,
+                dimensions: dimensionsRef.current,
+                colorMode: colorModeRef.current,
+                layers: wireLayers,
+                perspectiveRuler: perspectiveRulerRef.current,
+                straightRuler: straightRulerRef.current,
+                animationTimeline: wireAnim,
+              });
 
-            streamTilesPaced(effectiveLayers, guestPeer.id);
+              const maskedLayers = effectiveLayers.filter((l) => Boolean(l.maskCanvas));
+              let pendingSnapshotStreams = 1 + maskedLayers.length;
+              const markSnapshotStreamDone = () => {
+                pendingSnapshotStreams -= 1;
+                if (pendingSnapshotStreams === 0) {
+                  multiplayerService.finishPeerSnapshot(guestPeer.id);
+                }
+              };
 
-            for (const layer of effectiveLayers) {
-              if (layer.maskCanvas) {
+              streamTilesPaced(effectiveLayers, guestPeer.id, markSnapshotStreamDone);
+
+              for (const layer of maskedLayers) {
                 multiplayerService.sendLayerMaskData(
                   layer.id,
-                  layer.maskCanvas,
+                  layer.maskCanvas!,
                   undefined,
-                  guestPeer.id
+                  guestPeer.id,
+                  markSnapshotStreamDone
                 );
               }
             }
@@ -943,7 +1382,8 @@ export function useMultiplayer({
               ...msg.peer,
               role: normalizeRole(msg.peer.role, msg.peer.isHost),
             };
-            multiplayerService.clearSyncDedupeCaches();
+            // Do NOT clear room-wide dedupe caches on peer join: existing peers retain
+            // sentAssetHashes/sentTileVersions and serve newcomers on-demand via BRUSH_ASSET_REQUEST.
             setPeers((prev) => {
               const existed = prev.some((p) => peerIdEquals(p.id, normalizedPeer.id));
               const next = [
@@ -966,12 +1406,13 @@ export function useMultiplayer({
           const id = (msg as any).peerId ?? (msg as any).clientId;
           if (id === undefined || id === null) break;
           onRemotePeerLeftRef.current?.(id);
+          multiplayerService.clearPeerDedupeState(id);
           peerCamerasRef.current.delete(String(id));
+          peerCursorStore.delete(id);
           if (peerBrushesRef.current[String(id)]) {
             const nextBrushes = { ...peerBrushesRef.current };
             delete nextBrushes[String(id)];
             peerBrushesRef.current = nextBrushes;
-            setPeerBrushes(nextBrushes);
           }
           setPeers((prev) => {
             const leaving = prev.find((p) => peerIdEquals(p.id, id));
@@ -987,42 +1428,48 @@ export function useMultiplayer({
 
         case 'CURSOR_MOVE': {
           const cMsg = msg as CursorMoveMessage;
-          setPeers((prev) => {
-            const existing = prev.find((p) => peerIdEquals(p.id, cMsg.peerId));
-            if (!existing) {
-              const newPeer: CollabPeer = {
-                id: cMsg.peerId,
-                name: cMsg.peerName || 'Guest',
-                color: cMsg.peerColor || getRandomColor(),
-                role: 'editor',
-                x: cMsg.x,
-                y: cMsg.y,
-                isDrawing: cMsg.isDrawing,
-                tool: cMsg.tool,
-                lastActive: Date.now(),
-              };
+          peerCursorStore.update(cMsg.peerId, {
+            x: cMsg.x,
+            y: cMsg.y,
+            isDrawing: cMsg.isDrawing,
+            tool: cMsg.tool,
+            lastActive: Date.now(),
+          });
+
+          // Zero React re-renders on cursor motion: only mutate `peers` roster state when
+          // discovering an unseen peer or when low-frequency metadata (name/color) changed.
+          const existing = peersRef.current.find((p) => peerIdEquals(p.id, cMsg.peerId));
+          if (!existing) {
+            const newPeer: CollabPeer = {
+              id: cMsg.peerId,
+              name: cMsg.peerName || 'Guest',
+              color: cMsg.peerColor || getRandomColor(),
+              role: 'editor',
+            };
+            setPeers((prev) => {
+              if (prev.some((p) => peerIdEquals(p.id, cMsg.peerId))) return prev;
               const next = [...prev, newPeer];
               peersRef.current = next;
               return next;
+            });
+          } else {
+            const nextName = cMsg.peerName || existing.name;
+            const nextColor = cMsg.peerColor || existing.color;
+            if (nextName !== existing.name || nextColor !== existing.color) {
+              setPeers((prev) => {
+                let changed = false;
+                const next = prev.map((p) => {
+                  if (!peerIdEquals(p.id, cMsg.peerId)) return p;
+                  if (p.name === nextName && p.color === nextColor) return p;
+                  changed = true;
+                  return { ...p, name: nextName, color: nextColor };
+                });
+                if (!changed) return prev;
+                peersRef.current = next;
+                return next;
+              });
             }
-
-            const next = prev.map((p) =>
-              peerIdEquals(p.id, cMsg.peerId)
-                ? {
-                    ...p,
-                    name: cMsg.peerName || p.name,
-                    color: cMsg.peerColor || p.color,
-                    x: cMsg.x,
-                    y: cMsg.y,
-                    isDrawing: cMsg.isDrawing,
-                    tool: cMsg.tool,
-                    lastActive: Date.now(),
-                  }
-                : p
-            );
-            peersRef.current = next;
-            return next;
-          });
+          }
           break;
         }
 
@@ -1032,6 +1479,15 @@ export function useMultiplayer({
           const resolvedBrushName = isShareableBrush
             ? resolveBrushDisplayName(sMsg.brushSettings)
             : undefined;
+
+          // Derive live remote cursor directly from STROKE_START without triggering React re-renders
+          peerCursorStore.update(sMsg.peerId, {
+            x: sMsg.startPoint.x,
+            y: sMsg.startPoint.y,
+            isDrawing: true,
+            tool: sMsg.tool,
+            lastActive: Date.now(),
+          });
 
           if (isShareableBrush && resolvedBrushName) {
             const snap: CollabSharedBrushSnapshot = {
@@ -1044,41 +1500,38 @@ export function useMultiplayer({
               updatedAt: Date.now(),
             };
             const peerKey = String(sMsg.peerId);
-            const prevSnap = peerBrushesRef.current[peerKey];
             peerBrushesRef.current = { ...peerBrushesRef.current, [peerKey]: snap };
-            if (!prevSnap || prevSnap.brushName !== resolvedBrushName) {
-              setPeerBrushes(peerBrushesRef.current);
-            }
           }
 
-          setPeers((prev) => {
-            const existing = prev.find((p) => peerIdEquals(p.id, sMsg.peerId));
-            if (!existing) {
-              const newPeer: CollabPeer = {
-                id: sMsg.peerId,
-                name: sMsg.peerName || 'Guest',
-                color: sMsg.peerColor || getRandomColor(),
-                role: 'editor',
-                isDrawing: true,
-                tool: sMsg.tool,
-                ...(resolvedBrushName ? { activeBrushName: resolvedBrushName } : {}),
-                lastActive: Date.now(),
-              };
+          const existingPeer = peersRef.current.find((p) => peerIdEquals(p.id, sMsg.peerId));
+          if (!existingPeer) {
+            const newPeer: CollabPeer = {
+              id: sMsg.peerId,
+              name: sMsg.peerName || 'Guest',
+              color: sMsg.peerColor || getRandomColor(),
+              role: 'editor',
+              ...(resolvedBrushName ? { activeBrushName: resolvedBrushName } : {}),
+            };
+            setPeers((prev) => {
+              if (prev.some((p) => peerIdEquals(p.id, sMsg.peerId))) return prev;
               const next = [...prev, newPeer];
               peersRef.current = next;
               return next;
-            }
-            if (resolvedBrushName && existing.activeBrushName !== resolvedBrushName) {
-              const next = prev.map((p) =>
-                peerIdEquals(p.id, sMsg.peerId)
-                  ? { ...p, activeBrushName: resolvedBrushName }
-                  : p
-              );
+            });
+          } else if (resolvedBrushName && existingPeer.activeBrushName !== resolvedBrushName) {
+            setPeers((prev) => {
+              let changed = false;
+              const next = prev.map((p) => {
+                if (!peerIdEquals(p.id, sMsg.peerId)) return p;
+                if (p.activeBrushName === resolvedBrushName) return p;
+                changed = true;
+                return { ...p, activeBrushName: resolvedBrushName };
+              });
+              if (!changed) return prev;
               peersRef.current = next;
               return next;
-            }
-            return prev;
-          });
+            });
+          }
           onRemoteStrokeStartRef.current?.(sMsg);
           break;
         }
@@ -1168,7 +1621,6 @@ export function useMultiplayer({
           };
           const peerKey = String(shareMsg.peerId);
           peerBrushesRef.current = { ...peerBrushesRef.current, [peerKey]: snapshot };
-          setPeerBrushes(peerBrushesRef.current);
           setPeers((prev) => {
             let changed = false;
             const next = prev.map((p) => {
@@ -1215,12 +1667,31 @@ export function useMultiplayer({
         }
 
         case 'STROKE_CHUNK': {
-          onRemoteStrokeChunkRef.current?.(msg as StrokeChunkMessage);
+          const chunkMsg = msg as StrokeChunkMessage;
+          if (chunkMsg.points && chunkMsg.points.length > 0) {
+            const lastPt = chunkMsg.points[chunkMsg.points.length - 1];
+            peerCursorStore.update(chunkMsg.peerId, {
+              x: lastPt.x,
+              y: lastPt.y,
+              isDrawing: true,
+              lastActive: Date.now(),
+            });
+          }
+          onRemoteStrokeChunkRef.current?.(chunkMsg);
           break;
         }
 
         case 'STROKE_FINISH': {
-          onRemoteStrokeFinishRef.current?.(msg as StrokeFinishMessage);
+          const finishMsg = msg as StrokeFinishMessage;
+          const endPt = finishMsg.endPoint;
+          peerCursorStore.update(finishMsg.peerId, {
+            ...(endPt && Number.isFinite(endPt.x) && Number.isFinite(endPt.y)
+              ? { x: endPt.x, y: endPt.y }
+              : {}),
+            isDrawing: false,
+            lastActive: Date.now(),
+          });
+          onRemoteStrokeFinishRef.current?.(finishMsg);
           break;
         }
 
@@ -1240,7 +1711,8 @@ export function useMultiplayer({
           }
           const rec = getBrushAssetRecord(rMsg.hash);
           if (rec) {
-            multiplayerService.sendBrushAssetData(rec.hash, rec.mime, rec.bytes);
+            // Unicast to requester when transport supports it instead of flooding the whole room
+            multiplayerService.sendBrushAssetData(rec.hash, rec.mime, rec.bytes, rMsg.senderId);
           }
           break;
         }
@@ -1256,6 +1728,13 @@ export function useMultiplayer({
           if (msg.type === 'LAYER_TREE_SYNC' && typeof msg.seq === 'number') {
             if (msg.seq < docFieldSeqRef.current.layerTree) break;
             docFieldSeqRef.current.layerTree = msg.seq;
+          }
+          if (msg.type === 'LAYER_CLEAR' || msg.type === 'LAYER_DELETE') {
+            dropPendingTilesForLayer(msg.layerId);
+          } else if (msg.type === 'LAYER_TREE_SYNC' && msg.removedLayerIds) {
+            for (let i = 0; i < msg.removedLayerIds.length; i++) {
+              dropPendingTilesForLayer(msg.removedLayerIds[i]);
+            }
           }
           onRemoteLayerActionRef.current?.(msg);
           break;
@@ -1298,6 +1777,8 @@ export function useMultiplayer({
             if (msg.seq < docFieldSeqRef.current.canvasResize) break;
             docFieldSeqRef.current.canvasResize = msg.seq;
           }
+          // Apply any queued pre-resize tiles before resizing so content isn't dropped or misplaced
+          flushPendingTileBatch();
           onRemoteCanvasResizeRef.current?.(msg.dimensions, msg.options);
           break;
         }
@@ -1313,8 +1794,10 @@ export function useMultiplayer({
           if (snapSeq > lastAppliedSeqRef.current) {
             lastAppliedSeqRef.current = snapSeq;
           }
-          tileSeqMapRef.current.clear();
+          clearPendingTileBatch();
+          tileAuthMapRef.current.clear();
           tileVersionMapRef.current.clear();
+          tileHashCacheRef.current.clear();
           docFieldSeqRef.current = {
             layerTree: snapSeq,
             perspectiveRuler: snapSeq,
@@ -1352,61 +1835,163 @@ export function useMultiplayer({
 
         case 'BINARY_TILE': {
           const tMsg = msg as TileStreamMessage;
+          if (
+            !evaluateIncomingTileOrder(
+              tMsg,
+              tileAuthMapRef.current,
+              tileVersionMapRef.current
+            )
+          ) {
+            break;
+          }
+
           const tileKey = `${tMsg.layerId}:${tMsg.tileX}:${tMsg.tileY}`;
-          if (typeof tMsg.seq === 'number') {
-            const prevSeq = tileSeqMapRef.current.get(tileKey);
-            if (prevSeq !== undefined && tMsg.seq < prevSeq) {
-              break;
-            }
-            if (prevSeq !== undefined && tMsg.seq === prevSeq) {
-              const prevVer = tileVersionMapRef.current.get(tileKey);
-              if (prevVer !== undefined && tMsg.version <= prevVer) {
-                break;
-              }
-            }
-            tileSeqMapRef.current.set(tileKey, tMsg.seq);
-            tileVersionMapRef.current.set(tileKey, tMsg.version);
+          // Coalesce multiple updates to the same tile within a single animation frame
+          // without clobbering a full tile or earlier sub-rect patch in the same frame.
+          if (!tMsg.subRect) {
+            pendingTileBatchRef.current.set(tileKey, { kind: 'full', msg: tMsg });
           } else {
-            const prevVer = tileVersionMapRef.current.get(tileKey);
-            if (
-              tMsg.data !== null &&
-              prevVer !== undefined &&
-              tMsg.version > 0 &&
-              tMsg.version <= prevVer
-            ) {
-              break;
+            const existing = pendingTileBatchRef.current.get(tileKey);
+            if (existing?.kind === 'full') {
+              if (
+                existing.msg.data !== null &&
+                existing.msg.format === tMsg.format &&
+                applyTileSubRectPatch(existing.msg.data, tMsg.format, tMsg.subRect)
+              ) {
+                existing.msg = {
+                  ...existing.msg,
+                  version: tMsg.version,
+                  seq: tMsg.seq,
+                  senderId: tMsg.senderId,
+                };
+              } else {
+                pendingTileBatchRef.current.set(tileKey, { kind: 'subrects', patches: [tMsg] });
+              }
+            } else if (existing?.kind === 'subrects') {
+              existing.patches.push(tMsg);
+            } else {
+              pendingTileBatchRef.current.set(tileKey, { kind: 'subrects', patches: [tMsg] });
             }
-            if (tMsg.data === null) {
-              tileVersionMapRef.current.delete(tileKey);
-            } else if (tMsg.version > 0) {
-              tileVersionMapRef.current.set(tileKey, tMsg.version);
+          }
+          scheduleTileBatchFlush();
+          break;
+        }
+
+        case 'STATE_CHECKSUM_AUDIT': {
+          if (isHostRef.current || !enableConsistencyAuditRef.current) break;
+          const auditMsg = msg as StateChecksumAuditMessage;
+          const nowMs = Date.now();
+          const idleThreshold = Math.min(1500, auditIdleMsRef.current);
+          const lastActivity = Math.max(
+            lastActivityAtRef.current,
+            multiplayerService.getLastMutationTxAt()
+          );
+          if (
+            multiplayerService.hasActiveLocalStroke() ||
+            nowMs - lastActivity < idleThreshold ||
+            multiplayerService.getActiveTileQueueDepth() > 0 ||
+            pendingTileBatchRef.current.size > 0
+          ) {
+            // Skip mid-stroke / active traffic checks to prevent false-positive resyncs
+            break;
+          }
+
+          const localChecksum = computeDocumentStateChecksum(
+            layersRef.current,
+            documentStore.getActiveTileGrid(),
+            { tileHashCache: tileHashCacheRef.current }
+          );
+          const diff = diffStateChecksums(localChecksum, {
+            docHash: auditMsg.docHash,
+            layers: auditMsg.layers,
+          });
+          if (diff.matches) {
+            multiplayerService.recordAuditResult('ok');
+            break;
+          }
+
+          if (nowMs - lastAuditResyncAtRef.current < AUDIT_RESYNC_COOLDOWN_MS) {
+            break;
+          }
+          lastAuditResyncAtRef.current = nowMs;
+          multiplayerService.recordAuditResult('resyncing');
+
+          if (auditMsg.auditSeq > lastAppliedSeqRef.current && lastAppliedSeqRef.current > 0) {
+            multiplayerService.sendDocSyncRequest(lastAppliedSeqRef.current);
+          } else if (diff.needsFullDocSync) {
+            multiplayerService.sendDocSyncRequest();
+          } else if (
+            diff.mismatchedTileKeys.length > 0 ||
+            diff.mismatchedLayerIds.length > 0
+          ) {
+            multiplayerService.sendTileResyncRequest({
+              tileKeys: diff.mismatchedTileKeys,
+              layerIds: diff.mismatchedLayerIds,
+            });
+          } else {
+            multiplayerService.sendDocSyncRequest();
+          }
+          break;
+        }
+
+        case 'TILE_RESYNC_REQUEST': {
+          if (!isHostRef.current) break;
+          const reqMsg = msg as TileResyncRequestMessage;
+          if (reqMsg.senderId === undefined) break;
+          const activeGrid = documentStore.getActiveTileGrid();
+          const entries: Array<{ layerId: string; tile: TileBuffer }> = [];
+          const seenKeys = new Set<string>();
+          const nowTs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+
+          if (Array.isArray(reqMsg.tileKeys)) {
+            for (let i = 0; i < reqMsg.tileKeys.length && i < 256; i++) {
+              const rawKey = reqMsg.tileKeys[i];
+              if (seenKeys.has(rawKey)) continue;
+              const parsed = parseTileKey(rawKey);
+              if (!parsed) continue;
+              seenKeys.add(rawKey);
+              const tile = activeGrid.getTile(parsed.layerId, parsed.tileX, parsed.tileY, 0);
+              if (tile && tile.data) {
+                entries.push({ layerId: parsed.layerId, tile });
+              } else {
+                // Send explicit empty tombstone so the guest clears any phantom/stale tile
+                entries.push({
+                  layerId: parsed.layerId,
+                  tile: {
+                    layerId: parsed.layerId,
+                    tileX: parsed.tileX,
+                    tileY: parsed.tileY,
+                    format: tile?.format ?? 'color-32bit',
+                    data: null,
+                    dirty: false,
+                    version: Math.max(1, tile?.version ?? 1),
+                    isPagedToDisk: false,
+                    lastAccessTimestamp: nowTs,
+                    lod: 0,
+                  },
+                });
+              }
             }
           }
 
-          const activeGrid = documentStore.getActiveTileGrid();
-          activeGrid.markLayerIngested(tMsg.layerId);
-          if (tMsg.data === null) {
-            activeGrid.deleteTile(tMsg.layerId, tMsg.tileX, tMsg.tileY, 0);
-            activeGrid.bumpLayerVersion(tMsg.layerId);
-            activeGrid.notifyChange(true);
-            onRemoteTileAppliedRef.current?.(tMsg.layerId);
-            break;
+          if (Array.isArray(reqMsg.layerIds)) {
+            for (let i = 0; i < reqMsg.layerIds.length && i < 32; i++) {
+              const layerId = reqMsg.layerIds[i];
+              const layerTiles = activeGrid.getLayerTiles(layerId);
+              for (let j = 0; j < layerTiles.length; j++) {
+                const tile = layerTiles[j];
+                if (!tile.data) continue;
+                const k = `${layerId}:${tile.tileX}:${tile.tileY}`;
+                if (seenKeys.has(k)) continue;
+                seenKeys.add(k);
+                entries.push({ layerId, tile });
+              }
+            }
           }
-          const tile: TileBuffer = {
-            layerId: tMsg.layerId,
-            tileX: tMsg.tileX,
-            tileY: tMsg.tileY,
-            format: tMsg.format,
-            version: tMsg.version,
-            data: tMsg.data,
-            dirty: true,
-            isPagedToDisk: false,
-            lastAccessTimestamp: typeof performance !== 'undefined' ? performance.now() : Date.now(),
-            lod: 0,
-          };
-          activeGrid.setTile(tMsg.layerId, tMsg.tileX, tMsg.tileY, tile);
-          activeGrid.notifyChange(true);
-          onRemoteTileAppliedRef.current?.(tMsg.layerId);
+
+          if (entries.length > 0) {
+            multiplayerService.streamTileEntries(entries, reqMsg.senderId);
+          }
           break;
         }
 
@@ -1453,7 +2038,15 @@ export function useMultiplayer({
       unsubscribe();
       unsubClose();
     };
-  }, [applyLocalRole, resetSessionState, streamTilesPaced]);
+  }, [
+    applyLocalRole,
+    clearPendingTileBatch,
+    dropPendingTilesForLayer,
+    flushPendingTileBatch,
+    resetSessionState,
+    scheduleTileBatchFlush,
+    streamTilesPaced,
+  ]);
 
   // SMART CLIPBOARD INVITATION DETECTION
   useEffect(() => {
@@ -1577,7 +2170,8 @@ export function useMultiplayer({
         setBannedPeerIds([]);
         peerRolesRef.current.clear();
         lastAppliedSeqRef.current = 0;
-        tileSeqMapRef.current.clear();
+        clearPendingTileBatch();
+        tileAuthMapRef.current.clear();
         tileVersionMapRef.current.clear();
         pendingReconnectCatchUpRef.current = false;
 
@@ -1656,7 +2250,7 @@ export function useMultiplayer({
         throw err;
       }
     },
-    [clearReconnectTimer, resetSessionState, showToast, streamTilesPaced]
+    [clearPendingTileBatch, clearReconnectTimer, resetSessionState, showToast, streamTilesPaced]
   );
 
   // START QUICK P2P HOSTING (SERVERLESS WEBRTC STAR HUB, NO CLOUDFLARED REQUIRED)
@@ -1731,7 +2325,8 @@ export function useMultiplayer({
         setBannedPeerIds([]);
         peerRolesRef.current.clear();
         lastAppliedSeqRef.current = 0;
-        tileSeqMapRef.current.clear();
+        clearPendingTileBatch();
+        tileAuthMapRef.current.clear();
         tileVersionMapRef.current.clear();
         pendingReconnectCatchUpRef.current = false;
 
@@ -1769,7 +2364,7 @@ export function useMultiplayer({
         throw err;
       }
     },
-    [clearReconnectTimer, resetSessionState, showToast]
+    [clearPendingTileBatch, clearReconnectTimer, resetSessionState, showToast]
   );
 
   // STOP HOSTING
@@ -1841,7 +2436,8 @@ export function useMultiplayer({
         multiplayerService.setLocalRole('editor');
 
         lastAppliedSeqRef.current = 0;
-        tileSeqMapRef.current.clear();
+        clearPendingTileBatch();
+        tileAuthMapRef.current.clear();
         tileVersionMapRef.current.clear();
         pendingReconnectCatchUpRef.current = false;
 
@@ -1886,7 +2482,7 @@ export function useMultiplayer({
         return false;
       }
     },
-    [clearReconnectTimer, resetSessionState, showToast]
+    [clearPendingTileBatch, clearReconnectTimer, resetSessionState, showToast]
   );
 
   // JOIN WORLDWIDE P2P ROOM (WEBRTC GUEST)
@@ -1934,7 +2530,8 @@ export function useMultiplayer({
         multiplayerService.setLocalRole('editor');
 
         lastAppliedSeqRef.current = 0;
-        tileSeqMapRef.current.clear();
+        clearPendingTileBatch();
+        tileAuthMapRef.current.clear();
         tileVersionMapRef.current.clear();
         pendingReconnectCatchUpRef.current = false;
 
@@ -1993,7 +2590,7 @@ export function useMultiplayer({
         return false;
       }
     },
-    [clearReconnectTimer, resetSessionState, showToast]
+    [clearPendingTileBatch, clearReconnectTimer, resetSessionState, showToast]
   );
 
   const joinByInviteUrl = useCallback(
@@ -2075,7 +2672,9 @@ export function useMultiplayer({
       if (peerIdEquals(peerId, myPeerRef.current.id)) return;
 
       multiplayerService.sendPeerKick(peerId, reason);
+      multiplayerService.clearPeerDedupeState(peerId);
       onRemotePeerLeftRef.current?.(peerId);
+      peerCursorStore.delete(peerId);
       setPeers((prev) => {
         const target = prev.find((p) => peerIdEquals(p.id, peerId));
         if (target) {
@@ -2102,7 +2701,9 @@ export function useMultiplayer({
       setBannedPeerIds(Array.from(bannedPeerIdsRef.current));
 
       multiplayerService.sendPeerBan(peerId, reason);
+      multiplayerService.clearPeerDedupeState(peerId);
       onRemotePeerLeftRef.current?.(peerId);
+      peerCursorStore.delete(peerId);
       setPeers((prev) => {
         const target = prev.find((p) => peerIdEquals(p.id, peerId));
         if (target) {
@@ -2215,13 +2816,16 @@ export function useMultiplayer({
     hostInfo,
     peers,
     bannedPeerIds,
+    diagnostics,
     myPeer,
     activePings,
     chatMessages,
     unreadChatCount,
-    peerBrushes,
+    peerBrushes: peerBrushesRef.current,
     peerBrushesRef,
     peerCamerasRef,
+    peerCursorStore,
+    peerCursorsRef,
     clipboardInvite,
     setClipboardInvite,
     webLandingInvite,
@@ -2245,5 +2849,8 @@ export function useMultiplayer({
     sendChatMessage,
     appendLocalSharedBrushChat,
     setChatVisible,
+    hasPendingTilesForLayer,
+    flushPendingTileBatch,
+    runConsistencyAuditNow,
   };
 }

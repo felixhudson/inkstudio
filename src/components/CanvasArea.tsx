@@ -1,5 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { globalTileGrid } from '../utils/tileEngine';
+import { useWorkspaceStore } from '../stores';
 import { FloatingBrushPill } from './FloatingBrushPill';
 import {
   CanvasAreaProps,
@@ -237,20 +238,23 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     return (
       <main
         ref={viewportRef}
-        className="flex-1 bg-[#161616] overflow-hidden relative select-none"
+        className="flex-1 bg-ui-canvas-matte overflow-hidden relative select-none"
       />
     );
   }
 
+  const palettesHidden = useWorkspaceStore((s) => s.palettesHidden);
+
   const showFloatingPill =
-    tool === 'brush' ||
-    tool === 'decoration' ||
-    tool === 'eraser' ||
-    tool === 'liquify' ||
-    tool === 'retouch' ||
-    tool === 'select-pen' ||
-    tool === 'select-eraser' ||
-    (tool === 'fill' && fillSettings?.method === 'paint-unfilled');
+    !palettesHidden &&
+    (tool === 'brush' ||
+      tool === 'decoration' ||
+      tool === 'eraser' ||
+      tool === 'liquify' ||
+      tool === 'retouch' ||
+      tool === 'select-pen' ||
+      tool === 'select-eraser' ||
+      (tool === 'fill' && fillSettings?.method === 'paint-unfilled'));
 
   const canvasCursorStyle = getCursorStyle({ ...cursorStyleBase, isOverCanvas: true });
 
@@ -260,7 +264,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
       data-drop-zone="canvas"
       onPointerDown={handleViewportPointerDown}
       onContextMenu={handleContextMenu}
-      className="flex-1 bg-[#161616] overflow-hidden relative select-none canvas-viewport"
+      className="flex-1 bg-ui-canvas-matte overflow-hidden relative select-none canvas-viewport"
       style={{
         touchAction: 'none',
         ...getCursorStyle({ ...cursorStyleBase, isOverCanvas: false }),

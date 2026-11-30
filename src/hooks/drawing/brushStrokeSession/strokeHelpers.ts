@@ -22,7 +22,7 @@ import {
   resolveDualBrushConfig,
 } from '../../../engine/BrushEngine';
 import { ConstraintAxis } from '../../../types/perspective';
-import { useUiStore } from '../../../stores';
+import { uiStoreActions, useUiStore } from '../../../stores';
 import { recoveryService } from '../../../services/recoveryService';
 import { evaluateGlobalPressureCurve } from '../../../utils/pressureCurve';
 import { isPigmentCompatibleCombineMode } from '../../../utils/pigmentEngine';
@@ -260,6 +260,7 @@ export function abortActiveStrokeSession(
   }
   params.isDrawingRef.current = false;
   recoveryService.setDrawingActive(false);
+  uiStoreActions.setIsDrawing(false);
   state.activePointerId = null;
   state.allStrokePoints = [];
   state.stabilizedPoint = null;

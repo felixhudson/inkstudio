@@ -114,18 +114,18 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
       role="dialog"
       aria-modal="true"
       aria-labelledby="webtoon-export-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 select-none"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
       onClick={() => {
         if (!isExporting) onClose();
       }}
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-[460px] max-w-[95vw] bg-[#202020] border border-[#2c2c2c] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] overflow-hidden flex flex-col text-[#e5e5e5] font-sans"
+        className="w-[460px] max-w-[95vw] bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover overflow-hidden flex flex-col text-ui-primary font-ui-sans"
       >
         {/* Header */}
-        <div className="h-9 px-3.5 bg-[#161616] border-b border-[#2c2c2c] flex items-center justify-between">
-          <h2 id="webtoon-export-modal-title" className="text-xs font-medium text-[#e5e5e5]">
+        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between">
+          <h2 id="webtoon-export-modal-title" className="text-xs font-medium text-ui-primary">
             Webtoon Chapter Slicer
           </h2>
           {!isExporting && (
@@ -134,7 +134,7 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
               onClick={onClose}
               aria-label="Close"
               title="Cancel (Esc)"
-              className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+              className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -143,25 +143,25 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
 
         {/* Content */}
         <div className="p-4 space-y-4 text-xs">
-          <div className="bg-[#161616] p-3 rounded-md border border-[#2c2c2c] space-y-1">
+          <div className="bg-ui-header p-3 rounded-ui-md border border-ui-subtle space-y-1">
             <div className="flex justify-between">
-              <span className="text-[#8a8a8a]">Canvas Dimensions</span>
-              <span className="font-mono text-[#e5e5e5]">{canvasWidth} × {canvasHeight} px</span>
+              <span className="text-ui-muted">Canvas Dimensions</span>
+              <span className="font-ui-mono tabular-nums text-ui-primary">{canvasWidth} × {canvasHeight} px</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#8a8a8a]">Total Slices</span>
-              <span className="font-mono text-[var(--accent)] font-medium">{totalSlices} tiles</span>
+              <span className="text-ui-muted">Total Slices</span>
+              <span className="font-ui-mono tabular-nums text-ui-accent font-medium">{totalSlices} tiles</span>
             </div>
             <div className="flex justify-between">
-              <span className="text-[#8a8a8a]">Tile Dimensions</span>
-              <span className="font-mono text-[#e5e5e5]">{canvasWidth} × {sliceHeight} px</span>
+              <span className="text-ui-muted">Tile Dimensions</span>
+              <span className="font-ui-mono tabular-nums text-ui-primary">{canvasWidth} × {sliceHeight} px</span>
             </div>
           </div>
 
           <div className="space-y-1.5">
             <div className="flex justify-between">
-              <label className="text-[11px] text-[#8a8a8a]">Slice Tile Height</label>
-              <span className="font-mono text-[#e5e5e5]">{sliceHeight}px</span>
+              <label className="text-[11px] text-ui-muted">Slice Tile Height</label>
+              <span className="font-ui-mono tabular-nums text-ui-primary">{sliceHeight}px</span>
             </div>
             <div className="flex gap-1.5">
               {[800, 1024, 1280, 1920].map((h) => (
@@ -169,10 +169,10 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
                   key={h}
                   type="button"
                   onClick={() => setSliceHeight(h)}
-                  className={`flex-1 py-1 rounded text-xs border cursor-pointer transition-colors ${
+                  className={`flex-1 py-1 rounded-ui-sm font-ui-mono tabular-nums text-xs border cursor-pointer transition-colors ${
                     sliceHeight === h
-                      ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border-[var(--accent-border)] font-medium'
-                      : 'bg-[#161616] border-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                      ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border font-medium'
+                      : 'bg-ui-header border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
                 >
                   {h}px
@@ -182,15 +182,15 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label className="text-[11px] text-[#8a8a8a]">Output Format</label>
+            <label className="text-[11px] text-ui-muted">Output Format</label>
             <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={() => setFormat('jpg')}
-                className={`py-1.5 rounded text-xs border cursor-pointer transition-colors ${
+                className={`py-1.5 rounded-ui-sm text-xs border cursor-pointer transition-colors ${
                   format === 'jpg'
-                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border-[var(--accent-border)] font-medium'
-                    : 'bg-[#161616] border-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                    ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border font-medium'
+                    : 'bg-ui-header border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                 }`}
               >
                 JPEG (Standard)
@@ -198,10 +198,10 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
               <button
                 type="button"
                 onClick={() => setFormat('png')}
-                className={`py-1.5 rounded text-xs border cursor-pointer transition-colors ${
+                className={`py-1.5 rounded-ui-sm text-xs border cursor-pointer transition-colors ${
                   format === 'png'
-                    ? 'bg-[var(--accent-subtle)] text-[var(--accent)] border-[var(--accent-border)] font-medium'
-                    : 'bg-[#161616] border-[#2c2c2c] text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                    ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border font-medium'
+                    : 'bg-ui-header border-ui-subtle text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
                 }`}
               >
                 PNG (Lossless)
@@ -212,8 +212,8 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
           {format === 'jpg' && (
             <div className="space-y-1.5">
               <div className="flex justify-between text-[11px]">
-                <span className="text-[#8a8a8a]">JPEG Quality</span>
-                <span className="font-mono text-[#e5e5e5]">{quality}%</span>
+                <span className="text-ui-muted">JPEG Quality</span>
+                <span className="font-ui-mono tabular-nums text-ui-primary">{quality}%</span>
               </div>
               <input
                 type="range"
@@ -227,17 +227,17 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
           )}
 
           {isExporting && progress && (
-            <div className="space-y-2 pt-2 border-t border-[#2c2c2c]">
+            <div className="space-y-2 pt-2 border-t border-ui-subtle">
               <div className="flex justify-between text-[11px]">
-                <span className="text-[#e5e5e5] flex items-center gap-1.5">
-                  <Loader2 className="w-3.5 h-3.5 animate-spin text-[var(--accent)]" />
+                <span className="text-ui-primary flex items-center gap-1.5 tabular-nums">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-ui-accent" />
                   <span>Slicing tile {progress.current} of {progress.total}...</span>
                 </span>
-                <span className="font-mono text-[#e5e5e5]">{progress.percent}%</span>
+                <span className="font-ui-mono tabular-nums text-ui-primary">{progress.percent}%</span>
               </div>
-              <div className="w-full bg-[#161616] h-1.5 rounded-full overflow-hidden border border-[#2c2c2c]">
+              <div className="w-full bg-ui-input h-1.5 rounded-full overflow-hidden border border-ui-subtle">
                 <div
-                  className="bg-[var(--accent)] h-full transition-all duration-150"
+                  className="bg-ui-accent h-full transition-all duration-150"
                   style={{ width: `${progress.percent}%` }}
                 />
               </div>
@@ -246,12 +246,12 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-end gap-2">
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-end gap-2">
           {!isExporting && (
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 bg-[#2a2a2a] hover:bg-[#363636] text-[#e5e5e5] rounded text-xs font-medium transition-colors cursor-pointer"
+              className="px-3.5 py-1.5 bg-ui-control hover:bg-ui-control-hover border border-ui-default text-ui-primary rounded-ui-sm text-xs font-medium transition-colors cursor-pointer"
             >
               Cancel
             </button>
@@ -260,7 +260,7 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
             type="button"
             onClick={handleStartExport}
             disabled={isExporting}
-            className="px-3.5 py-1.5 rounded text-xs font-medium bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+            className="px-3.5 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-accent text-ui-accent-contrast hover:opacity-90 transition-opacity cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed tabular-nums"
           >
             {isExporting ? 'Packaging ZIP...' : `Export ${totalSlices} Tiles (.ZIP)`}
           </button>

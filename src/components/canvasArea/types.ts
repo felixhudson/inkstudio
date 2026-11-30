@@ -56,7 +56,7 @@ export interface CanvasAreaProps {
   onStartPan: (e: React.PointerEvent) => void;
   onStartRotate: (e: React.PointerEvent) => void;
   onStartZoomDrag?: (e: React.PointerEvent) => void;
-  onSampleColor?: (pt: { x: number; y: number }) => void;
+  onSampleColor?: (pt: { x: number; y: number }, commit?: boolean) => void;
   onUndo?: () => void;
   onRedo?: () => void;
   onFlipHorizontal?: () => void;
@@ -77,8 +77,10 @@ export interface CanvasAreaProps {
   draftCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   strokeCanvasRef?: React.RefObject<HTMLCanvasElement | null>;
   peers?: import('../../types/multiplayer').CollabPeer[];
+  peerCursorStore?: import('../../utils/peerCursorStore').PeerCursorStore;
   activePings?: Array<{ id: string; x: number; y: number; color: string; name: string }>;
   remoteDraftCanvasesRef?: React.MutableRefObject<Map<string | number, HTMLCanvasElement>>;
+  remoteDraftManager?: import('../../engine/RemoteDraftCanvasManager').RemoteDraftCanvasManager;
   tool?: ToolType;
   selection?: CanvasSelection | null;
   onDeselect?: () => void;

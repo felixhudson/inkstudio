@@ -74,6 +74,41 @@ export interface CollabPeer {
   camera?: CollabPeerCamera;
 }
 
+export type CollabIceCandidateType = 'host' | 'srflx' | 'prflx' | 'relay' | 'unknown';
+
+export interface CollabDiagnostics {
+  /** Smoothed EWMA round-trip time in milliseconds, or null before the first pong arrives. */
+  rttMs: number | null;
+  /** Most recent raw RTT sample in milliseconds, or null. */
+  lastRttMs: number | null;
+  /** Rolling outbound wire throughput (bytes/sec). */
+  txBytesPerSec: number;
+  /** Rolling inbound wire throughput (bytes/sec). */
+  rxBytesPerSec: number;
+  /** Rolling outbound message rate (messages/sec). */
+  txMsgsPerSec: number;
+  /** Rolling inbound message rate (messages/sec). */
+  rxMsgsPerSec: number;
+  /** Cumulative session bytes transmitted. */
+  totalTxBytes: number;
+  /** Cumulative session bytes received. */
+  totalRxBytes: number;
+  /** Active pending tile queue depth (outgoing + incoming). */
+  tileQueueDepth: number;
+  /** Count of ephemeral packets dropped under transport backpressure. */
+  droppedEphemeralCount: number;
+  /** Active transport family ('ws' | 'webrtc' | null). */
+  transport: 'ws' | 'webrtc' | null;
+  /** Active WebRTC ICE candidate pair type when connected via WebRTC. */
+  iceCandidateType: CollabIceCandidateType | null;
+  /** Timestamp (ms) of the last completed consistency audit, or null. */
+  lastAuditAt: number | null;
+  /** Result of the latest consistency audit. */
+  lastAuditStatus: 'idle' | 'ok' | 'resyncing';
+  /** Number of self-healing resyncs triggered by checksum mismatches in this session. */
+  auditResyncCount: number;
+}
+
 export type MultiplayerMessageType =
   | 'ROOM_INFO'
   | 'JOIN_REQUEST'
@@ -95,6 +130,8 @@ export type MultiplayerMessageType =
   | 'STROKE_FINISH'
   | 'BRUSH_ASSET_DATA'
   | 'BRUSH_ASSET_REQUEST'
+  | 'BRUSH_PROFILE_DATA'
+  | 'BRUSH_PROFILE_REQUEST'
   | 'BRUSH_REQUEST'
   | 'BRUSH_SHARE'
   | 'LAYER_ADD'
@@ -114,7 +151,9 @@ export type MultiplayerMessageType =
   | 'DOC_SYNC_RESPONSE'
   | 'CANVAS_PING'
   | 'BINARY_TILE'
-  | 'SELECTIVE_UNDO';
+  | 'SELECTIVE_UNDO'
+  | 'STATE_CHECKSUM_AUDIT'
+  | 'TILE_RESYNC_REQUEST';
 
 /**
  * JSON-safe wire representation of a LayerItem.
@@ -323,8 +362,25 @@ export interface StrokeStartMessage extends BaseMultiplayerMessage {
   layerId: string;
   brushSettings: BrushSettings;
   brushAssetRefs?: BrushAssetRefs;
+  /** Content-addressed 128-bit hex hash of canonical `{ wireSettings, assetRefs }`. */
+  brushProfileHash?: string;
+  /** Set true by low-level decoder when a slim STROKE_START references an uncached profile hash. */
+  brushProfileCacheMiss?: boolean;
   tool: ToolType;
   startPoint: Point;
+}
+
+export interface BrushProfileDataMessage extends BaseMultiplayerMessage {
+  type: 'BRUSH_PROFILE_DATA';
+  hash: string;
+  brushSettings: BrushSettings;
+  brushAssetRefs?: BrushAssetRefs;
+}
+
+export interface BrushProfileRequestMessage extends BaseMultiplayerMessage {
+  type: 'BRUSH_PROFILE_REQUEST';
+  hash: string;
+  targetPeerId?: string | number;
 }
 
 export interface BrushAssetDataMessage extends BaseMultiplayerMessage {
@@ -355,6 +411,10 @@ export interface StrokeFinishMessage extends BaseMultiplayerMessage {
   endPoint: Point;
   dirtyRect?: DirtyRect;
   vectorStroke?: VectorStroke;
+  /** Optional number of authoritative BINARY_TILE packets emitted for this raster stroke commit. */
+  expectedTileCount?: number;
+  /** Optional sender-side commit sequence tag for zero-flicker stroke-to-tile handoff. */
+  commitSeq?: number;
 }
 
 export interface LayerActionMessage extends BaseMultiplayerMessage {
@@ -450,6 +510,15 @@ export interface CanvasPingMessage extends BaseMultiplayerMessage {
   timestamp: number;
 }
 
+export interface TileSubRectPatch {
+  rx: number;
+  ry: number;
+  rw: number;
+  rh: number;
+  /** Decompressed pixel bytes for the sub-rectangle only. */
+  data: Uint8Array;
+}
+
 export interface TileStreamMessage extends BaseMultiplayerMessage {
   type: 'BINARY_TILE';
   layerId: string;
@@ -457,8 +526,10 @@ export interface TileStreamMessage extends BaseMultiplayerMessage {
   tileY: number;
   format: 'monochrome-1bit' | 'grayscale-8bit' | 'color-32bit';
   version: number;
-  /** Raw tile bytes (decompressed from LZ4 on wire) or null to delete/clear the tile. */
+  /** Raw full tile bytes (decompressed on wire) or null to delete/clear the tile (or when subRect is present). */
   data: Uint8Array | null;
+  /** Optional sub-rectangle patch (codec = TILE_CODEC_SUBRECT_LZ4) to apply onto an existing base tile. */
+  subRect?: TileSubRectPatch;
 }
 
 export interface SelectiveUndoMessage extends BaseMultiplayerMessage {
@@ -466,6 +537,32 @@ export interface SelectiveUndoMessage extends BaseMultiplayerMessage {
   strokeId: string;
   peerId: string | number;
   lamport: number;
+}
+
+export interface LayerChecksumEntry {
+  layerId: string;
+  /** Unsigned 32-bit FNV-1a checksum of layer metadata + sorted non-empty tile content hashes. */
+  hash: number;
+  tileCount: number;
+  /** Optional compact map of `"tileX:tileY" -> uint32 content hash` for targeted tile-level self-healing. */
+  tileDigests?: Record<string, number>;
+}
+
+export interface StateChecksumAuditMessage extends BaseMultiplayerMessage {
+  type: 'STATE_CHECKSUM_AUDIT';
+  auditSeq: number;
+  docHash: number;
+  layers: LayerChecksumEntry[];
+  targetPeerId?: string | number;
+}
+
+export interface TileResyncRequestMessage extends BaseMultiplayerMessage {
+  type: 'TILE_RESYNC_REQUEST';
+  targetPeerId?: string | number;
+  /** Specific `"layerId:tileX:tileY"` keys to resend (or tombstone if deleted on host/server). */
+  tileKeys?: string[];
+  /** Specific layer IDs whose tiles should be resent. */
+  layerIds?: string[];
 }
 
 export type MultiplayerMessage =
@@ -489,6 +586,8 @@ export type MultiplayerMessage =
   | StrokeFinishMessage
   | BrushAssetDataMessage
   | BrushAssetRequestMessage
+  | BrushProfileDataMessage
+  | BrushProfileRequestMessage
   | BrushRequestMessage
   | BrushShareMessage
   | LayerActionMessage
@@ -503,7 +602,9 @@ export type MultiplayerMessage =
   | DocSyncResponseMessage
   | CanvasPingMessage
   | TileStreamMessage
-  | SelectiveUndoMessage;
+  | SelectiveUndoMessage
+  | StateChecksumAuditMessage
+  | TileResyncRequestMessage;
 
 
 export interface SessionHostInfo {

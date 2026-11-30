@@ -145,8 +145,8 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
       <aside
         className={
           fluid
-            ? 'w-full h-full bg-[#202020] flex flex-col items-center py-1.5 overflow-y-auto no-scrollbar'
-            : 'w-[44px] bg-[#202020] flex flex-col items-center py-1.5 z-20 shrink-0'
+            ? 'w-full h-full bg-ui-panel flex flex-col items-center py-1.5 overflow-y-auto no-scrollbar'
+            : 'w-[44px] bg-ui-panel border-r border-ui-subtle flex flex-col items-center py-1.5 z-20 shrink-0'
         }
       >
         <div
@@ -167,25 +167,22 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
                     item.onClick ? item.onClick() : toolStoreActions.selectTool(item.id)
                   }
                   title={item.label}
-                  className={`relative w-8 h-7 rounded flex items-center justify-center transition-colors cursor-pointer ${
+                  className={`relative w-8 h-7 rounded-ui-sm flex items-center justify-center transition-colors cursor-pointer ${
                     isActive
-                      ? 'bg-[#2c2c2c] text-[var(--accent)]'
-                      : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                      ? 'bg-ui-control-active text-ui-accent'
+                      : 'text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
                 >
                   {isActive && (
-                    <span
-                      className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full"
-                      style={{ backgroundColor: 'var(--accent)' }}
-                    />
+                    <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-ui-accent" />
                   )}
                   {item.icon}
                 </button>
-                {item.dividerAfter && <div className="w-4 h-px bg-[#2c2c2c] my-1" />}
+                {item.dividerAfter && <div className="w-4 border-t border-ui-subtle my-1" />}
               </React.Fragment>
             );
           })}
-          <div className="w-4 h-px bg-[#2c2c2c] my-1" />
+          <div className="w-4 border-t border-ui-subtle my-1" />
           <button
             type="button"
             disabled={!hasOpenDocument}
@@ -196,19 +193,16 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
             }}
             title="Straight Ruler (R)"
             data-testid="toolstrip-straight-ruler-btn"
-            className={`relative w-8 h-7 rounded flex items-center justify-center transition-colors ${
+            className={`relative w-8 h-7 rounded-ui-sm flex items-center justify-center transition-colors ${
               !hasOpenDocument
-                ? 'text-[#555] opacity-40 cursor-not-allowed'
+                ? 'text-ui-disabled opacity-40 cursor-not-allowed'
                 : straightRulerEnabled
-                ? 'bg-[#2c2c2c] text-[var(--accent)] cursor-pointer'
-                : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer'
+                ? 'bg-ui-control-active text-ui-accent cursor-pointer'
+                : 'text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer'
             }`}
           >
             {straightRulerEnabled && hasOpenDocument && (
-              <span
-                className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full"
-                style={{ backgroundColor: 'var(--accent)' }}
-              />
+              <span className="absolute left-0 top-1.5 bottom-1.5 w-[2px] rounded-full bg-ui-accent" />
             )}
             <Ruler className="w-3.5 h-3.5" />
           </button>
@@ -220,7 +214,7 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
             <div
               onClick={() => toolStoreActions.swapColors()}
               title={`Secondary: ${secondaryColor} (X to swap, D to reset)`}
-              className="absolute bottom-0 right-0 w-4 h-4 rounded-sm cursor-pointer shadow-[0_0_0_1px_rgba(255,255,255,0.18)]"
+              className="absolute bottom-0 right-0 w-4 h-4 rounded-ui-xs cursor-pointer ring-1 ring-ui-strong"
               style={{ backgroundColor: secondaryColor }}
             />
             <div
@@ -229,10 +223,10 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
                 else toolStoreActions.swapColors();
               }}
               title={`Primary: ${primaryColor}`}
-              className={`absolute top-0 left-0 w-4 h-4 rounded-sm cursor-pointer z-10 ${
+              className={`absolute top-0 left-0 w-4 h-4 rounded-ui-xs cursor-pointer z-10 ${
                 !isTransparentColor
-                  ? 'shadow-[0_0_0_1.5px_var(--accent)]'
-                  : 'opacity-70 shadow-[0_0_0_1px_rgba(255,255,255,0.2)]'
+                  ? 'ring-[1.5px] ring-ui-accent'
+                  : 'opacity-70 ring-1 ring-ui-strong'
               }`}
               style={{ backgroundColor: primaryColor }}
             />
@@ -241,10 +235,10 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
           <div
             onClick={handleToggleTransparent}
             title="Transparent Ink (C)"
-            className={`w-6 h-2.5 rounded-xs cursor-pointer transition-all ${
+            className={`w-6 h-2.5 rounded-ui-xs cursor-pointer transition-all ${
               isTransparentColor
-                ? 'shadow-[0_0_0_1.5px_var(--accent)]'
-                : 'opacity-65 hover:opacity-100'
+                ? 'ring-[1.5px] ring-ui-accent'
+                : 'ring-1 ring-ui-default opacity-75 hover:opacity-100'
             }`}
             style={{
               backgroundImage: 'repeating-conic-gradient(#777 0% 25%, #ccc 0% 50%)',
@@ -256,7 +250,7 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
             type="button"
             onClick={() => toolStoreActions.swapColors()}
             title="Swap Colors (X)"
-            className="w-7 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-7 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             <ArrowLeftRight className="w-3 h-3" />
           </button>
@@ -269,7 +263,7 @@ export const ToolStrip: React.FC<ToolStripProps> = React.memo(
                 : uiStoreActions.toggleLeftPanelHidden()
             }
             title={fluid ? 'Hide/Show Palettes (Tab)' : isHidden ? 'Show Panel (Shift+Tab)' : 'Hide Panel (Shift+Tab)'}
-            className="w-7 h-7 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+            className="w-7 h-7 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
           >
             {isHidden ? (
               <PanelLeftOpen className="w-3.5 h-3.5" />

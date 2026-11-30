@@ -1,12 +1,35 @@
+import type { CollabIceCandidateType } from '../types/multiplayer';
+
 export type CollabTransportKind = 'ws' | 'webrtc-host' | 'webrtc-guest';
+
+export interface CollabSendOptions {
+  /**
+   * Hint that this payload is loss-tolerant / low-latency (e.g., cursor move or follow-camera).
+   * Transports with an unordered unreliable DataChannel route it there and drop it immediately
+   * under backpressure instead of queuing behind reliable traffic.
+   */
+  ephemeral?: boolean;
+}
 
 export interface ICollabTransport {
   readonly kind: CollabTransportKind;
   isOpen(): boolean;
   getBufferedAmount(): number;
-  sendText(text: string): void;
-  sendBinary(data: ArrayBuffer | Uint8Array): void;
-  sendBinaryTo?(targetPeerId: string | number, data: ArrayBuffer | Uint8Array): void;
+  sendText(text: string, options?: CollabSendOptions): void;
+  sendBinary(data: ArrayBuffer | Uint8Array, options?: CollabSendOptions): void;
+  sendBinaryTo?(
+    targetPeerId: string | number,
+    data: ArrayBuffer | Uint8Array,
+    options?: CollabSendOptions
+  ): void;
+  /** Optional Host Hub lifecycle hooks for snapshot isolation and incremental reconnect catch-up. */
+  beginPeerSnapshot?(targetPeerId: string | number): number | void;
+  finishPeerSnapshot?(targetPeerId: string | number, snapshotSeq?: number): void;
+  canIncrementalCatchUp?(sinceSeq: number): boolean;
+  replayIncrementalToPeer?(targetPeerId: string | number, sinceSeq: number): boolean;
+  /** Optional network diagnostics hooks. */
+  getDroppedEphemeralCount?(): number;
+  getActiveIceCandidateType?(): Promise<CollabIceCandidateType | null>;
   close(): void;
   onTextMessage(handler: (text: string) => void): () => void;
   onBinaryMessage(handler: (data: ArrayBuffer) => void): () => void;
@@ -273,4 +296,436 @@ export function sendFramedOverDataChannel(
     dc.send(frame as unknown as ArrayBuffer);
   }
   return true;
+}
+
+const WIRE_BINARY_MAGIC_0 = 0x49; // 'I'
+const WIRE_BINARY_MAGIC_1 = 0x4e; // 'N'
+const WIRE_CODE_CURSOR_MOVE = 0x05;
+const WIRE_CODE_CAMERA_SYNC = 0x0a;
+const WIRE_CODE_PING = 0x0e;
+const WIRE_CODE_PONG = 0x0f;
+
+/**
+ * Inspects an InkStudio binary wire packet ('I','N', opcode, ...) to determine
+ * whether it is an ephemeral low-latency packet eligible for unordered/unreliable delivery.
+ */
+export function isEphemeralWireBinary(data: ArrayBuffer | Uint8Array): boolean {
+  const bytes = toUint8Array(data);
+  if (
+    bytes.byteLength < 3 ||
+    bytes[0] !== WIRE_BINARY_MAGIC_0 ||
+    bytes[1] !== WIRE_BINARY_MAGIC_1
+  ) {
+    return false;
+  }
+  const opcode = bytes[2];
+  return (
+    opcode === WIRE_CODE_CURSOR_MOVE ||
+    opcode === WIRE_CODE_CAMERA_SYNC ||
+    opcode === WIRE_CODE_PING ||
+    opcode === WIRE_CODE_PONG
+  );
+}
+
+/**
+ * Queries `RTCPeerConnection.getStats()` to classify the active nominated ICE candidate pair
+ * (`host` | `srflx` | `prflx` | `relay` | `unknown`). Gracefully returns `null` when unavailable.
+ */
+export async function queryPeerConnectionIceCandidateType(
+  pc: RTCPeerConnection | null | undefined
+): Promise<CollabIceCandidateType | null> {
+  if (!pc || typeof pc.getStats !== 'function') return null;
+  try {
+    const stats = await pc.getStats();
+    if (!stats || typeof stats.forEach !== 'function') return null;
+
+    let selectedPairId: string | null = null;
+    const pairs: Array<Record<string, unknown>> = [];
+    const candidates = new Map<string, Record<string, unknown>>();
+
+    stats.forEach((report: Record<string, unknown>, key?: string) => {
+      const type = report.type;
+      const reportId =
+        typeof report.id === 'string' ? report.id : typeof key === 'string' ? key : null;
+      if (type === 'transport' && typeof report.selectedCandidatePairId === 'string') {
+        selectedPairId = report.selectedCandidatePairId;
+      } else if (type === 'candidate-pair') {
+        pairs.push(reportId && !report.id ? { ...report, id: reportId } : report);
+      } else if (type === 'local-candidate' || type === 'remote-candidate') {
+        if (reportId) {
+          candidates.set(reportId, report);
+        }
+      }
+    });
+
+    const activePair =
+      (selectedPairId ? pairs.find((p) => p.id === selectedPairId) : undefined) ??
+      pairs.find((p) => p.state === 'succeeded' && p.nominated === true) ??
+      pairs.find((p) => p.state === 'succeeded');
+    if (!activePair) return null;
+
+    const normalizeCandType = (raw: unknown): CollabIceCandidateType | null => {
+      if (raw === 'host' || raw === 'srflx' || raw === 'prflx' || raw === 'relay') {
+        return raw;
+      }
+      return null;
+    };
+
+    const localCand =
+      typeof activePair.localCandidateId === 'string'
+        ? candidates.get(activePair.localCandidateId)
+        : undefined;
+    const remoteCand =
+      typeof activePair.remoteCandidateId === 'string'
+        ? candidates.get(activePair.remoteCandidateId)
+        : undefined;
+
+    const localType = normalizeCandType(localCand?.candidateType);
+    const remoteType = normalizeCandType(remoteCand?.candidateType);
+    if (localType === 'relay' || remoteType === 'relay') return 'relay';
+    if (localType === 'srflx' || remoteType === 'srflx') return 'srflx';
+    if (localType === 'prflx' || remoteType === 'prflx') return 'prflx';
+    if (localType === 'host' || remoteType === 'host') return 'host';
+    return 'unknown';
+  } catch {
+    return null;
+  }
+}
+
+/** Low-water threshold configured on RTCDataChannel.bufferedAmountLowThreshold (256 KB). */
+export const DC_BUFFERED_AMOUNT_LOW_THRESHOLD = 256 * 1024;
+/** Soft ceiling above which ephemeral frames (cursors / follow-camera) are dropped immediately (128 KB). */
+export const DC_EPHEMERAL_SOFT_LIMIT = 128 * 1024;
+/** High-water mark above which reliable frames queue in FIFO order instead of overflowing SCTP (1 MB). */
+export const DC_RELIABLE_HIGH_WATER_MARK = 1024 * 1024;
+/** Hard safety ceiling on per-peer queued reliable bytes before disconnecting a wedged peer (16 MB). */
+export const DC_RELIABLE_QUEUE_HARD_LIMIT = 16 * 1024 * 1024;
+/** Maximum prolonged stall duration with zero drain progress before evicting a wedged peer (30 s). */
+export const DC_STALL_TIMEOUT_MS = 30_000;
+/** Timer fallback interval for mock/WebView DataChannels where bufferedamountlow may not fire. */
+export const DC_FALLBACK_POLL_MS = 25;
+
+export interface DataChannelSendQueueOptions {
+  bufferedAmountLowThreshold?: number;
+  ephemeralSoftLimit?: number;
+  reliableHighWaterMark?: number;
+  reliableQueueHardLimit?: number;
+  stallTimeoutMs?: number;
+  fallbackPollMs?: number;
+  onOverflow?: (reason: string) => void;
+}
+
+/**
+ * Per-connection outbound DataChannel scheduler supporting:
+ *  - Optional dual-channel routing (unordered/unreliable ephemeral channel + reliable ordered channel)
+ *  - Immediate drop of ephemeral frames under backpressure
+ *  - Bounded FIFO queuing and bufferedamountlow (+ timer fallback) draining for reliable frames
+ *  - Hard ceiling & prolonged-stall eviction for wedged peers
+ */
+export class DataChannelSendQueue {
+  private reliableDc: RTCDataChannel | null = null;
+  private reliableHasEventListener = false;
+  private ephemeralDc: RTCDataChannel | null = null;
+
+  private queue: Uint8Array[] = [];
+  private queueHead = 0;
+  private queuedBytes = 0;
+  private droppedEphemeralCount = 0;
+  private drainTimer: ReturnType<typeof setTimeout> | null = null;
+  private stallStartedAt: number | null = null;
+
+  private readonly bufferedAmountLowThreshold: number;
+  private readonly ephemeralSoftLimit: number;
+  private readonly reliableHighWaterMark: number;
+  private readonly reliableQueueHardLimit: number;
+  private readonly stallTimeoutMs: number;
+  private readonly fallbackPollMs: number;
+  private readonly onOverflow?: (reason: string) => void;
+
+  constructor(options?: DataChannelSendQueueOptions) {
+    this.bufferedAmountLowThreshold =
+      options?.bufferedAmountLowThreshold ?? DC_BUFFERED_AMOUNT_LOW_THRESHOLD;
+    this.ephemeralSoftLimit = options?.ephemeralSoftLimit ?? DC_EPHEMERAL_SOFT_LIMIT;
+    this.reliableHighWaterMark = options?.reliableHighWaterMark ?? DC_RELIABLE_HIGH_WATER_MARK;
+    this.reliableQueueHardLimit = options?.reliableQueueHardLimit ?? DC_RELIABLE_QUEUE_HARD_LIMIT;
+    this.stallTimeoutMs = options?.stallTimeoutMs ?? DC_STALL_TIMEOUT_MS;
+    this.fallbackPollMs = options?.fallbackPollMs ?? DC_FALLBACK_POLL_MS;
+    this.onOverflow = options?.onOverflow;
+  }
+
+  private readonly handleBufferedAmountLow = (): void => {
+    this.flush();
+  };
+
+  public attachReliableChannel(dc: RTCDataChannel): void {
+    this.detachReliableChannel();
+    this.reliableDc = dc;
+    try {
+      dc.bufferedAmountLowThreshold = this.bufferedAmountLowThreshold;
+    } catch {
+      // ignore in minimal mock/WebView implementations
+    }
+    try {
+      dc.onbufferedamountlow = this.handleBufferedAmountLow;
+    } catch {
+      // ignore in minimal mocks
+    }
+    try {
+      if (typeof dc.addEventListener === 'function') {
+        dc.addEventListener('bufferedamountlow', this.handleBufferedAmountLow);
+        this.reliableHasEventListener = true;
+      }
+    } catch {
+      this.reliableHasEventListener = false;
+    }
+  }
+
+  public detachReliableChannel(): void {
+    const dc = this.reliableDc;
+    if (!dc) return;
+    this.reliableDc = null;
+    try {
+      if (dc.onbufferedamountlow === this.handleBufferedAmountLow) {
+        dc.onbufferedamountlow = null;
+      }
+    } catch {
+      // ignore
+    }
+    if (this.reliableHasEventListener) {
+      this.reliableHasEventListener = false;
+      try {
+        if (typeof dc.removeEventListener === 'function') {
+          dc.removeEventListener('bufferedamountlow', this.handleBufferedAmountLow);
+        }
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  public attachEphemeralChannel(dc: RTCDataChannel): void {
+    this.ephemeralDc = dc;
+  }
+
+  public detachEphemeralChannel(): void {
+    this.ephemeralDc = null;
+  }
+
+  public hasOpenEphemeralChannel(): boolean {
+    return this.ephemeralDc !== null && this.ephemeralDc.readyState === 'open';
+  }
+
+  public getQueuedBytes(): number {
+    return this.queuedBytes;
+  }
+
+  public getQueuedFrameCount(): number {
+    return Math.max(0, this.queue.length - this.queueHead);
+  }
+
+  public getDroppedEphemeralCount(): number {
+    return this.droppedEphemeralCount;
+  }
+
+  public getTotalBufferedAmount(): number {
+    const dcBuffered =
+      this.reliableDc && this.reliableDc.readyState === 'open'
+        ? this.reliableDc.bufferedAmount || 0
+        : 0;
+    return dcBuffered + this.queuedBytes;
+  }
+
+  public sendFrames(frames: readonly Uint8Array[], ephemeral: boolean = false): boolean {
+    return ephemeral ? this.sendEphemeralFrames(frames) : this.sendReliableFrames(frames);
+  }
+
+  /**
+   * Sends loss-tolerant low-latency frames (cursors, follow-camera).
+   * Uses the unordered ephemeral channel when open (single-frame payloads), falling back
+   * to the reliable channel when no ephemeral channel is available. Drops immediately
+   * if the selected channel's bufferedAmount exceeds the soft threshold or reliable queue is backed up.
+   */
+  public sendEphemeralFrames(frames: readonly Uint8Array[]): boolean {
+    if (frames.length === 0) return true;
+
+    const eph = this.ephemeralDc;
+    if (eph && eph.readyState === 'open' && frames.length === 1) {
+      if ((eph.bufferedAmount || 0) > this.ephemeralSoftLimit) {
+        this.droppedEphemeralCount += 1;
+        return false;
+      }
+      try {
+        eph.send(frames[0] as unknown as ArrayBuffer);
+        return true;
+      } catch {
+        this.droppedEphemeralCount += 1;
+        return false;
+      }
+    }
+
+    // Fallback to reliable channel (single-channel peer or closed ephemeral channel)
+    const rel = this.reliableDc;
+    if (!rel || rel.readyState !== 'open') {
+      this.droppedEphemeralCount += 1;
+      return false;
+    }
+    if (this.queuedBytes > 0 || (rel.bufferedAmount || 0) > this.ephemeralSoftLimit) {
+      this.droppedEphemeralCount += 1;
+      return false;
+    }
+    try {
+      for (let i = 0; i < frames.length; i++) {
+        if ((rel.bufferedAmount || 0) > this.ephemeralSoftLimit) {
+          this.droppedEphemeralCount += 1;
+          return false;
+        }
+        rel.send(frames[i] as unknown as ArrayBuffer);
+      }
+      return true;
+    } catch {
+      this.droppedEphemeralCount += 1;
+      return false;
+    }
+  }
+
+  /**
+   * Sends authoritative reliable frames in strict FIFO order.
+   * Writes directly when below the high-water mark, otherwise enqueues and drains via
+   * bufferedamountlow (plus a safe timer fallback) with zero silent drops.
+   */
+  public sendReliableFrames(frames: readonly Uint8Array[]): boolean {
+    const dc = this.reliableDc;
+    if (!dc || dc.readyState !== 'open') return false;
+    if (frames.length === 0) return true;
+
+    let startIdx = 0;
+    if (this.queueHead >= this.queue.length) {
+      while (startIdx < frames.length) {
+        if ((dc.bufferedAmount || 0) >= this.reliableHighWaterMark) {
+          break;
+        }
+        try {
+          dc.send(frames[startIdx] as unknown as ArrayBuffer);
+          startIdx += 1;
+        } catch {
+          if (dc.readyState !== 'open') return false;
+          break;
+        }
+      }
+      if (startIdx >= frames.length) {
+        this.stallStartedAt = null;
+        return true;
+      }
+    }
+
+    let remainingBytes = 0;
+    for (let i = startIdx; i < frames.length; i++) {
+      remainingBytes += frames[i].byteLength;
+    }
+
+    if (this.queuedBytes + remainingBytes > this.reliableQueueHardLimit) {
+      this.clear();
+      this.onOverflow?.('Reliable DataChannel outbound queue exceeded safety ceiling');
+      return false;
+    }
+
+    for (let i = startIdx; i < frames.length; i++) {
+      this.queue.push(frames[i]);
+    }
+    this.queuedBytes += remainingBytes;
+
+    if (this.stallStartedAt === null) {
+      this.stallStartedAt = Date.now();
+    }
+
+    if (startIdx === 0 && (dc.bufferedAmount || 0) < this.reliableHighWaterMark) {
+      this.flush();
+    } else {
+      this.scheduleFallbackDrain();
+    }
+    return true;
+  }
+
+  public flush(): void {
+    const dc = this.reliableDc;
+    if (!dc || dc.readyState !== 'open') {
+      return;
+    }
+
+    let sentAny = false;
+    while (this.queueHead < this.queue.length) {
+      if ((dc.bufferedAmount || 0) >= this.reliableHighWaterMark) {
+        break;
+      }
+      const frame = this.queue[this.queueHead];
+      try {
+        dc.send(frame as unknown as ArrayBuffer);
+      } catch {
+        if (dc.readyState !== 'open') {
+          return;
+        }
+        break;
+      }
+      this.queue[this.queueHead] = undefined as unknown as Uint8Array;
+      this.queueHead += 1;
+      this.queuedBytes = Math.max(0, this.queuedBytes - frame.byteLength);
+      sentAny = true;
+    }
+
+    if (this.queueHead >= this.queue.length) {
+      this.queue.length = 0;
+      this.queueHead = 0;
+      this.queuedBytes = 0;
+      this.stallStartedAt = null;
+      this.clearDrainTimer();
+      return;
+    }
+
+    if (this.queueHead >= 64 && this.queueHead * 2 >= this.queue.length) {
+      this.queue = this.queue.slice(this.queueHead);
+      this.queueHead = 0;
+    }
+
+    const now = Date.now();
+    if (sentAny) {
+      this.stallStartedAt = null;
+    } else if (this.stallStartedAt === null) {
+      this.stallStartedAt = now;
+    } else if (now - this.stallStartedAt >= this.stallTimeoutMs) {
+      this.clear();
+      this.onOverflow?.('Reliable DataChannel outbound queue stalled');
+      return;
+    }
+
+    this.scheduleFallbackDrain();
+  }
+
+  private scheduleFallbackDrain(): void {
+    if (this.drainTimer !== null) return;
+    this.drainTimer = setTimeout(() => {
+      this.drainTimer = null;
+      this.flush();
+    }, this.fallbackPollMs);
+  }
+
+  private clearDrainTimer(): void {
+    if (this.drainTimer !== null) {
+      clearTimeout(this.drainTimer);
+      this.drainTimer = null;
+    }
+  }
+
+  public clear(): void {
+    this.clearDrainTimer();
+    this.queue.length = 0;
+    this.queueHead = 0;
+    this.queuedBytes = 0;
+    this.stallStartedAt = null;
+  }
+
+  public dispose(): void {
+    this.clear();
+    this.detachReliableChannel();
+    this.detachEphemeralChannel();
+  }
 }

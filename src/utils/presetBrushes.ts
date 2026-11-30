@@ -35,6 +35,7 @@ import {
   generatePainterlyChalkGrainTexture,
   generateNaturalTipByProfile,
   getSurfaceTextureDataUrl,
+  getSurfaceTextureGradField,
 } from './proceduralBrushTips';
 
 import {
@@ -2130,6 +2131,9 @@ export function prewarmBuiltinBrushAssets(): void {
     if (def.paperTextureGenerator) {
       const url = def.paperTextureGenerator();
       if (url) getPreloadedBuiltinTipImage(url);
+    }
+    if (def.settings.surfaceTextureId) {
+      getSurfaceTextureGradField(def.settings.surfaceTextureId);
     }
   }
 }

@@ -12,8 +12,9 @@ import { CanvasNavigationHandle } from '../../hooks/useCanvasNavigation';
 import { screenToCanvas } from '../../utils/canvasUtils';
 import { resolvePointerModifierAction } from '../../utils/shortcutManager';
 import { shouldSuppressDomPointerEvent } from '../../utils/nativeTabletInput';
+import { isWorkspaceInteractionActive } from '../../utils/workspacePointerGuard';
 import { artworkTimeTracker } from '../../utils/artworkTimeTracker';
-import { toolStoreActions, useToolStore, useUiStore } from '../../stores';
+import { toolStoreActions, uiStoreActions, useToolStore, useUiStore } from '../../stores';
 import { extractCoalescedEvents, extractPredictedEvents } from './types';
 
 export interface UseCanvasPointerHandlersParams {
@@ -39,7 +40,7 @@ export interface UseCanvasPointerHandlersParams {
   onStartPan: (e: React.PointerEvent) => void;
   onStartRotate: (e: React.PointerEvent) => void;
   onStartZoomDrag?: (e: React.PointerEvent) => void;
-  onSampleColor?: (pt: { x: number; y: number }) => void;
+  onSampleColor?: (pt: { x: number; y: number }, commit?: boolean) => void;
   onUndo?: () => void;
   onSwapColors?: () => void;
   onPointerDown: (e: React.PointerEvent<HTMLElement>, coalesced?: PointerEvent[]) => void;
@@ -117,7 +118,10 @@ export function useCanvasPointerHandlers({
     e.preventDefault();
     e.stopPropagation();
 
-    const sampleAtClient = (clientX: number, clientY: number) => {
+    let lastClientX = e.clientX;
+    let lastClientY = e.clientY;
+
+    const sampleAtClient = (clientX: number, clientY: number, commit: boolean) => {
       const vp = viewportRef.current;
       if (!vp) return;
       const rect = vp.getBoundingClientRect();
@@ -135,15 +139,20 @@ export function useCanvasPointerHandlers({
         cam.flipX,
         cam.flipY
       );
-      onSampleColor(pt);
+      onSampleColor(pt, commit);
     };
 
-    sampleAtClient(e.clientX, e.clientY);
+    sampleAtClient(lastClientX, lastClientY, false);
 
     const handleMove = (ev: PointerEvent) => {
-      sampleAtClient(ev.clientX, ev.clientY);
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      sampleAtClient(lastClientX, lastClientY, false);
     };
-    const handleUp = () => {
+    const handleUp = (ev: PointerEvent) => {
+      lastClientX = ev.clientX;
+      lastClientY = ev.clientY;
+      sampleAtClient(lastClientX, lastClientY, true);
       window.removeEventListener('pointermove', handleMove);
       window.removeEventListener('pointerup', handleUp);
       window.removeEventListener('pointercancel', handleUp);
@@ -244,7 +253,7 @@ export function useCanvasPointerHandlers({
 
   // Viewport background pointer down (fallback if an unstopped event bubbles past interaction surface)
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (e.defaultPrevented) return;
+    if (e.defaultPrevented || isWorkspaceInteractionActive()) return;
     releaseExternalFocus();
     if (quickPalettePos) setQuickPalettePos(null);
 
@@ -269,6 +278,7 @@ export function useCanvasPointerHandlers({
   // Canvas pointer down: resolve Modifier Key Settings first, otherwise dispatch drawing/tool stroke
   // Works uniformly across both the paper area and the surrounding viewport pasteboard (CSP-style).
   const handleCanvasPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (isWorkspaceInteractionActive()) return;
     releaseExternalFocus();
     if (quickPalettePos) setQuickPalettePos(null);
 
@@ -322,10 +332,12 @@ export function useCanvasPointerHandlers({
       (e.nativeEvent as any).coalescedEvents = coalesced;
     }
     artworkTimeTracker.recordArtworkAction();
+    uiStoreActions.setIsDrawing(true);
     onPointerDown(e, coalesced);
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLElement>) => {
+    if (isWorkspaceInteractionActive()) return;
     if (
       (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
       shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)
@@ -351,6 +363,7 @@ export function useCanvasPointerHandlers({
       )
     ) {
       onPointerUp(e);
+      uiStoreActions.setIsDrawing(false);
     }
     try {
       const target = e.currentTarget as HTMLElement | null;

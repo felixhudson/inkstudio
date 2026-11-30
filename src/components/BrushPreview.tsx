@@ -15,8 +15,32 @@ interface BrushPreviewProps {
   width?: number;
   height?: number;
   isLiveCard?: boolean;
+  lazy?: boolean;
   customTipImage?: HTMLImageElement;
   customTipAngle?: number;
+}
+
+function resolveCanvasStrokeColor(
+  rawColor: string | undefined,
+  el: HTMLElement | null
+): string {
+  if (!rawColor || rawColor === 'currentColor') {
+    if (el && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+      const computed = window.getComputedStyle(el).color;
+      if (computed) return computed;
+    }
+    return '#e5e5e5';
+  }
+  const trimmed = rawColor.trim();
+  const varMatch = trimmed.match(/^var\(\s*(--[^,\s)]+)/);
+  if (varMatch && typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const target = el ?? (typeof document !== 'undefined' ? document.documentElement : null);
+    if (target) {
+      const resolved = window.getComputedStyle(target).getPropertyValue(varMatch[1]).trim();
+      if (resolved) return resolved;
+    }
+  }
+  return trimmed;
 }
 
 function resolveCachedSubTips(
@@ -37,13 +61,14 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
   preset = DEFAULT_BRUSH_PRESET_ID,
   settings,
   tool = 'brush',
-  strokeColor = '#ffffff',
+  strokeColor = 'currentColor',
   secondaryColor,
   backgroundColor = 'transparent',
   className = '',
   width: fixedWidth,
   height: fixedHeight = 34,
   isLiveCard = false,
+  lazy = false,
   customTipImage,
   customTipAngle,
 }) => {
@@ -52,6 +77,9 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
   const [measuredWidth, setMeasuredWidth] = useState<number>(fixedWidth || 140);
   const rafIdRef = useRef<number | null>(null);
   const [assetLoadRevision, setAssetLoadRevision] = useState<number>(0);
+  const [isVisible, setIsVisible] = useState<boolean>(
+    () => !lazy || typeof IntersectionObserver === 'undefined'
+  );
 
   const tipUrl =
     customTipImage?.src ||
@@ -166,6 +194,32 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
     settings?.dualBrushConfig?.subTips,
   ]);
 
+  // Lazy visibility observer so large brush libraries render strokes on demand
+  useEffect(() => {
+    if (!lazy || isVisible) return;
+    if (typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+    const container = containerRef.current;
+    if (!container) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          if (entry.isIntersecting) {
+            setIsVisible(true);
+            observer.disconnect();
+            break;
+          }
+        }
+      },
+      { rootMargin: '140px 0px' }
+    );
+    observer.observe(container);
+    return () => observer.disconnect();
+  }, [lazy, isVisible]);
+
   // ResizeObserver for auto-responsive width when fixedWidth is not supplied
   useEffect(() => {
     if (fixedWidth) {
@@ -174,7 +228,7 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
     }
 
     const container = containerRef.current;
-    if (!container) return;
+    if (!container || typeof ResizeObserver === 'undefined') return;
 
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -191,15 +245,16 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
 
   // Render stroke preview through the full unified renderCompleteStroke pipeline
   useEffect(() => {
+    if (!isVisible) return;
     const canvas = canvasRef.current;
     if (!canvas || measuredWidth <= 0 || fixedHeight <= 0) return;
+    if (typeof canvas.getContext !== 'function') return;
 
-    if (rafIdRef.current !== null) {
-      cancelAnimationFrame(rafIdRef.current);
-    }
-
-    rafIdRef.current = requestAnimationFrame(() => {
-      rafIdRef.current = null;
+    const performRender = () => {
+      const resolvedStrokeColor = resolveCanvasStrokeColor(strokeColor, containerRef.current);
+      const resolvedSecondaryColor = secondaryColor
+        ? resolveCanvasStrokeColor(secondaryColor, containerRef.current)
+        : settings?.secondaryColor;
 
       const resolvedDualTipImg =
         internalDualTipImage || settings?.dualTipImage || settings?.dualBrushConfig?.tipImage;
@@ -259,8 +314,8 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
         useTilt: settings?.useTilt,
         tiltScale: settings?.tiltScale,
         useVelocity: settings?.useVelocity,
-        color: strokeColor,
-        secondaryColor: secondaryColor ?? settings?.secondaryColor,
+        color: resolvedStrokeColor,
+        secondaryColor: resolvedSecondaryColor,
         backgroundColor,
         tool,
         customTipDataUrl: settings?.customTipDataUrl,
@@ -326,15 +381,28 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
       };
 
       renderBrushStrokePreview(canvas, measuredWidth, fixedHeight, opts, isLiveCard);
-    });
+    };
+
+    if (typeof requestAnimationFrame === 'function') {
+      if (rafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
+        cancelAnimationFrame(rafIdRef.current);
+      }
+      rafIdRef.current = requestAnimationFrame(() => {
+        rafIdRef.current = null;
+        performRender();
+      });
+    } else {
+      performRender();
+    }
 
     return () => {
-      if (rafIdRef.current !== null) {
+      if (rafIdRef.current !== null && typeof cancelAnimationFrame === 'function') {
         cancelAnimationFrame(rafIdRef.current);
         rafIdRef.current = null;
       }
     };
   }, [
+    isVisible,
     preset,
     settings,
     customTipImage,

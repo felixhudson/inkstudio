@@ -1,5 +1,7 @@
 import React, { useState, useRef, useCallback } from 'react';
 import { ToolType, BrushSettings, FillSettings, LiquifySettings, RetouchSettings } from '../types/editor';
+import { useUiStore, useWorkspaceStore } from '../stores';
+import { clampNumber } from './ui/sliderMath';
 
 interface FloatingBrushPillProps {
   tool: ToolType;
@@ -18,18 +20,31 @@ interface FloatingBrushPillProps {
 
 const MIN_BRUSH_SIZE = 0.5;
 const MAX_BRUSH_SIZE = 250;
+const FINE_PRECISION_SCALE = 0.1;
 
 function sizeToRatio(size: number, min: number, max: number): number {
-  const clamped = Math.max(min, Math.min(max, size));
+  const clamped = clampNumber(size, min, max);
   return Math.sqrt((clamped - min) / (max - min));
 }
 
 function ratioToSize(ratio: number, min: number, max: number): number {
-  const r = Math.max(0, Math.min(1, ratio));
+  const r = clampNumber(ratio, 0, 1);
   const raw = min + r * r * (max - min);
   if (raw < 10) return Math.round(raw * 2) / 2;
   return Math.round(raw);
 }
+
+const VerticalSizeRampSvg: React.FC<{ fillColor: string }> = React.memo(({ fillColor }) => (
+  <svg
+    viewBox="0 0 16 100"
+    preserveAspectRatio="none"
+    aria-hidden="true"
+    className="w-full h-full block pointer-events-none"
+  >
+    <path d="M 7.3 100 L 1.8 0 L 14.2 0 L 8.7 100 Z" fill={fillColor} />
+  </svg>
+));
+VerticalSizeRampSvg.displayName = 'VerticalSizeRampSvg';
 
 export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
   tool,
@@ -45,10 +60,28 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
   onSwapColors,
   zoom = 1,
 }) => {
+  const sliderStyle = useUiStore((s) => s.appSettings.appearance.sliderStyle);
+  const leftHandedMode = useWorkspaceStore((s) => s.leftHandedMode);
+  const isTrackMode = sliderStyle === 'track';
+
   const [activeDrag, setActiveDrag] = useState<'size' | 'opacity' | null>(null);
   const [hoveredTrack, setHoveredTrack] = useState<'size' | 'opacity' | null>(null);
   const sizeTrackRef = useRef<HTMLDivElement>(null);
   const opacityTrackRef = useRef<HTMLDivElement>(null);
+
+  const dragRef = useRef<{
+    kind: 'size' | 'opacity' | null;
+    pointerId: number | null;
+    height: number;
+    lastClientY: number;
+    ratio: number;
+  }>({
+    kind: null,
+    pointerId: null,
+    height: 112,
+    lastClientY: 0,
+    ratio: 0,
+  });
 
   const isLiquify = tool === 'liquify';
   const isRetouch = tool === 'retouch';
@@ -56,6 +89,7 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
   const usesStrength = isLiquify || isRetouch;
   const minSize = isLiquify ? 5 : isRetouch || isPaintUnfilled ? 2 : MIN_BRUSH_SIZE;
   const maxSize = isLiquify ? 500 : isRetouch || isPaintUnfilled ? 300 : MAX_BRUSH_SIZE;
+  const defaultSize = isLiquify ? 80 : isRetouch ? 40 : isPaintUnfilled ? 24 : 12;
 
   const currentSize = isLiquify
     ? (liquifySettings?.size ?? 80)
@@ -73,114 +107,295 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
         : (brushSettings.opacity ?? 1);
 
   const sizeRatio = sizeToRatio(currentSize, minSize, maxSize);
-  const opacityRatio = Math.max(0.01, Math.min(1, currentOpacity));
+  const opacityRatio = clampNumber(currentOpacity, 0.01, 1);
 
-  const updateSizeFromPointer = useCallback(
-    (clientY: number) => {
-      const el = sizeTrackRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const ratio = 1 - (clientY - rect.top) / rect.height;
-      const nextSize = ratioToSize(ratio, minSize, maxSize);
+  const applySizeValue = useCallback(
+    (nextSize: number) => {
+      const clamped = clampNumber(nextSize, minSize, maxSize);
       if (isLiquify) {
-        onUpdateLiquifySettings?.({ size: nextSize });
+        onUpdateLiquifySettings?.({ size: Math.round(clamped) });
       } else if (isRetouch) {
-        onUpdateRetouchSettings?.({ size: Math.round(nextSize) });
+        onUpdateRetouchSettings?.({ size: Math.round(clamped) });
       } else if (isPaintUnfilled) {
-        onUpdateFillSettings?.({ brushSize: Math.round(nextSize) });
+        onUpdateFillSettings?.({ brushSize: Math.round(clamped) });
       } else {
-        onUpdateBrushSettings({ size: nextSize });
+        onUpdateBrushSettings({ size: clamped });
       }
     },
-    [isLiquify, isRetouch, isPaintUnfilled, maxSize, minSize, onUpdateBrushSettings, onUpdateFillSettings, onUpdateLiquifySettings, onUpdateRetouchSettings]
+    [
+      isLiquify,
+      isRetouch,
+      isPaintUnfilled,
+      maxSize,
+      minSize,
+      onUpdateBrushSettings,
+      onUpdateFillSettings,
+      onUpdateLiquifySettings,
+      onUpdateRetouchSettings,
+    ]
   );
 
-  const updateOpacityFromPointer = useCallback(
-    (clientY: number) => {
-      const el = opacityTrackRef.current;
-      if (!el) return;
-      const rect = el.getBoundingClientRect();
-      const ratio = Math.max(0.01, Math.min(1, 1 - (clientY - rect.top) / rect.height));
+  const applyOpacityRatio = useCallback(
+    (nextRatio: number) => {
+      const clamped = clampNumber(nextRatio, 0.01, 1);
       if (isLiquify) {
-        onUpdateLiquifySettings?.({ strength: Math.round(ratio * 100) });
+        onUpdateLiquifySettings?.({ strength: Math.round(clamped * 100) });
       } else if (isRetouch) {
-        onUpdateRetouchSettings?.({ strength: Math.round(ratio * 100) });
+        onUpdateRetouchSettings?.({ strength: Math.round(clamped * 100) });
       } else if (isPaintUnfilled) {
-        onUpdateFillSettings?.({ opacity: Math.round(ratio * 100) / 100 });
+        onUpdateFillSettings?.({ opacity: Math.round(clamped * 100) / 100 });
       } else {
-        onUpdateBrushSettings({ opacity: Math.round(ratio * 100) / 100 });
+        onUpdateBrushSettings({ opacity: Math.round(clamped * 100) / 100 });
       }
     },
-    [isLiquify, isRetouch, isPaintUnfilled, onUpdateBrushSettings, onUpdateFillSettings, onUpdateLiquifySettings, onUpdateRetouchSettings]
+    [
+      isLiquify,
+      isRetouch,
+      isPaintUnfilled,
+      onUpdateBrushSettings,
+      onUpdateFillSettings,
+      onUpdateLiquifySettings,
+      onUpdateRetouchSettings,
+    ]
+  );
+
+  const startVerticalDrag = useCallback(
+    (kind: 'size' | 'opacity', e: React.PointerEvent<HTMLDivElement>) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+
+      if (e.altKey) {
+        if (kind === 'size') applySizeValue(defaultSize);
+        else applyOpacityRatio(usesStrength ? 0.5 : 1);
+        return;
+      }
+
+      const el = kind === 'size' ? sizeTrackRef.current : opacityTrackRef.current;
+      const rect = el?.getBoundingClientRect();
+      const height = Math.max(1, rect?.height || 112);
+
+      let initialRatio = kind === 'size' ? sizeRatio : opacityRatio;
+      if (!e.shiftKey && rect) {
+        initialRatio = clampNumber(1 - (e.clientY - rect.top) / height, 0, 1);
+        if (kind === 'size') {
+          applySizeValue(ratioToSize(initialRatio, minSize, maxSize));
+        } else {
+          applyOpacityRatio(Math.max(0.01, initialRatio));
+        }
+      }
+
+      try {
+        e.currentTarget.setPointerCapture?.(e.pointerId);
+      } catch {
+        // Ignore in synthetic pointer events
+      }
+
+      dragRef.current = {
+        kind,
+        pointerId: e.pointerId,
+        height,
+        lastClientY: e.clientY,
+        ratio: initialRatio,
+      };
+      setActiveDrag(kind);
+    },
+    [
+      applyOpacityRatio,
+      applySizeValue,
+      defaultSize,
+      maxSize,
+      minSize,
+      opacityRatio,
+      sizeRatio,
+      usesStrength,
+    ]
+  );
+
+  const moveVerticalDrag = useCallback(
+    (kind: 'size' | 'opacity', e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (drag.kind !== kind) return;
+      const dy = drag.lastClientY - e.clientY;
+      drag.lastClientY = e.clientY;
+      if (dy === 0) return;
+
+      const scale = e.shiftKey ? FINE_PRECISION_SCALE : 1;
+      const nextRatio = clampNumber(drag.ratio + (dy / drag.height) * scale, 0, 1);
+      drag.ratio = nextRatio;
+
+      if (kind === 'size') {
+        applySizeValue(ratioToSize(nextRatio, minSize, maxSize));
+      } else {
+        applyOpacityRatio(Math.max(0.01, nextRatio));
+      }
+    },
+    [applyOpacityRatio, applySizeValue, maxSize, minSize]
+  );
+
+  const endVerticalDrag = useCallback(
+    (kind: 'size' | 'opacity', e: React.PointerEvent<HTMLDivElement>) => {
+      const drag = dragRef.current;
+      if (drag.kind !== kind) return;
+      const pid = drag.pointerId;
+      drag.kind = null;
+      drag.pointerId = null;
+      setActiveDrag(null);
+      if (pid !== null) {
+        try {
+          if (
+            typeof e.currentTarget.hasPointerCapture !== 'function' ||
+            e.currentTarget.hasPointerCapture(pid)
+          ) {
+            e.currentTarget.releasePointerCapture?.(pid);
+          }
+        } catch {
+          // Ignore in synthetic events
+        }
+      }
+    },
+    []
+  );
+
+  const handleSizeKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const step = currentSize < 10 ? 0.5 : 1;
+      const coarse = Math.max(step * 10, Math.round((maxSize - minSize) * 0.08));
+      let next: number | null = null;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowRight') next = currentSize + step;
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') next = currentSize - step;
+      else if (e.key === 'PageUp') next = currentSize + coarse;
+      else if (e.key === 'PageDown') next = currentSize - coarse;
+      else if (e.key === 'Home') next = minSize;
+      else if (e.key === 'End') next = maxSize;
+      if (next !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        applySizeValue(next);
+      }
+    },
+    [applySizeValue, currentSize, maxSize, minSize]
+  );
+
+  const handleOpacityKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const curPct = Math.round(opacityRatio * 100);
+      let nextPct: number | null = null;
+      if (e.key === 'ArrowUp' || e.key === 'ArrowRight') nextPct = curPct + 1;
+      else if (e.key === 'ArrowDown' || e.key === 'ArrowLeft') nextPct = curPct - 1;
+      else if (e.key === 'PageUp') nextPct = curPct + 10;
+      else if (e.key === 'PageDown') nextPct = curPct - 10;
+      else if (e.key === 'Home') nextPct = 1;
+      else if (e.key === 'End') nextPct = 100;
+      if (nextPct !== null) {
+        e.preventDefault();
+        e.stopPropagation();
+        applyOpacityRatio(clampNumber(nextPct, 1, 100) / 100);
+      }
+    },
+    [applyOpacityRatio, opacityRatio]
   );
 
   const showSizeHud = activeDrag === 'size' || hoveredTrack === 'size';
   const showOpacityHud = activeDrag === 'opacity' || hoveredTrack === 'opacity';
   const previewDiameter = Math.max(4, Math.min(220, currentSize * zoom));
+  const sizePct = sizeRatio * 100;
+  const opacityPct = opacityRatio * 100;
 
   return (
     <div
+      data-testid="floating-brush-pill"
+      data-anchor-side={leftHandedMode ? 'right' : 'left'}
       onPointerDown={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
-      className="absolute left-3 top-1/2 -translate-y-1/2 z-35 flex flex-col items-center py-3 px-1.5 w-7 rounded-full bg-[#202020]/95 backdrop-blur-sm shadow-[0_8px_28px_rgba(0,0,0,0.55)] select-none"
+      data-slider-mode={sliderStyle}
+      className={`absolute ${leftHandedMode ? 'right-3' : 'left-3'} top-1/2 -translate-y-1/2 z-35 flex flex-col items-center py-2 px-1 w-7 rounded-ui-lg bg-ui-floating border border-ui-default shadow-ui-floating select-none`}
     >
       {/* Top Vertical Slider: Brush Size */}
       <div
         ref={sizeTrackRef}
+        role="slider"
+        tabIndex={0}
+        aria-label="Brush Size"
+        aria-orientation="vertical"
+        aria-valuemin={minSize}
+        aria-valuemax={maxSize}
+        aria-valuenow={currentSize}
+        aria-valuetext={`${currentSize}px`}
         onPointerEnter={() => setHoveredTrack('size')}
         onPointerLeave={() => setHoveredTrack((prev) => (prev === 'size' ? null : prev))}
-        onPointerDown={(e) => {
-          e.preventDefault();
+        onPointerDown={(e) => startVerticalDrag('size', e)}
+        onPointerMove={(e) => moveVerticalDrag('size', e)}
+        onPointerUp={(e) => endVerticalDrag('size', e)}
+        onPointerCancel={(e) => endVerticalDrag('size', e)}
+        onDoubleClick={(e) => {
           e.stopPropagation();
-          e.currentTarget.setPointerCapture(e.pointerId);
-          setActiveDrag('size');
-          updateSizeFromPointer(e.clientY);
+          applySizeValue(defaultSize);
         }}
-        onPointerMove={(e) => {
-          if (activeDrag === 'size') {
-            updateSizeFromPointer(e.clientY);
-          }
-        }}
-        onPointerUp={(e) => {
-          if (activeDrag === 'size') {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-              e.currentTarget.releasePointerCapture(e.pointerId);
-            }
-            setActiveDrag(null);
-          }
-        }}
-        onPointerCancel={() => setActiveDrag(null)}
-        title={`Brush Size: ${currentSize}px`}
-        className="relative w-4 h-28 flex items-center justify-center cursor-ns-resize touch-none group"
+        onKeyDown={handleSizeKeyDown}
+        title={`Brush Size: ${currentSize}px (Drag · Shift for fine · Double-click to reset)`}
+        className="relative w-4 h-28 flex items-center justify-center cursor-ns-resize touch-none group focus:outline-none"
       >
-        <div className="w-1.5 h-full rounded-full bg-[#161616] group-hover:bg-[#2c2c2c] relative overflow-hidden transition-colors">
+        {isTrackMode ? (
+          <>
+            <div className="w-[3px] h-full rounded-full bg-ui-control-hover relative overflow-hidden">
+              <div
+                className="absolute bottom-0 left-0 right-0 rounded-full bg-ui-accent/75"
+                style={{ height: `${sizePct}%` }}
+              />
+            </div>
+            <div
+              className={`absolute left-1/2 -translate-x-1/2 w-[10px] h-[10px] rounded-full bg-ui-accent border border-ui-panel pointer-events-none ${
+                activeDrag === 'size'
+                  ? 'ring-2 ring-ui-focus/45'
+                  : 'group-focus-visible:ring-2 group-focus-visible:ring-ui-focus/55'
+              }`}
+              style={{ bottom: `calc(${sizePct}% - 5px)` }}
+            />
+          </>
+        ) : (
           <div
-            className="absolute bottom-0 left-0 right-0 rounded-full transition-[height] duration-75"
-            style={{
-              height: `${sizeRatio * 100}%`,
-              backgroundColor: 'var(--accent)',
-            }}
-          />
-        </div>
-        <div
-          className="absolute left-1/2 -translate-x-1/2 w-3 h-3 rounded-full shadow-sm pointer-events-none transition-transform group-hover:scale-110"
-          style={{
-            bottom: `calc(${sizeRatio * 100}% - 6px)`,
-            backgroundColor: 'var(--accent)',
-          }}
-        />
+            className={`w-3.5 h-full rounded-ui-sm bg-ui-input border relative overflow-hidden transition-colors ${
+              activeDrag === 'size'
+                ? 'border-ui-focus'
+                : 'border-ui-subtle group-hover:border-ui-default group-focus-visible:border-ui-focus'
+            }`}
+          >
+            <div className="absolute inset-0 opacity-65">
+              <VerticalSizeRampSvg fillColor="var(--ui-border-subtle)" />
+            </div>
+            <div
+              className="absolute inset-0"
+              style={{ clipPath: `inset(${100 - sizePct}% 0 0 0)` }}
+            >
+              <VerticalSizeRampSvg
+                fillColor={activeDrag === 'size' ? 'var(--ui-accent-hover)' : 'var(--ui-accent-subtle)'}
+              />
+            </div>
+            <div
+              className={`absolute left-[2px] right-[2px] h-[2px] -mb-[1px] rounded-[1px] bg-ui-accent transition-opacity ${
+                activeDrag === 'size' ? 'opacity-100' : 'opacity-80 group-hover:opacity-100'
+              }`}
+              style={{ bottom: `clamp(1px, ${sizePct}%, calc(100% - 1px))` }}
+            />
+          </div>
+        )}
 
         {showSizeHud && (
-          <div className="pointer-events-none absolute left-8 top-1/2 -translate-y-1/2 flex items-center gap-2.5">
-            <div className="px-2 py-1 rounded bg-[#202020] shadow-[0_4px_16px_rgba(0,0,0,0.6)] whitespace-nowrap flex items-center gap-1.5">
-              <span className="text-[10px] text-[#8a8a8a]">Size</span>
-              <span className="text-[11px] font-mono text-[#e5e5e5] font-medium">
+          <div
+            className={`pointer-events-none absolute ${
+              leftHandedMode ? 'right-8 flex-row-reverse' : 'left-8'
+            } top-1/2 -translate-y-1/2 flex items-center gap-2.5`}
+          >
+            <div className="px-2 py-1 rounded-ui-sm bg-ui-elevated border border-ui-default shadow-ui-floating whitespace-nowrap flex items-center gap-1.5">
+              <span className="text-[10px] text-ui-muted">Size</span>
+              <span className="text-[11px] font-ui-mono tabular-nums text-ui-primary font-medium">
                 {currentSize}px
               </span>
             </div>
             {activeDrag === 'size' && (
               <div
-                className="rounded-full border border-[#e5e5e5]/80 bg-[#e5e5e5]/10 shrink-0 shadow-[0_0_0_1px_rgba(0,0,0,0.6)]"
+                className="rounded-full border border-ui-primary/80 bg-ui-primary/10 shrink-0 ring-1 ring-ui-void/60"
                 style={{
                   width: `${previewDiameter}px`,
                   height: `${previewDiameter}px`,
@@ -191,69 +406,104 @@ export const FloatingBrushPill: React.FC<FloatingBrushPillProps> = React.memo(({
         )}
       </div>
 
-      {/* Center Active Color Dot / Quick Swap */}
+      {/* Center Active Color Swatch / Quick Swap */}
       <button
         type="button"
         onClick={onSwapColors}
         title="Active Color (Click to swap Primary/Secondary)"
-        className="my-2 w-3.5 h-3.5 rounded-full shrink-0 cursor-pointer transition-transform hover:scale-115 shadow-[0_0_0_1px_rgba(255,255,255,0.22)]"
+        aria-label="Swap Primary and Secondary Colors"
+        className="my-2 w-3.5 h-3.5 rounded-ui-xs shrink-0 cursor-pointer border border-ui-strong hover:border-ui-accent transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ui-focus"
         style={{ backgroundColor: primaryColor }}
       />
 
-      {/* Bottom Vertical Slider: Brush Opacity */}
+      {/* Bottom Vertical Slider: Brush Opacity / Strength */}
       <div
         ref={opacityTrackRef}
+        role="slider"
+        tabIndex={0}
+        aria-label={usesStrength ? 'Strength' : 'Opacity'}
+        aria-orientation="vertical"
+        aria-valuemin={1}
+        aria-valuemax={100}
+        aria-valuenow={Math.round(opacityPct)}
+        aria-valuetext={`${Math.round(opacityPct)}%`}
         onPointerEnter={() => setHoveredTrack('opacity')}
         onPointerLeave={() => setHoveredTrack((prev) => (prev === 'opacity' ? null : prev))}
-        onPointerDown={(e) => {
-          e.preventDefault();
+        onPointerDown={(e) => startVerticalDrag('opacity', e)}
+        onPointerMove={(e) => moveVerticalDrag('opacity', e)}
+        onPointerUp={(e) => endVerticalDrag('opacity', e)}
+        onPointerCancel={(e) => endVerticalDrag('opacity', e)}
+        onDoubleClick={(e) => {
           e.stopPropagation();
-          e.currentTarget.setPointerCapture(e.pointerId);
-          setActiveDrag('opacity');
-          updateOpacityFromPointer(e.clientY);
+          applyOpacityRatio(usesStrength ? 0.5 : 1);
         }}
-        onPointerMove={(e) => {
-          if (activeDrag === 'opacity') {
-            updateOpacityFromPointer(e.clientY);
-          }
-        }}
-        onPointerUp={(e) => {
-          if (activeDrag === 'opacity') {
-            if (e.currentTarget.hasPointerCapture(e.pointerId)) {
-              e.currentTarget.releasePointerCapture(e.pointerId);
-            }
-            setActiveDrag(null);
-          }
-        }}
-        onPointerCancel={() => setActiveDrag(null)}
-        title={`${usesStrength ? 'Strength' : 'Opacity'}: ${Math.round(opacityRatio * 100)}%`}
-        className="relative w-4 h-28 flex items-center justify-center cursor-ns-resize touch-none group"
+        onKeyDown={handleOpacityKeyDown}
+        title={`${usesStrength ? 'Strength' : 'Opacity'}: ${Math.round(opacityPct)}% (Drag · Shift for fine · Double-click to reset)`}
+        className="relative w-4 h-28 flex items-center justify-center cursor-ns-resize touch-none group focus:outline-none"
       >
-        <div className="w-1.5 h-full rounded-full bg-[#161616] group-hover:bg-[#2c2c2c] relative overflow-hidden transition-colors">
+        {isTrackMode ? (
+          <>
+            <div className="w-[4px] h-full rounded-full ui-checker-alpha border border-ui-subtle relative overflow-hidden">
+              <div
+                className="absolute inset-0"
+                style={{
+                  backgroundImage:
+                    'linear-gradient(0deg, transparent 0%, rgba(var(--ui-accent-rgb), 0.82) 100%)',
+                }}
+              />
+            </div>
+            <div
+              className={`absolute left-1/2 -translate-x-1/2 w-[10px] h-[10px] rounded-full bg-ui-accent border border-ui-panel pointer-events-none ${
+                activeDrag === 'opacity'
+                  ? 'ring-2 ring-ui-focus/45'
+                  : 'group-focus-visible:ring-2 group-focus-visible:ring-ui-focus/55'
+              }`}
+              style={{ bottom: `calc(${opacityPct}% - 5px)` }}
+            />
+          </>
+        ) : (
           <div
-            className="absolute bottom-0 left-0 right-0 rounded-full transition-[height] duration-75"
-            style={{
-              height: `${opacityRatio * 100}%`,
-              backgroundColor: 'var(--accent)',
-              opacity: 0.75,
-            }}
-          />
-        </div>
-        <div
-          className="absolute left-1/2 -translate-x-1/2 w-3 h-3 rounded-full shadow-sm pointer-events-none transition-transform group-hover:scale-110"
-          style={{
-            bottom: `calc(${opacityRatio * 100}% - 6px)`,
-            backgroundColor: 'var(--accent)',
-          }}
-        />
+            className={`w-3.5 h-full rounded-ui-sm ui-checker-alpha border relative overflow-hidden transition-colors ${
+              activeDrag === 'opacity'
+                ? 'border-ui-focus'
+                : 'border-ui-subtle group-hover:border-ui-default group-focus-visible:border-ui-focus'
+            }`}
+          >
+            <div
+              className="absolute inset-0"
+              style={{
+                backgroundImage:
+                  'linear-gradient(0deg, transparent 0%, rgba(var(--ui-accent-rgb), 0.34) 100%)',
+              }}
+            />
+            <div
+              className="absolute bottom-0 left-0 right-0"
+              style={{
+                height: `${opacityPct}%`,
+                backgroundColor:
+                  activeDrag === 'opacity' ? 'var(--ui-accent-hover)' : 'var(--ui-accent-subtle)',
+              }}
+            />
+            <div
+              className={`absolute left-[2px] right-[2px] h-[2px] -mb-[1px] rounded-[1px] bg-ui-accent transition-opacity ${
+                activeDrag === 'opacity' ? 'opacity-100' : 'opacity-80 group-hover:opacity-100'
+              }`}
+              style={{ bottom: `clamp(1px, ${opacityPct}%, calc(100% - 1px))` }}
+            />
+          </div>
+        )}
 
         {showOpacityHud && (
-          <div className="pointer-events-none absolute left-8 top-1/2 -translate-y-1/2 px-2 py-1 rounded bg-[#202020] shadow-[0_4px_16px_rgba(0,0,0,0.6)] whitespace-nowrap flex items-center gap-1.5">
-            <span className="text-[10px] text-[#8a8a8a]">
+          <div
+            className={`pointer-events-none absolute ${
+              leftHandedMode ? 'right-8' : 'left-8'
+            } top-1/2 -translate-y-1/2 px-2 py-1 rounded-ui-sm bg-ui-elevated border border-ui-default shadow-ui-floating whitespace-nowrap flex items-center gap-1.5`}
+          >
+            <span className="text-[10px] text-ui-muted">
               {usesStrength ? 'Strength' : 'Opacity'}
             </span>
-            <span className="text-[11px] font-mono text-[#e5e5e5] font-medium">
-              {Math.round(opacityRatio * 100)}%
+            <span className="text-[11px] font-ui-mono tabular-nums text-ui-primary font-medium">
+              {Math.round(opacityPct)}%
             </span>
           </div>
         )}

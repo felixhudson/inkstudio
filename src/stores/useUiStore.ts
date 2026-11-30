@@ -1,20 +1,35 @@
 import {
   AppSettings,
+  ModernAccentColor,
   loadAppSettings,
   reconcileAppearanceSettings,
   saveAppSettings,
 } from '../types/settings';
-import { AppearanceConfig, sanitizeAppearanceConfig } from '../types/appearance';
+import {
+  AccentPigmentId,
+  AppearanceConfig,
+  sanitizeAppearanceConfig,
+} from '../types/appearance';
 import { FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/tonalEngine';
 import type { TileSnapshotEntry } from '../utils/tileEngine';
 import { performanceManager } from '../utils/performanceManager';
-import { applyInterfaceScale } from '../utils/interfaceScale';
+import { applyInterfaceScale, clampInterfaceScale } from '../utils/interfaceScale';
 import { applyAppearanceToDocument } from '../utils/themeEngine';
 import { safeLocalStorageSetItem, setStorageQuotaNotifier } from '../utils/safeStorage';
 import { createStore } from './createStore';
 import { useUpdaterStore } from './useUpdaterStore';
+
+const PIGMENT_TO_LEGACY_ACCENT: Record<AccentPigmentId, ModernAccentColor> = {
+  neutral: 'neutral',
+  vermilion: 'burgundy',
+  prussian: 'blue',
+  matcha: 'green',
+  ochre: 'orange',
+  plum: 'purple',
+  custom: 'custom',
+};
 
 export type AppDialogVariant = 'confirm' | 'danger' | 'alert';
 
@@ -116,10 +131,11 @@ export interface UiStoreState {
   initial3DFile: File | null;
   appSettings: AppSettings;
 
-  // Modals
+  // Modals & Live Drawers
   isNewCanvasModalOpen: boolean;
   isResizeCanvasModalOpen: boolean;
   isSettingsModalOpen: boolean;
+  isAppearanceStudioOpen: boolean;
   isAboutModalOpen: boolean;
   isToneModalOpen: boolean;
   isMangaEffectsModalOpen: boolean;
@@ -136,6 +152,7 @@ export interface UiStoreState {
   appDialog: AppDialogState;
 
   // Transient feedback
+  isDrawing: boolean;
   isLoadingFile: boolean;
   loadingStatus: string;
   toastMessage: string | null;
@@ -188,6 +205,7 @@ const createInitialUiState = (): UiStoreState => {
     isNewCanvasModalOpen: false,
     isResizeCanvasModalOpen: false,
     isSettingsModalOpen: false,
+    isAppearanceStudioOpen: false,
     isAboutModalOpen: false,
     isToneModalOpen: false,
     isMangaEffectsModalOpen: false,
@@ -203,6 +221,7 @@ const createInitialUiState = (): UiStoreState => {
     appClosePrompt: { ...INITIAL_APP_CLOSE_PROMPT_STATE },
     appDialog: { ...INITIAL_APP_DIALOG_STATE },
 
+    isDrawing: false,
     isLoadingFile: false,
     loadingStatus: '',
     toastMessage: null,
@@ -285,15 +304,20 @@ export const uiStoreActions = {
     saveAppSettings(reconciled);
   },
 
-  updateAppearance(patch: Partial<AppearanceConfig>): void {
+  updateAppearance(
+    patch: Partial<AppearanceConfig>,
+    options: { persist?: boolean } = {}
+  ): void {
     const prevSettings = useUiStore.getState().appSettings;
     const nextAppearance = sanitizeAppearanceConfig({
       ...prevSettings.appearance,
       ...patch,
     });
+    const nextModernAccent = PIGMENT_TO_LEGACY_ACCENT[nextAppearance.accent] ?? 'neutral';
     const nextSettings: AppSettings = {
       ...prevSettings,
       appearance: nextAppearance,
+      modernAccent: nextModernAccent,
       modernCustomColor:
         nextAppearance.accent === 'custom'
           ? nextAppearance.customAccentHex
@@ -301,10 +325,52 @@ export const uiStoreActions = {
     };
     applyAppearanceToDocument(nextAppearance, {
       themePreset: nextSettings.themePreset,
-      legacyAccent: nextSettings.modernAccent,
+      legacyAccent: nextAppearance.accent,
     });
     useUiStore.setState({ appSettings: nextSettings });
-    saveAppSettings(nextSettings);
+    if (options.persist !== false) {
+      saveAppSettings(nextSettings);
+    }
+  },
+
+  replaceAppearance(
+    nextConfig: AppearanceConfig,
+    options: { persist?: boolean } = {}
+  ): void {
+    const prevSettings = useUiStore.getState().appSettings;
+    const nextAppearance = sanitizeAppearanceConfig(nextConfig);
+    const nextModernAccent = PIGMENT_TO_LEGACY_ACCENT[nextAppearance.accent] ?? 'neutral';
+    const nextSettings: AppSettings = {
+      ...prevSettings,
+      appearance: nextAppearance,
+      modernAccent: nextModernAccent,
+      modernCustomColor:
+        nextAppearance.accent === 'custom'
+          ? nextAppearance.customAccentHex
+          : prevSettings.modernCustomColor,
+    };
+    applyAppearanceToDocument(nextAppearance, {
+      themePreset: nextSettings.themePreset,
+      legacyAccent: nextAppearance.accent,
+    });
+    useUiStore.setState({ appSettings: nextSettings });
+    if (options.persist !== false) {
+      saveAppSettings(nextSettings);
+    }
+  },
+
+  updateInterfaceScale(scale: number, options: { persist?: boolean } = {}): void {
+    const prevSettings = useUiStore.getState().appSettings;
+    const clamped = clampInterfaceScale(scale);
+    const nextSettings: AppSettings = {
+      ...prevSettings,
+      interfaceScale: clamped,
+    };
+    void applyInterfaceScale(clamped);
+    useUiStore.setState({ appSettings: nextSettings });
+    if (options.persist !== false) {
+      saveAppSettings(nextSettings);
+    }
   },
 
   setNewCanvasModalOpen(open: boolean): void {
@@ -317,6 +383,23 @@ export const uiStoreActions = {
 
   setSettingsModalOpen(open: boolean): void {
     useUiStore.setState({ isSettingsModalOpen: open });
+  },
+
+  setAppearanceStudioOpen(open: boolean): void {
+    useUiStore.setState((prev) => ({
+      isAppearanceStudioOpen: open,
+      isSettingsModalOpen: open ? false : prev.isSettingsModalOpen,
+    }));
+  },
+
+  toggleAppearanceStudio(): void {
+    useUiStore.setState((prev) => {
+      const nextOpen = !prev.isAppearanceStudioOpen;
+      return {
+        isAppearanceStudioOpen: nextOpen,
+        isSettingsModalOpen: nextOpen ? false : prev.isSettingsModalOpen,
+      };
+    });
   },
 
   setAboutModalOpen(open: boolean): void {
@@ -435,6 +518,11 @@ export const uiStoreActions = {
     pendingDialogResolve = null;
     useUiStore.setState({ appDialog: { ...INITIAL_APP_DIALOG_STATE } });
     resolver?.(confirmed);
+  },
+
+  setIsDrawing(active: boolean): void {
+    if (useUiStore.getState().isDrawing === active) return;
+    useUiStore.setState({ isDrawing: active });
   },
 
   setLoading(isLoadingFile: boolean, loadingStatus = ''): void {

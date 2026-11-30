@@ -2,6 +2,9 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   CHUNK_HEADER_BYTES,
   ChunkReassembler,
+  DC_BUFFERED_AMOUNT_LOW_THRESHOLD,
+  DC_EPHEMERAL_SOFT_LIMIT,
+  DC_RELIABLE_HIGH_WATER_MARK,
   DEFAULT_CHUNK_PAYLOAD_BYTES,
   ICollabTransport,
   encodeTransportFrames,
@@ -21,6 +24,11 @@ import {
 import {
   BINARY_MAGIC_0,
   BINARY_MAGIC_1,
+  CODE_BRUSH_ASSET_DATA,
+  CODE_BRUSH_ASSET_REQUEST,
+  CODE_CAMERA_SYNC,
+  CODE_CURSOR_MOVE,
+  CODE_TILE_DELTA,
   buildP2pShareUrl,
   multiplayerService,
   parseCollabTarget,
@@ -28,6 +36,8 @@ import {
 } from '../../services/multiplayerService';
 import {
   DEFAULT_WEBRTC_ICE_SERVERS,
+  WEBRTC_DATACHANNEL_LABEL,
+  WEBRTC_EPHEMERAL_DATACHANNEL_LABEL,
   WebRtcHostHub,
   buildIceServers,
 } from '../../services/webrtcHostHub';
@@ -807,12 +817,16 @@ describe('Binary & JSON Wire Compatibility over ICollabTransport & WebRTC Hub/Gu
 
     const sendText = (dc: FakeDataChannel, id: number, payload: object) => {
       for (const f of encodeTransportFrames('text', JSON.stringify(payload), id)) {
-        dc.onmessage?.({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) });
+        dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
       }
     };
     const sendBin = (dc: FakeDataChannel, id: number, bytes: Uint8Array) => {
       for (const f of encodeTransportFrames('binary', bytes, id)) {
-        dc.onmessage?.({ data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) });
+        dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
       }
     };
     const makeTileBin = (layerId: string, clientLamport: number): Uint8Array => {
@@ -879,5 +893,1207 @@ describe('Binary & JSON Wire Compatibility over ICollabTransport & WebRTC Hub/Gu
     }
 
     hub.close();
+  });
+});
+
+describe('WebRTC Production Parity: Dual Channels, Backpressure, Single-Encode, op_log & Snapshot Isolation', () => {
+  const origRTCPeerConnection = globalThis.RTCPeerConnection;
+
+  afterEach(() => {
+    multiplayerService.disconnect();
+    vi.useRealTimers();
+    if (origRTCPeerConnection === undefined) {
+      delete (globalThis as Record<string, unknown>).RTCPeerConnection;
+    } else {
+      globalThis.RTCPeerConnection = origRTCPeerConnection;
+    }
+  });
+
+  const makeCursorBin = (peerId: string, x = 12, y = 34): Uint8Array => {
+    const pid = new TextEncoder().encode(peerId);
+    const payloadSize = 2 + pid.length + 10;
+    const pkt = new Uint8Array(11 + payloadSize);
+    const v = new DataView(pkt.buffer);
+    pkt[0] = BINARY_MAGIC_0;
+    pkt[1] = BINARY_MAGIC_1;
+    pkt[2] = CODE_CURSOR_MOVE;
+    v.setUint32(3, 1, true);
+    v.setUint32(7, payloadSize, true);
+    v.setUint16(11, pid.length, true);
+    pkt.set(pid, 13);
+    v.setFloat32(13 + pid.length, x, true);
+    v.setFloat32(13 + pid.length + 4, y, true);
+    return pkt;
+  };
+
+  const makeCameraBin = (peerId: string, zoom = 1.5): Uint8Array => {
+    const pid = new TextEncoder().encode(peerId);
+    const payloadSize = 2 + pid.length + 21;
+    const pkt = new Uint8Array(11 + payloadSize);
+    const v = new DataView(pkt.buffer);
+    pkt[0] = BINARY_MAGIC_0;
+    pkt[1] = BINARY_MAGIC_1;
+    pkt[2] = CODE_CAMERA_SYNC;
+    v.setUint32(3, 1, true);
+    v.setUint32(7, payloadSize, true);
+    v.setUint16(11, pid.length, true);
+    pkt.set(pid, 13);
+    const off = 13 + pid.length;
+    v.setFloat32(off, 500, true);
+    v.setFloat32(off + 4, 400, true);
+    v.setFloat32(off + 8, zoom, true);
+    v.setFloat32(off + 12, 0, true);
+    v.setUint16(off + 16, 1280, true);
+    v.setUint16(off + 18, 720, true);
+    pkt[off + 20] = 0;
+    return pkt;
+  };
+
+  const makeFullTileBin = (
+    layerId: string,
+    tileX: number,
+    tileY: number,
+    tagByte: number,
+    extraBodyBytes = 16
+  ): Uint8Array => {
+    const lid = new TextEncoder().encode(layerId);
+    const tileBodyLen = 14 + extraBodyBytes;
+    const payloadLen = 2 + lid.length + tileBodyLen;
+    const pkt = new Uint8Array(11 + payloadLen);
+    const v = new DataView(pkt.buffer);
+    pkt[0] = BINARY_MAGIC_0;
+    pkt[1] = BINARY_MAGIC_1;
+    pkt[2] = CODE_TILE_DELTA;
+    v.setUint32(3, 1, true);
+    v.setUint32(7, payloadLen, true);
+    v.setUint16(11, lid.length, true);
+    pkt.set(lid, 13);
+    const tOff = 13 + lid.length;
+    v.setInt32(tOff, tileX, true);
+    v.setInt32(tOff + 4, tileY, true);
+    pkt[tOff + 8] = 4; // color-32bit
+    v.setUint32(tOff + 9, tagByte, true); // tile version / tag
+    pkt[tOff + 13] = 1; // raw codec
+    pkt.fill(tagByte & 0xff, tOff + 14);
+    return pkt;
+  };
+
+  const makeBrushAssetDataBin = (hash: string, mime: string, body: Uint8Array): Uint8Array => {
+    const hBytes = new TextEncoder().encode(hash);
+    const mBytes = new TextEncoder().encode(mime);
+    const payloadSize = 1 + hBytes.length + 1 + mBytes.length + body.byteLength;
+    const pkt = new Uint8Array(11 + payloadSize);
+    const v = new DataView(pkt.buffer);
+    pkt[0] = BINARY_MAGIC_0;
+    pkt[1] = BINARY_MAGIC_1;
+    pkt[2] = CODE_BRUSH_ASSET_DATA;
+    v.setUint32(3, 1, true);
+    v.setUint32(7, payloadSize, true);
+    let off = 11;
+    pkt[off++] = hBytes.length;
+    pkt.set(hBytes, off);
+    off += hBytes.length;
+    pkt[off++] = mBytes.length;
+    pkt.set(mBytes, off);
+    off += mBytes.length;
+    pkt.set(body, off);
+    return pkt;
+  };
+
+  const makeBrushAssetReqBin = (hash: string, senderId: string): Uint8Array => {
+    const json = new TextEncoder().encode(JSON.stringify({ hash, senderId }));
+    const pkt = new Uint8Array(11 + json.length);
+    const v = new DataView(pkt.buffer);
+    pkt[0] = BINARY_MAGIC_0;
+    pkt[1] = BINARY_MAGIC_1;
+    pkt[2] = CODE_BRUSH_ASSET_REQUEST;
+    v.setUint32(3, 1, true);
+    v.setUint32(7, json.length, true);
+    pkt.set(json, 11);
+    return pkt;
+  };
+
+  const decodeAllFrames = (frames: Array<Uint8Array | ArrayBuffer>) => {
+    const reassembler = new ChunkReassembler();
+    const out: Array<{ kind: 'text'; text: string } | { kind: 'binary'; data: ArrayBuffer }> = [];
+    for (const f of frames) {
+      const msg = reassembler.pushFrame(f);
+      if (msg) out.push(msg);
+    }
+    return out;
+  };
+
+  it('routes CURSOR_MOVE and CAMERA_SYNC over the unordered ephemeral channel while reliable tiles/layers stay ordered, with seamless fallback', async () => {
+    const roomHash = computeRoomTopicHash('INK-9101', 'DUAL12');
+    const signalingBus = new Set<{ peerId: string; cb: (env: SignalingEnvelope) => void }>();
+    const createMockSignaling = (peerId: string): ISignalingClient => ({
+      connect: vi.fn().mockResolvedValue(undefined),
+      send: (env) => {
+        const full: SignalingEnvelope = {
+          ...env,
+          v: 1,
+          roomHash,
+          mid: `m-${Math.random().toString(36).slice(2)}`,
+          ts: Date.now(),
+        };
+        queueMicrotask(() => {
+          for (const sub of signalingBus) {
+            if (sub.peerId === full.fromPeerId) continue;
+            if (full.toPeerId && full.toPeerId !== sub.peerId) continue;
+            sub.cb(full);
+          }
+        });
+      },
+      onMessage: (cb) => {
+        const entry = { peerId, cb };
+        signalingBus.add(entry);
+        return () => signalingBus.delete(entry);
+      },
+      onError: () => () => {},
+      close: vi.fn(),
+    });
+
+    class DualPairedDataChannel {
+      label: string;
+      ordered: boolean;
+      maxRetransmits?: number;
+      readyState: RTCDataChannelState = 'connecting';
+      binaryType: BinaryType = 'arraybuffer';
+      bufferedAmount = 0;
+      bufferedAmountLowThreshold = 0;
+      sent: Uint8Array[] = [];
+      peerChannel: DualPairedDataChannel | null = null;
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onbufferedamountlow: (() => void) | null = null;
+
+      constructor(label: string, init?: RTCDataChannelInit) {
+        this.label = label;
+        this.ordered = init?.ordered ?? true;
+        this.maxRetransmits = init?.maxRetransmits;
+      }
+
+      open() {
+        this.readyState = 'open';
+        this.onopen?.();
+      }
+
+      send(data: ArrayBuffer | Uint8Array) {
+        if (this.readyState !== 'open') return;
+        const view = data instanceof Uint8Array ? data : new Uint8Array(data);
+        this.sent.push(view);
+        if (this.peerChannel && this.peerChannel.readyState === 'open') {
+          const copy = new Uint8Array(view.byteLength);
+          copy.set(view);
+          this.peerChannel.onmessage?.({ data: copy.buffer });
+        }
+      }
+
+      close() {
+        if (this.readyState === 'closed') return;
+        this.readyState = 'closed';
+        this.onclose?.();
+        if (this.peerChannel && this.peerChannel.readyState !== 'closed') {
+          this.peerChannel.readyState = 'closed';
+          this.peerChannel.onclose?.();
+        }
+      }
+    }
+
+    let guestPcRef: DualPeerConnection | null = null;
+    let hostPcRef: DualPeerConnection | null = null;
+
+    class DualPeerConnection {
+      connectionState: RTCPeerConnectionState = 'new';
+      localDescription: RTCSessionDescriptionInit | null = null;
+      onicecandidate: ((ev: { candidate: null }) => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      ondatachannel: ((ev: { channel: DualPairedDataChannel }) => void) | null = null;
+      channels = new Map<string, DualPairedDataChannel>();
+
+      createDataChannel(label: string, init?: RTCDataChannelInit) {
+        const dc = new DualPairedDataChannel(label, init);
+        this.channels.set(label, dc);
+        guestPcRef = this;
+        return dc;
+      }
+
+      async createOffer() {
+        return { type: 'offer' as const, sdp: 'v=0\r\na=ice-ufrag:guest1\r\n' };
+      }
+      async setLocalDescription(desc: RTCSessionDescriptionInit) {
+        this.localDescription = desc;
+      }
+      async setRemoteDescription(desc: RTCSessionDescriptionInit) {
+        if (desc.type === 'answer') {
+          this.connectionState = 'connected';
+          for (const dc of this.channels.values()) {
+            dc.open();
+          }
+        }
+      }
+      async createAnswer() {
+        hostPcRef = this;
+        this.connectionState = 'connected';
+        if (guestPcRef) {
+          for (const [label, guestDc] of guestPcRef.channels.entries()) {
+            const hostDc = new DualPairedDataChannel(label, {
+              ordered: guestDc.ordered,
+              maxRetransmits: guestDc.maxRetransmits,
+            });
+            hostDc.peerChannel = guestDc;
+            guestDc.peerChannel = hostDc;
+            hostDc.readyState = 'open';
+            this.channels.set(label, hostDc);
+            this.ondatachannel?.({ channel: hostDc });
+          }
+        }
+        return { type: 'answer' as const, sdp: 'v=0\r\na=ice-ufrag:host1\r\n' };
+      }
+      async addIceCandidate() {}
+      close() {
+        this.connectionState = 'closed';
+      }
+    }
+
+    (globalThis as Record<string, unknown>).RTCPeerConnection = DualPeerConnection;
+
+    const hub = new WebRtcHostHub({
+      roomHash,
+      hostPeerId: 'host-1',
+      signalingClient: createMockSignaling('host-1'),
+    });
+    const hostBinaries: ArrayBuffer[] = [];
+    const hostTexts: string[] = [];
+    hub.onBinaryMessage((b) => hostBinaries.push(b));
+    hub.onTextMessage((t) => hostTexts.push(t));
+    await hub.start();
+
+    const guest = new WebRtcGuestClient({
+      roomHash,
+      peerId: 'guest-1',
+      signalingClient: createMockSignaling('guest-1'),
+    });
+    const guestBinaries: ArrayBuffer[] = [];
+    const guestTexts: string[] = [];
+    guest.onBinaryMessage((b) => guestBinaries.push(b));
+    guest.onTextMessage((t) => guestTexts.push(t));
+    await guest.connect();
+
+    const guestRel = guestPcRef!.channels.get(WEBRTC_DATACHANNEL_LABEL)!;
+    const guestEph = guestPcRef!.channels.get(WEBRTC_EPHEMERAL_DATACHANNEL_LABEL)!;
+    const hostRel = hostPcRef!.channels.get(WEBRTC_DATACHANNEL_LABEL)!;
+    const hostEph = hostPcRef!.channels.get(WEBRTC_EPHEMERAL_DATACHANNEL_LABEL)!;
+
+    expect(guestRel.ordered).toBe(true);
+    expect(guestEph.ordered).toBe(false);
+    expect(guestEph.maxRetransmits).toBe(0);
+    expect(guestRel.bufferedAmountLowThreshold).toBe(DC_BUFFERED_AMOUNT_LOW_THRESHOLD);
+    expect(hostRel.bufferedAmountLowThreshold).toBe(DC_BUFFERED_AMOUNT_LOW_THRESHOLD);
+    expect(guest.hasOpenEphemeralChannel()).toBe(true);
+
+    // Join guest via multiplayerService so priority routing hook is exercised end-to-end
+    const guestPeer: CollabPeer = { id: 'guest-1', name: 'G1', color: '#3b82f6', role: 'editor' };
+    multiplayerService.attachTransport(guest, guestPeer, { sendJoinRequest: true });
+    expect(hostTexts).toHaveLength(1);
+
+    guestRel.sent.length = 0;
+    guestEph.sent.length = 0;
+    hostRel.sent.length = 0;
+    hostEph.sent.length = 0;
+    hostBinaries.length = 0;
+    guestBinaries.length = 0;
+
+    // 1. Guest sends CURSOR_MOVE & CAMERA_SYNC via multiplayerService -> must use ephemeral channel ONLY
+    multiplayerService.sendCursor(120, 240, false, 'brush', true);
+    multiplayerService.sendCameraSync(
+      {
+        centerX: 500,
+        centerY: 300,
+        zoom: 2,
+        rotation: 0,
+        flipX: false,
+        flipY: false,
+        viewportWidth: 1280,
+        viewportHeight: 720,
+      },
+      true
+    );
+    expect(guestEph.sent).toHaveLength(2);
+    expect(guestRel.sent).toHaveLength(0);
+    expect(hostBinaries).toHaveLength(2);
+    expect(new Uint8Array(hostBinaries[0])[2]).toBe(CODE_CURSOR_MOVE);
+    expect(new Uint8Array(hostBinaries[1])[2]).toBe(CODE_CAMERA_SYNC);
+
+    // 2. Guest sends BINARY_TILE & LAYER_UPDATE -> must use reliable ordered channel ONLY
+    guestRel.sent.length = 0;
+    guestEph.sent.length = 0;
+    guest.sendBinary(makeFullTileBin('layer-1', 0, 0, 7));
+    multiplayerService.sendLayerUpdate('layer-1', { blendMode: 'multiply' }, undefined, {
+      immediate: true,
+    });
+    expect(guestRel.sent).toHaveLength(2);
+    expect(guestEph.sent).toHaveLength(0);
+
+    // 3. Host broadcasts CURSOR_MOVE & CAMERA_SYNC -> must use Host ephemeral channel ONLY
+    //    even when Host reliable channel is heavily backed up (zero HoL blocking!)
+    hostRel.bufferedAmount = DC_RELIABLE_HIGH_WATER_MARK + 100_000;
+    hub.sendBinary(makeCursorBin('host-1', 99, 88));
+    hub.sendBinary(makeCameraBin('host-1', 2.5));
+    expect(hostEph.sent).toHaveLength(2);
+    expect(hostRel.sent).toHaveLength(0);
+    expect(guestBinaries).toHaveLength(2);
+
+    // Host broadcasts BINARY_TILE & LAYER_UPDATE -> must stay on reliable channel (queued until drain)
+    hostRel.bufferedAmount = 0;
+    hub.sendBinary(makeFullTileBin('layer-1', 1, 2, 9));
+    hub.sendText(JSON.stringify({ type: 'LAYER_UPDATE', layerId: 'layer-1', patch: { opacity: 0.5 } }));
+    expect(hostRel.sent).toHaveLength(2);
+    expect(hostEph.sent).toHaveLength(2); // unchanged
+
+    // 4. Ephemeral channel closes/fails -> connection stays alive and seamlessly falls back to reliable!
+    guestEph.close();
+    expect(guest.isOpen()).toBe(true);
+    expect(guest.hasOpenEphemeralChannel()).toBe(false);
+    expect(hub.getConnectedGuestCount()).toBe(1);
+
+    guestRel.sent.length = 0;
+    hostRel.sent.length = 0;
+    hostBinaries.length = 0;
+    guestBinaries.length = 0;
+
+    guest.sendBinary(makeCursorBin('guest-1', 50, 60));
+    expect(guestRel.sent).toHaveLength(1);
+    expect(hostBinaries).toHaveLength(1);
+
+    hub.sendBinary(makeCameraBin('host-1', 1.25));
+    expect(hostRel.sent).toHaveLength(1);
+    expect(guestBinaries).toHaveLength(1);
+
+    guest.close();
+    hub.close();
+  });
+
+  it('drops ephemeral packets under backpressure while queuing reliable tiles in strict FIFO order until bufferedamountlow fires', async () => {
+    const roomHash = computeRoomTopicHash('INK-9102', 'BACK99');
+    const signalingListeners = new Set<(env: SignalingEnvelope) => void>();
+    const mockSignaling: ISignalingClient = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn(),
+      onMessage: (cb) => {
+        signalingListeners.add(cb);
+        return () => signalingListeners.delete(cb);
+      },
+      onError: () => () => {},
+      close: vi.fn(),
+    };
+
+    class BackpressureDataChannel {
+      label = WEBRTC_DATACHANNEL_LABEL;
+      readyState: RTCDataChannelState = 'open';
+      binaryType: BinaryType = 'arraybuffer';
+      bufferedAmount = 0;
+      bufferedAmountLowThreshold = 0;
+      sent: Uint8Array[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onbufferedamountlow: (() => void) | null = null;
+
+      send(data: ArrayBuffer | Uint8Array) {
+        const view = data instanceof Uint8Array ? data : new Uint8Array(data);
+        this.sent.push(view);
+      }
+      close() {
+        this.readyState = 'closed';
+        this.onclose?.();
+      }
+    }
+
+    const createdPcs: Array<{
+      dc: BackpressureDataChannel;
+      ondatachannel: ((ev: { channel: BackpressureDataChannel }) => void) | null;
+    }> = [];
+    class FakePeerConnection {
+      connectionState: RTCPeerConnectionState = 'connected';
+      onicecandidate: (() => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      ondatachannel: ((ev: { channel: BackpressureDataChannel }) => void) | null = null;
+      dc = new BackpressureDataChannel();
+      constructor() {
+        createdPcs.push(this);
+      }
+      async setRemoteDescription() {}
+      async createAnswer() {
+        return { type: 'answer', sdp: 'v=0\r\nanswer\r\n' };
+      }
+      async setLocalDescription() {}
+      async addIceCandidate() {}
+      close() {
+        this.connectionState = 'closed';
+      }
+    }
+
+    (globalThis as Record<string, unknown>).RTCPeerConnection = FakePeerConnection;
+
+    const hub = new WebRtcHostHub({
+      roomHash,
+      hostPeerId: 'host-bp',
+      signalingClient: mockSignaling,
+      reliableQueueHardLimit: 4096, // small hard cap to also test wedged-guest eviction cleanly
+    });
+    await hub.start();
+
+    for (const gid of ['slow-guest', 'fast-guest']) {
+      for (const cb of signalingListeners) {
+        cb({
+          v: 1,
+          mid: `offer-${gid}`,
+          roomHash,
+          type: 'offer',
+          fromPeerId: gid,
+          sdp: `v=0\r\na=ice-ufrag:${gid}\r\n`,
+          ts: Date.now(),
+        });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 0));
+
+    const slowDc = createdPcs[0].dc;
+    const fastDc = createdPcs[1].dc;
+    createdPcs[0].ondatachannel?.({ channel: slowDc });
+    createdPcs[1].ondatachannel?.({ channel: fastDc });
+
+    expect(slowDc.bufferedAmountLowThreshold).toBe(DC_BUFFERED_AMOUNT_LOW_THRESHOLD);
+
+    // Join both guests
+    for (const [dc, id] of [
+      [slowDc, 'slow-guest'],
+      [fastDc, 'fast-guest'],
+    ] as const) {
+      for (const f of encodeTransportFrames(
+        'text',
+        JSON.stringify({ type: 'JOIN_REQUEST', peer: { id, name: id, color: '#111' } }),
+        1
+      )) {
+        dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
+      }
+    }
+    slowDc.sent.length = 0;
+    fastDc.sent.length = 0;
+
+    // Simulate slow LTE guest whose SCTP bufferedAmount exceeds 1 MB high-water mark
+    slowDc.bufferedAmount = DC_RELIABLE_HIGH_WATER_MARK + 200_000;
+
+    // 1. Ephemeral cursor & camera packets drop immediately on slow-guest while reaching fast-guest
+    hub.sendBinary(makeCursorBin('host-bp', 10, 20));
+    hub.sendBinary(makeCameraBin('host-bp', 1.8));
+    expect(slowDc.sent).toHaveLength(0);
+    expect(fastDc.sent).toHaveLength(2);
+
+    // 2. Reliable tiles & layer update queue in FIFO order on slow-guest (zero drops!) while reaching fast-guest immediately
+    fastDc.sent.length = 0;
+    hub.sendBinary(makeFullTileBin('layer-1', 0, 0, 11));
+    hub.sendBinary(makeFullTileBin('layer-1', 1, 0, 22));
+    hub.sendText(JSON.stringify({ type: 'LAYER_RENAME', layerId: 'layer-1', newName: 'Inked' }));
+    hub.sendBinary(makeFullTileBin('layer-1', 2, 0, 33));
+
+    // Nothing sent yet to slow-guest while congested; fast-guest already got all 4
+    expect(slowDc.sent).toHaveLength(0);
+    expect(fastDc.sent).toHaveLength(4);
+    expect(hub.getBufferedAmount()).toBeGreaterThan(slowDc.bufferedAmount);
+
+    // Ephemeral packet sent while reliable queue is non-empty also drops immediately even if bufferedAmount dips below soft limit
+    slowDc.bufferedAmount = DC_EPHEMERAL_SOFT_LIMIT - 1024;
+    // Wait — queue is still non-empty before flush, so ephemeral drops instead of jumping ahead of queued frames
+    hub.sendBinary(makeCursorBin('host-bp', 50, 60));
+    expect(slowDc.sent).toHaveLength(0);
+
+    // 3. bufferedamountlow fires on slow-guest -> all 4 reliable frames flush in exact FIFO order (zero ephemeral mixed in)
+    slowDc.bufferedAmount = 0;
+    slowDc.onbufferedamountlow?.();
+
+    const flushed = decodeAllFrames(slowDc.sent);
+    expect(flushed).toHaveLength(4);
+    expect(flushed[0].kind).toBe('binary');
+    expect(flushed[1].kind).toBe('binary');
+    expect(flushed[2].kind).toBe('text');
+    expect(flushed[3].kind).toBe('binary');
+
+    const seq0 = flushed[0].kind === 'binary' ? new DataView(flushed[0].data).getUint32(3, true) : 0;
+    const seq1 = flushed[1].kind === 'binary' ? new DataView(flushed[1].data).getUint32(3, true) : 0;
+    const seq2 = flushed[2].kind === 'text' ? JSON.parse(flushed[2].text).seq : 0;
+    const seq3 = flushed[3].kind === 'binary' ? new DataView(flushed[3].data).getUint32(3, true) : 0;
+    expect(seq0).toBeLessThan(seq1);
+    expect(seq1).toBeLessThan(seq2);
+    expect(seq2).toBeLessThan(seq3);
+    if (flushed[2].kind === 'text') {
+      expect(JSON.parse(flushed[2].text).newName).toBe('Inked');
+    }
+
+    // 4. Hard queue safety ceiling disconnects a truly wedged guest without harming healthy guests
+    slowDc.bufferedAmount = DC_RELIABLE_HIGH_WATER_MARK + 1;
+    hub.sendBinary(makeFullTileBin('layer-1', 0, 0, 99, 5000)); // > 4096 byte test ceiling
+    expect(slowDc.readyState).toBe('closed');
+    expect(hub.getConnectedGuestCount()).toBe(1);
+    expect(fastDc.readyState).toBe('open');
+
+    hub.close();
+  });
+
+  it('encodes broadcast frames once and shares identical chunk buffers across multiple guests', async () => {
+    const roomHash = computeRoomTopicHash('INK-9103', 'FAN333');
+    const signalingListeners = new Set<(env: SignalingEnvelope) => void>();
+    const mockSignaling: ISignalingClient = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn(),
+      onMessage: (cb) => {
+        signalingListeners.add(cb);
+        return () => signalingListeners.delete(cb);
+      },
+      onError: () => () => {},
+      close: vi.fn(),
+    };
+
+    class CaptureDataChannel {
+      label = WEBRTC_DATACHANNEL_LABEL;
+      readyState: RTCDataChannelState = 'open';
+      binaryType: BinaryType = 'arraybuffer';
+      bufferedAmount = 0;
+      sent: Uint8Array[] = [];
+      onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      send(data: Uint8Array) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = 'closed';
+      }
+    }
+
+    const pcs: Array<{
+      dc: CaptureDataChannel;
+      ondatachannel: ((ev: { channel: CaptureDataChannel }) => void) | null;
+    }> = [];
+    class FakePeerConnection {
+      connectionState: RTCPeerConnectionState = 'connected';
+      onicecandidate: (() => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      ondatachannel: ((ev: { channel: CaptureDataChannel }) => void) | null = null;
+      dc = new CaptureDataChannel();
+      constructor() {
+        pcs.push(this);
+      }
+      async setRemoteDescription() {}
+      async createAnswer() {
+        return { type: 'answer', sdp: 'v=0\r\nanswer\r\n' };
+      }
+      async setLocalDescription() {}
+      async addIceCandidate() {}
+      close() {}
+    }
+
+    (globalThis as Record<string, unknown>).RTCPeerConnection = FakePeerConnection;
+
+    const hub = new WebRtcHostHub({
+      roomHash,
+      hostPeerId: 'host-fan',
+      signalingClient: mockSignaling,
+    });
+    await hub.start();
+
+    for (const gid of ['g1', 'g2', 'g3']) {
+      for (const cb of signalingListeners) {
+        cb({
+          v: 1,
+          mid: `offer-${gid}`,
+          roomHash,
+          type: 'offer',
+          fromPeerId: gid,
+          sdp: `v=0\r\na=ice-ufrag:${gid}\r\n`,
+          ts: Date.now(),
+        });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 0));
+
+    pcs.forEach((p, idx) => {
+      p.ondatachannel?.({ channel: p.dc });
+      for (const f of encodeTransportFrames(
+        'text',
+        JSON.stringify({ type: 'JOIN_REQUEST', peer: { id: `g${idx + 1}`, name: `G${idx + 1}`, color: '#fff' } }),
+        1
+      )) {
+        p.dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
+      }
+      p.dc.sent.length = 0;
+    });
+
+    // Multi-chunk (~120 KB) binary tile broadcast across 3 guests -> encoded ONCE and shared by reference
+    const largeTile = makeFullTileBin('layer-1', 0, 0, 5, 120_000);
+    hub.sendBinary(largeTile);
+
+    const [dc1, dc2, dc3] = pcs.map((p) => p.dc);
+    expect(dc1.sent.length).toBeGreaterThan(2);
+    expect(dc2.sent.length).toBe(dc1.sent.length);
+    expect(dc3.sent.length).toBe(dc1.sent.length);
+    for (let i = 0; i < dc1.sent.length; i++) {
+      // Exact same Uint8Array instance (proves single encodeTransportFrames call across all 3 guests)
+      expect(dc2.sent[i]).toBe(dc1.sent[i]);
+      expect(dc3.sent[i]).toBe(dc1.sent[i]);
+    }
+
+    // Text broadcast across 3 guests -> also encoded ONCE and shared by reference
+    dc1.sent.length = 0;
+    dc2.sent.length = 0;
+    dc3.sent.length = 0;
+    hub.sendText(JSON.stringify({ type: 'LAYER_RENAME', layerId: 'layer-1', newName: 'Shared' }));
+    expect(dc1.sent).toHaveLength(1);
+    expect(dc2.sent[0]).toBe(dc1.sent[0]);
+    expect(dc3.sent[0]).toBe(dc1.sent[0]);
+
+    hub.close();
+  });
+
+  it('replays only missed compacted op_log entries on incremental reconnect (isReconnect + sinceSeq) and serves cached BRUSH_ASSET_DATA unicast', async () => {
+    const roomHash = computeRoomTopicHash('INK-9104', 'OPLOG7');
+    const signalingListeners = new Set<(env: SignalingEnvelope) => void>();
+    const mockSignaling: ISignalingClient = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn(),
+      onMessage: (cb) => {
+        signalingListeners.add(cb);
+        return () => signalingListeners.delete(cb);
+      },
+      onError: () => () => {},
+      close: vi.fn(),
+    };
+
+    class CaptureDataChannel {
+      label = WEBRTC_DATACHANNEL_LABEL;
+      readyState: RTCDataChannelState = 'open';
+      binaryType: BinaryType = 'arraybuffer';
+      bufferedAmount = 0;
+      sent: Uint8Array[] = [];
+      onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      send(data: Uint8Array) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = 'closed';
+      }
+    }
+
+    const pcs: Array<{
+      dc: CaptureDataChannel;
+      ondatachannel: ((ev: { channel: CaptureDataChannel }) => void) | null;
+    }> = [];
+    class FakePeerConnection {
+      connectionState: RTCPeerConnectionState = 'connected';
+      onicecandidate: (() => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      ondatachannel: ((ev: { channel: CaptureDataChannel }) => void) | null = null;
+      dc = new CaptureDataChannel();
+      constructor() {
+        pcs.push(this);
+      }
+      async setRemoteDescription() {}
+      async createAnswer() {
+        return { type: 'answer', sdp: 'v=0\r\nanswer\r\n' };
+      }
+      async setLocalDescription() {}
+      async addIceCandidate() {}
+      close() {
+        this.connectionState = 'closed';
+      }
+    }
+
+    (globalThis as Record<string, unknown>).RTCPeerConnection = FakePeerConnection;
+
+    const hub = new WebRtcHostHub({
+      roomHash,
+      hostPeerId: 'host-op',
+      signalingClient: mockSignaling,
+      opLogMaxEntries: 16,
+    });
+    const hostTexts: string[] = [];
+    const hostBinaries: ArrayBuffer[] = [];
+    hub.onTextMessage((t) => hostTexts.push(t));
+    hub.onBinaryMessage((b) => hostBinaries.push(b));
+    await hub.start();
+
+    const connectGuest = async (gid: string, ufrag: string) => {
+      const idx = pcs.length;
+      for (const cb of signalingListeners) {
+        cb({
+          v: 1,
+          mid: `offer-${gid}-${ufrag}`,
+          roomHash,
+          type: 'offer',
+          fromPeerId: gid,
+          sdp: `v=0\r\na=ice-ufrag:${ufrag}\r\n`,
+          ts: Date.now(),
+        });
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      const dc = pcs[idx].dc;
+      pcs[idx].ondatachannel?.({ channel: dc });
+      return dc;
+    };
+
+    const sendJsonFromGuest = (dc: CaptureDataChannel, id: number, obj: object) => {
+      for (const f of encodeTransportFrames('text', JSON.stringify(obj), id)) {
+        dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
+      }
+    };
+    const sendBinFromGuest = (dc: CaptureDataChannel, id: number, bin: Uint8Array) => {
+      for (const f of encodeTransportFrames('binary', bin, id)) {
+        dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
+      }
+    };
+
+    const dcA = await connectGuest('guest-a', 'u1');
+    const dcB1 = await connectGuest('guest-b', 'u2');
+    sendJsonFromGuest(dcA, 1, { type: 'JOIN_REQUEST', peer: { id: 'guest-a', name: 'A', color: '#111' } });
+    sendJsonFromGuest(dcB1, 2, { type: 'JOIN_REQUEST', peer: { id: 'guest-b', name: 'B', color: '#222' } });
+
+    // Baseline op received by Guest B before Wi-Fi drop
+    hub.sendText(JSON.stringify({ type: 'LAYER_RENAME', layerId: 'layer-1', newName: 'BeforeDrop' }));
+    const dropSeq = hub.getCurrentSeq();
+    expect(dropSeq).toBeGreaterThan(0);
+
+    // Guest A caches a brush asset while Guest B is connected/away
+    const brushHash = '0123456789abcdef0123456789abcdef';
+    const assetBytes = new Uint8Array([137, 80, 78, 71, 1, 2, 3, 4]);
+    sendBinFromGuest(dcA, 3, makeBrushAssetDataBin(brushHash, 'image/png', assetBytes));
+    expect(hub.getBrushAssetCacheSize()).toBe(1);
+
+    // Simulate Guest B dropping Wi-Fi for 2 seconds; while away, Host & Guest A perform edits:
+    //  - 1 LAYER_RENAME
+    //  - 3 overwrites to the SAME tile (layer-1, 2, 3) -> op_log compacts first two away!
+    //  - 1 write to tile (layer-1, 4, 5)
+    dcB1.close();
+    hub.sendText(JSON.stringify({ type: 'LAYER_RENAME', layerId: 'layer-1', newName: 'AfterDrop' }));
+    sendBinFromGuest(dcA, 4, makeFullTileBin('layer-1', 2, 3, 10));
+    sendBinFromGuest(dcA, 5, makeFullTileBin('layer-1', 2, 3, 20));
+    sendBinFromGuest(dcA, 6, makeFullTileBin('layer-1', 2, 3, 30)); // supersedes 10 & 20
+    const latestTile23Seq = hub.getCurrentSeq();
+    hub.sendBinary(makeFullTileBin('layer-1', 4, 5, 40));
+    const tile45Seq = hub.getCurrentSeq();
+
+    // Guest B reconnects with fresh SDP ufrag + JOIN_REQUEST { isReconnect: true, sinceSeq: dropSeq }
+    const dcB2 = await connectGuest('guest-b', 'u3-reconnect');
+    expect(hub.canIncrementalCatchUp(dropSeq)).toBe(true);
+    sendJsonFromGuest(dcB2, 7, {
+      type: 'JOIN_REQUEST',
+      peer: { id: 'guest-b', name: 'B', color: '#222' },
+      isReconnect: true,
+      sinceSeq: dropSeq,
+    });
+
+    // Host sends JOIN_ACCEPTED ONLY (no DOC_SYNC_RESPONSE!) -> Hub replays missed compacted ops automatically
+    dcB2.sent.length = 0;
+    hub.sendText(
+      JSON.stringify({
+        type: 'JOIN_ACCEPTED',
+        targetPeerId: 'guest-b',
+        roomName: 'Studio',
+        peers: [],
+        hostId: 'host-op',
+        docDimensions: { width: 1024, height: 1024 },
+        colorMode: 'color',
+        assignedRole: 'editor',
+        isReconnect: true,
+      })
+    );
+
+    const replayed = decodeAllFrames(dcB2.sent);
+    // Expected exact sequence: JOIN_ACCEPTED, LAYER_RENAME('AfterDrop'), tile (2,3) tag=30 ONLY, tile (4,5) tag=40
+    // (BRUSH_ASSET_DATA is NOT in op_log; PEER_DISCONNECTED for guest-b or stale tiles 10 & 20 are excluded)
+    const texts = replayed
+      .filter((m): m is { kind: 'text'; text: string } => m.kind === 'text')
+      .map((m) => JSON.parse(m.text));
+    const binaries = replayed
+      .filter((m): m is { kind: 'binary'; data: ArrayBuffer } => m.kind === 'binary')
+      .map((m) => m.data);
+
+    expect(texts[0].type).toBe('JOIN_ACCEPTED');
+    expect(texts.some((t) => t.type === 'DOC_SYNC_RESPONSE')).toBe(false);
+    expect(texts.some((t) => t.type === 'LAYER_RENAME' && t.newName === 'AfterDrop')).toBe(true);
+
+    // Only 2 compacted tiles replayed (stale versions 10 & 20 were compacted out!)
+    expect(binaries).toHaveLength(2);
+    expect(new DataView(binaries[0]).getUint32(3, true)).toBe(latestTile23Seq);
+    expect(new DataView(binaries[1]).getUint32(3, true)).toBe(tile45Seq);
+
+    // Verify BRUSH_ASSET_REQUEST from Guest B is answered unicast directly from Host Hub cache
+    // without forwarding the request to Host or Guest A
+    dcA.sent.length = 0;
+    dcB2.sent.length = 0;
+    hostBinaries.length = 0;
+    sendBinFromGuest(dcB2, 8, makeBrushAssetReqBin(brushHash, 'guest-b'));
+    expect(hostBinaries).toHaveLength(0);
+    expect(dcA.sent).toHaveLength(0);
+    const cacheResp = decodeAllFrames(dcB2.sent);
+    expect(cacheResp).toHaveLength(1);
+    expect(cacheResp[0].kind).toBe('binary');
+    if (cacheResp[0].kind === 'binary') {
+      expect(new Uint8Array(cacheResp[0].data)[2]).toBe(CODE_BRUSH_ASSET_DATA);
+    }
+
+    // Verify op_log eviction advances opLogFloor so stale sinceSeq falls back to full sync
+    for (let i = 0; i < 20; i++) {
+      hub.sendText(JSON.stringify({ type: 'LAYER_RENAME', layerId: 'layer-1', newName: `N${i}` }));
+    }
+    expect(hub.getOpLogFloor()).toBeGreaterThan(dropSeq);
+    expect(hub.canIncrementalCatchUp(dropSeq)).toBe(false);
+
+    hub.close();
+  });
+
+  it('isolates joining guests from live peer edits during initial snapshot streaming and drains op_log > snapshotSeq atomically', async () => {
+    const roomHash = computeRoomTopicHash('INK-9105', 'SNAP88');
+    const signalingListeners = new Set<(env: SignalingEnvelope) => void>();
+    const mockSignaling: ISignalingClient = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn(),
+      onMessage: (cb) => {
+        signalingListeners.add(cb);
+        return () => signalingListeners.delete(cb);
+      },
+      onError: () => () => {},
+      close: vi.fn(),
+    };
+
+    class CaptureDataChannel {
+      label = WEBRTC_DATACHANNEL_LABEL;
+      readyState: RTCDataChannelState = 'open';
+      binaryType: BinaryType = 'arraybuffer';
+      bufferedAmount = 0;
+      sent: Uint8Array[] = [];
+      onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      send(data: Uint8Array) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = 'closed';
+      }
+    }
+
+    const pcs: Array<{
+      dc: CaptureDataChannel;
+      ondatachannel: ((ev: { channel: CaptureDataChannel }) => void) | null;
+    }> = [];
+    class FakePeerConnection {
+      connectionState: RTCPeerConnectionState = 'connected';
+      onicecandidate: (() => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      ondatachannel: ((ev: { channel: CaptureDataChannel }) => void) | null = null;
+      dc = new CaptureDataChannel();
+      constructor() {
+        pcs.push(this);
+      }
+      async setRemoteDescription() {}
+      async createAnswer() {
+        return { type: 'answer', sdp: 'v=0\r\nanswer\r\n' };
+      }
+      async setLocalDescription() {}
+      async addIceCandidate() {}
+      close() {}
+    }
+
+    (globalThis as Record<string, unknown>).RTCPeerConnection = FakePeerConnection;
+
+    const hub = new WebRtcHostHub({
+      roomHash,
+      hostPeerId: 'host-snap',
+      signalingClient: mockSignaling,
+    });
+    await hub.start();
+
+    for (const gid of ['guest-live', 'guest-joining']) {
+      for (const cb of signalingListeners) {
+        cb({
+          v: 1,
+          mid: `offer-${gid}`,
+          roomHash,
+          type: 'offer',
+          fromPeerId: gid,
+          sdp: `v=0\r\na=ice-ufrag:${gid}\r\n`,
+          ts: Date.now(),
+        });
+      }
+    }
+    await new Promise((r) => setTimeout(r, 0));
+
+    const dcLive = pcs[0].dc;
+    const dcJoining = pcs[1].dc;
+    pcs[0].ondatachannel?.({ channel: dcLive });
+    pcs[1].ondatachannel?.({ channel: dcJoining });
+
+    const sendJson = (dc: CaptureDataChannel, id: number, obj: object) => {
+      for (const f of encodeTransportFrames('text', JSON.stringify(obj), id)) {
+        dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
+      }
+    };
+    const sendBin = (dc: CaptureDataChannel, id: number, bin: Uint8Array) => {
+      for (const f of encodeTransportFrames('binary', bin, id)) {
+        dc.onmessage?.({
+          data: f.buffer.slice(f.byteOffset, f.byteOffset + f.byteLength) as ArrayBuffer,
+        });
+      }
+    };
+
+    sendJson(dcLive, 1, { type: 'JOIN_REQUEST', peer: { id: 'guest-live', name: 'Live', color: '#111' } });
+    sendJson(dcJoining, 2, { type: 'JOIN_REQUEST', peer: { id: 'guest-joining', name: 'New', color: '#222' } });
+    dcJoining.sent.length = 0;
+
+    // 1. Host begins snapshot isolation for guest-joining
+    const snapSeq = hub.beginPeerSnapshot('guest-joining');
+    hub.sendText(
+      JSON.stringify({
+        type: 'JOIN_ACCEPTED',
+        targetPeerId: 'guest-joining',
+        roomName: 'Studio',
+        peers: [],
+        hostId: 'host-snap',
+        docDimensions: { width: 1024, height: 1024 },
+        colorMode: 'color',
+      })
+    );
+    hub.sendText(
+      JSON.stringify({
+        type: 'DOC_SYNC_RESPONSE',
+        targetPeerId: 'guest-joining',
+        dimensions: { width: 1024, height: 1024 },
+        colorMode: 'color',
+        layers: [],
+      })
+    );
+    // Stream first snapshot tile
+    hub.sendBinaryTo('guest-joining', makeFullTileBin('layer-1', 0, 0, 1));
+    expect(dcJoining.sent).toHaveLength(3);
+
+    // 2. While snapshot is still streaming, guest-live broadcasts live edits (must NOT interleave!)
+    sendJson(dcLive, 3, {
+      type: 'LAYER_RENAME',
+      senderId: 'guest-live',
+      layerId: 'layer-1',
+      newName: 'LiveEditDuringSnapshot',
+    });
+    sendBin(dcLive, 4, makeFullTileBin('layer-1', 0, 0, 2));
+
+    // guest-joining MUST still only have the 3 snapshot frames (zero live edits interleaved)
+    expect(dcJoining.sent).toHaveLength(3);
+
+    // 3. Host finishes streaming second snapshot tile and flips guest-joining to live atomically
+    hub.sendBinaryTo('guest-joining', makeFullTileBin('layer-1', 1, 0, 1));
+    expect(dcJoining.sent).toHaveLength(4);
+
+    hub.finishPeerSnapshot('guest-joining');
+
+    // Verify exact order on guest-joining:
+    //   [0] JOIN_ACCEPTED (seq == snapSeq)
+    //   [1] DOC_SYNC_RESPONSE (seq == snapSeq)
+    //   [2] snapshot tile (0,0) (seq == snapSeq)
+    //   [3] snapshot tile (1,0) (seq == snapSeq)
+    //   [4] drained op_log: LAYER_RENAME ('LiveEditDuringSnapshot', seq > snapSeq)
+    //   [5] drained op_log: live tile (0,0) (seq > snapSeq — cleanly outranks snapshot tile!)
+    const allMsgs = decodeAllFrames(dcJoining.sent);
+    expect(allMsgs).toHaveLength(6);
+
+    expect(allMsgs[0].kind).toBe('text');
+    expect(allMsgs[1].kind).toBe('text');
+    expect(allMsgs[2].kind).toBe('binary');
+    expect(allMsgs[3].kind).toBe('binary');
+    expect(allMsgs[4].kind).toBe('text');
+    expect(allMsgs[5].kind).toBe('binary');
+
+    if (allMsgs[0].kind === 'text' && allMsgs[1].kind === 'text' && allMsgs[4].kind === 'text') {
+      const m0 = JSON.parse(allMsgs[0].text);
+      const m1 = JSON.parse(allMsgs[1].text);
+      const m4 = JSON.parse(allMsgs[4].text);
+      expect(m0.type).toBe('JOIN_ACCEPTED');
+      expect(m0.seq).toBe(snapSeq);
+      expect(m1.type).toBe('DOC_SYNC_RESPONSE');
+      expect(m1.seq).toBe(snapSeq);
+      expect(m4.type).toBe('LAYER_RENAME');
+      expect(m4.newName).toBe('LiveEditDuringSnapshot');
+      expect(m4.seq).toBeGreaterThan(snapSeq);
+    }
+
+    if (allMsgs[2].kind === 'binary' && allMsgs[3].kind === 'binary' && allMsgs[5].kind === 'binary') {
+      const snapTile1Seq = new DataView(allMsgs[2].data).getUint32(3, true);
+      const snapTile2Seq = new DataView(allMsgs[3].data).getUint32(3, true);
+      const liveTileSeq = new DataView(allMsgs[5].data).getUint32(3, true);
+      expect(snapTile1Seq).toBe(snapSeq);
+      expect(snapTile2Seq).toBe(snapSeq);
+      expect(liveTileSeq).toBeGreaterThan(snapSeq);
+    }
+
+    // 4. Subsequent live edits now flow directly to guest-joining immediately
+    dcJoining.sent.length = 0;
+    sendJson(dcLive, 5, {
+      type: 'LAYER_RENAME',
+      senderId: 'guest-live',
+      layerId: 'layer-1',
+      newName: 'AfterLiveFlip',
+    });
+    const postLive = decodeAllFrames(dcJoining.sent);
+    expect(postLive).toHaveLength(1);
+    if (postLive[0].kind === 'text') {
+      expect(JSON.parse(postLive[0].text).newName).toBe('AfterLiveFlip');
+    }
+
+    hub.close();
+  });
+
+  it('handles WebRtcGuestClient single-channel fallback and outbound backpressure queuing with timer-fallback drain', async () => {
+    vi.useFakeTimers();
+    const roomHash = computeRoomTopicHash('INK-9106', 'GUE555');
+    const signalingListeners = new Set<(env: SignalingEnvelope) => void>();
+    const mockSignaling: ISignalingClient = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      send: (env) => {
+        if (env.type === 'offer') {
+          queueMicrotask(() => {
+            for (const cb of signalingListeners) {
+              cb({
+                v: 1,
+                mid: 'ans-1',
+                roomHash,
+                type: 'answer',
+                fromPeerId: 'legacy-host',
+                toPeerId: env.fromPeerId,
+                sdp: 'v=0\r\nanswer\r\n',
+                sdpType: 'answer',
+                ts: Date.now(),
+              });
+            }
+          });
+        }
+      },
+      onMessage: (cb) => {
+        signalingListeners.add(cb);
+        return () => signalingListeners.delete(cb);
+      },
+      onError: () => () => {},
+      close: vi.fn(),
+    };
+
+    class SingleChannelGuestDC {
+      label: string;
+      readyState: RTCDataChannelState = 'connecting';
+      binaryType: BinaryType = 'arraybuffer';
+      bufferedAmount = 0;
+      bufferedAmountLowThreshold = 0;
+      sent: Uint8Array[] = [];
+      onopen: (() => void) | null = null;
+      onmessage: ((ev: { data: ArrayBuffer }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      onerror: ((ev: Event) => void) | null = null;
+      onbufferedamountlow: (() => void) | null = null;
+      constructor(label: string) {
+        this.label = label;
+      }
+      send(data: Uint8Array) {
+        this.sent.push(data);
+      }
+      close() {
+        this.readyState = 'closed';
+      }
+    }
+
+    let reliableDcRef: SingleChannelGuestDC | null = null;
+    class LegacySingleChannelPC {
+      connectionState: RTCPeerConnectionState = 'new';
+      localDescription: RTCSessionDescriptionInit | null = null;
+      onicecandidate: (() => void) | null = null;
+      onconnectionstatechange: (() => void) | null = null;
+      createDataChannel(label: string) {
+        // Simulate a legacy remote peer / restricted WebView where ephemeral channel fails to open
+        if (label === WEBRTC_EPHEMERAL_DATACHANNEL_LABEL) {
+          throw new Error('Unordered channel unsupported');
+        }
+        const dc = new SingleChannelGuestDC(label);
+        reliableDcRef = dc;
+        return dc;
+      }
+      async createOffer() {
+        return { type: 'offer' as const, sdp: 'v=0\r\noffer\r\n' };
+      }
+      async setLocalDescription(d: RTCSessionDescriptionInit) {
+        this.localDescription = d;
+      }
+      async setRemoteDescription() {
+        this.connectionState = 'connected';
+        if (reliableDcRef) {
+          reliableDcRef.readyState = 'open';
+          reliableDcRef.onopen?.();
+        }
+      }
+      async addIceCandidate() {}
+      close() {}
+    }
+
+    (globalThis as Record<string, unknown>).RTCPeerConnection = LegacySingleChannelPC;
+
+    const guest = new WebRtcGuestClient({
+      roomHash,
+      peerId: 'guest-bp',
+      signalingClient: mockSignaling,
+    });
+    await guest.connect();
+
+    expect(guest.isOpen()).toBe(true);
+    expect(guest.hasOpenEphemeralChannel()).toBe(false);
+    expect(reliableDcRef!.bufferedAmountLowThreshold).toBe(DC_BUFFERED_AMOUNT_LOW_THRESHOLD);
+
+    // 1. Single-channel fallback: CURSOR_MOVE routes over reliable channel when uncongested
+    guest.sendBinary(makeCursorBin('guest-bp', 1, 2));
+    expect(reliableDcRef!.sent).toHaveLength(1);
+    reliableDcRef!.sent.length = 0;
+
+    // 2. Backpressure: bufferedAmount > high-water mark drops ephemeral, queues reliable tiles
+    reliableDcRef!.bufferedAmount = DC_RELIABLE_HIGH_WATER_MARK + 10_000;
+    guest.sendBinary(makeCursorBin('guest-bp', 3, 4));
+    guest.sendBinary(makeCameraBin('guest-bp', 2.0));
+    guest.sendBinary(makeFullTileBin('layer-1', 0, 0, 1));
+    guest.sendBinary(makeFullTileBin('layer-1', 1, 0, 2));
+    expect(reliableDcRef!.sent).toHaveLength(0);
+    expect(guest.getBufferedAmount()).toBeGreaterThan(reliableDcRef!.bufferedAmount);
+
+    // 3. Lower bufferedAmount WITHOUT firing onbufferedamountlow -> timer fallback drains in exact FIFO order!
+    reliableDcRef!.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(50);
+
+    const drained = decodeAllFrames(reliableDcRef!.sent);
+    expect(drained).toHaveLength(2);
+    expect(drained[0].kind).toBe('binary');
+    expect(drained[1].kind).toBe('binary');
+    if (drained[0].kind === 'binary' && drained[1].kind === 'binary') {
+      expect(new Uint8Array(drained[0].data)[2]).toBe(CODE_TILE_DELTA);
+      expect(new Uint8Array(drained[1].data)[2]).toBe(CODE_TILE_DELTA);
+    }
+
+    guest.close();
   });
 });

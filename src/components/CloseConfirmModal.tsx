@@ -129,20 +129,20 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
         aria-modal="true"
         aria-labelledby="close-confirm-modal-title"
         data-testid="close-confirm-modal"
-        className="fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-4 select-none"
+        className="fixed inset-0 z-[60] flex items-center justify-center bg-ui-overlay p-4 select-none"
       >
-        <div className="bg-[#202020] rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.85)] w-full max-w-[430px] overflow-hidden text-xs text-[#e5e5e5] border border-[#2c2c2c]">
+        <div className="bg-ui-panel rounded-ui-lg shadow-ui-popover w-full max-w-[430px] overflow-hidden text-xs text-ui-primary border border-ui-default">
           {/* Title Bar */}
-          <div className="h-9 px-3.5 flex items-center justify-between bg-[#161616] border-b border-[#2c2c2c]">
+          <div className="h-10 px-4 flex items-center justify-between bg-ui-header border-b border-ui-subtle">
             <div className="flex items-center gap-2 min-w-0">
               <span
                 id="close-confirm-modal-title"
-                className="text-xs font-medium text-[#e5e5e5] tracking-wide"
+                className="text-xs font-medium text-ui-primary tracking-wide"
               >
                 Ink Studio
               </span>
               {prompt.step === 'per-canvas' && totalPending > 1 && (
-                <span className="text-[10px] font-mono text-[#8a8a8a] bg-[#262626] px-1.5 py-0.5 rounded">
+                <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted bg-ui-control px-1.5 py-0.5 rounded-ui-xs">
                   {prompt.currentIndex + 1} / {totalPending}
                 </span>
               )}
@@ -153,7 +153,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                 onClick={handleCancel}
                 aria-label="Cancel close"
                 title="Cancel (Esc)"
-                className="w-6 h-6 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] transition-colors cursor-pointer"
+                className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
               >
                 <X className="w-3.5 h-3.5" />
               </button>
@@ -162,11 +162,11 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
 
           {/* Body */}
           <div className="px-5 py-5 flex items-start gap-3.5">
-            <div className="w-9 h-9 rounded-full bg-[#2a2a2a] border border-[#3a3a3a] flex items-center justify-center shrink-0 mt-0.5 text-[#bdbdbd]">
+            <div className="w-9 h-9 rounded-full bg-ui-control border border-ui-default flex items-center justify-center shrink-0 mt-0.5 text-ui-icon">
               <HelpCircle className="w-5 h-5" />
             </div>
 
-            <div className="flex-1 min-w-0 space-y-1 text-[12.5px] leading-relaxed text-[#e5e5e5]">
+            <div className="flex-1 min-w-0 space-y-1 text-[12.5px] leading-relaxed text-ui-primary">
               {prompt.step === 'confirm-quit' && (
                 <p>Are you sure you want to close Ink Studio?</p>
               )}
@@ -174,10 +174,10 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
               {prompt.step === 'summary' && (
                 <>
                   <p>
-                    There are <span className="font-semibold text-white">{totalPending}</span>{' '}
+                    There are <span className="font-semibold text-ui-primary tabular-nums">{totalPending}</span>{' '}
                     canvases with unsaved changes.
                   </p>
-                  <p className="text-[#c8c8c8]">
+                  <p className="text-ui-secondary">
                     Do you want to confirm these changes before closing?
                   </p>
                 </>
@@ -185,7 +185,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
 
               {prompt.step === 'per-canvas' && (
                 <p className="break-words">
-                  <span className="font-semibold text-white">{currentDocName}</span> has been
+                  <span className="font-semibold text-ui-primary">{currentDocName}</span> has been
                   changed. Do you want to save it?
                 </p>
               )}
@@ -195,7 +195,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
           {/* Actions */}
           <div
             key={stepKey}
-            className="px-4 py-3 bg-[#161616] border-t border-[#2c2c2c] flex items-center justify-end gap-2"
+            className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-end gap-2"
           >
             {prompt.step === 'confirm-quit' && (
               <>
@@ -204,7 +204,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   autoFocus
                   disabled={prompt.isBusy}
                   onClick={() => void handleDiscardAll()}
-                  className="px-3.5 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50 font-medium transition-opacity cursor-pointer inline-flex items-center gap-1.5"
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 disabled:opacity-50 font-medium transition-opacity cursor-pointer inline-flex items-center gap-1.5"
                 >
                   {prompt.isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>Close</span>
@@ -213,7 +213,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   type="button"
                   disabled={prompt.isBusy}
                   onClick={handleCancel}
-                  className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] disabled:opacity-50 text-[#e5e5e5] transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default disabled:opacity-50 text-ui-primary transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -227,7 +227,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   autoFocus
                   disabled={prompt.isBusy}
                   onClick={() => void handleConfirmChanges()}
-                  className="px-3.5 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50 font-medium transition-opacity cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 disabled:opacity-50 font-medium transition-opacity cursor-pointer"
                 >
                   Confirm changes...
                 </button>
@@ -235,7 +235,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   type="button"
                   disabled={prompt.isBusy}
                   onClick={() => void handleDiscardAll()}
-                  className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] disabled:opacity-50 text-[#e5e5e5] transition-colors cursor-pointer inline-flex items-center gap-1.5"
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default disabled:opacity-50 text-ui-primary transition-colors cursor-pointer inline-flex items-center gap-1.5"
                 >
                   {prompt.isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>Discard changes</span>
@@ -244,7 +244,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   type="button"
                   disabled={prompt.isBusy}
                   onClick={handleCancel}
-                  className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] disabled:opacity-50 text-[#e5e5e5] transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default disabled:opacity-50 text-ui-primary transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -258,7 +258,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   autoFocus
                   disabled={prompt.isBusy}
                   onClick={() => void handleSaveCurrent()}
-                  className="px-4 py-1.5 rounded bg-[var(--accent)] text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50 font-medium transition-opacity cursor-pointer inline-flex items-center gap-1.5"
+                  className="px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 disabled:opacity-50 font-medium transition-opacity cursor-pointer inline-flex items-center gap-1.5"
                 >
                   {prompt.isBusy && <Loader2 className="w-3.5 h-3.5 animate-spin" />}
                   <span>{prompt.isBusy ? 'Saving...' : 'Save'}</span>
@@ -267,7 +267,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   type="button"
                   disabled={prompt.isBusy}
                   onClick={() => void handleDoNotSaveCurrent()}
-                  className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] disabled:opacity-50 text-[#e5e5e5] transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default disabled:opacity-50 text-ui-primary transition-colors cursor-pointer"
                 >
                   Do Not Save
                 </button>
@@ -275,7 +275,7 @@ export const CloseConfirmModal: React.FC<CloseConfirmModalProps> = React.memo(
                   type="button"
                   disabled={prompt.isBusy}
                   onClick={handleCancel}
-                  className="px-3.5 py-1.5 rounded bg-[#2a2a2a] hover:bg-[#363636] disabled:opacity-50 text-[#e5e5e5] transition-colors cursor-pointer"
+                  className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default disabled:opacity-50 text-ui-primary transition-colors cursor-pointer"
                 >
                   Cancel
                 </button>

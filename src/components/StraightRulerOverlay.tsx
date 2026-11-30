@@ -453,7 +453,7 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
             title="Drag to move ruler"
             className="absolute top-0 left-0 pointer-events-auto cursor-move group"
           >
-            <div className="w-7 h-7 rounded-full bg-[#1a1a1a]/90 border-2 border-sky-400 text-sky-300 shadow-lg flex items-center justify-center transition-transform duration-100 group-hover:scale-110 group-active:scale-95">
+            <div className="w-7 h-7 rounded-full bg-ui-floating border-2 border-sky-500 text-ui-primary shadow-ui-floating flex items-center justify-center transition-transform duration-100 group-hover:scale-110 group-active:scale-95">
               <Move className="w-3.5 h-3.5" />
             </div>
           </div>
@@ -465,7 +465,7 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
             title="Drag to rotate ruler (hold Shift for 15° snap)"
             className="absolute top-0 left-0 pointer-events-auto cursor-grab active:cursor-grabbing group"
           >
-            <div className="w-6 h-6 rounded-full bg-[#1a1a1a]/90 border-2 border-sky-400 text-sky-300 shadow-lg flex items-center justify-center transition-transform duration-100 group-hover:scale-110 group-active:scale-95">
+            <div className="w-6 h-6 rounded-full bg-ui-floating border-2 border-sky-500 text-ui-primary shadow-ui-floating flex items-center justify-center transition-transform duration-100 group-hover:scale-110 group-active:scale-95">
               <RotateCw className="w-3 h-3" />
             </div>
           </div>
@@ -477,7 +477,7 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
             title="Drag to rotate ruler (hold Shift for 15° snap)"
             className="absolute top-0 left-0 pointer-events-auto cursor-grab active:cursor-grabbing group"
           >
-            <div className="w-6 h-6 rounded-full bg-[#1a1a1a]/90 border-2 border-sky-400 text-sky-300 shadow-lg flex items-center justify-center transition-transform duration-100 group-hover:scale-110 group-active:scale-95">
+            <div className="w-6 h-6 rounded-full bg-ui-floating border-2 border-sky-500 text-ui-primary shadow-ui-floating flex items-center justify-center transition-transform duration-100 group-hover:scale-110 group-active:scale-95">
               <RotateCw className="w-3 h-3" />
             </div>
           </div>
@@ -498,10 +498,10 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
             angle: normalizeRulerAngle(ruler.angle + dir * step),
           });
         }}
-        className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-auto flex items-center gap-1 px-2 py-1 rounded-md bg-[#202020]/95 border border-white/[0.12] shadow-xl text-[11px] text-[#e5e5e5] backdrop-blur-sm"
+        className="absolute top-3 left-1/2 -translate-x-1/2 pointer-events-auto flex items-center gap-1 px-2 py-1 rounded-ui-md bg-ui-floating border border-ui-default shadow-ui-floating text-[11px] text-ui-primary"
       >
         <span
-          className="font-mono text-[11px] text-sky-300 min-w-[46px] text-center"
+          className="font-ui-mono tabular-nums text-[11px] text-ui-accent font-medium min-w-[46px] text-center"
           title="Scroll to adjust angle (Shift+Scroll for 15°)"
           data-testid="straight-ruler-angle-readout"
         >
@@ -509,16 +509,16 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
         </span>
 
         {!ruler.locked && (
-          <div className="flex items-center gap-0.5 border-l border-white/[0.08] pl-1">
+          <div className="flex items-center gap-0.5 border-l border-ui-subtle pl-1">
             {[0, 45, 90].map((deg) => (
               <button
                 key={deg}
                 type="button"
                 onClick={() => onUpdateRuler({ ...ruler, angle: deg })}
-                className={`px-1.5 py-0.5 rounded text-[10px] font-mono cursor-pointer transition-colors ${
+                className={`px-1.5 py-0.5 rounded-ui-xs text-[10px] font-ui-mono tabular-nums cursor-pointer transition-colors ${
                   Math.abs(ruler.angle - deg) < 0.05
-                    ? 'bg-[#2c2c2c] text-sky-300'
-                    : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+                    ? 'bg-ui-control-active text-ui-accent'
+                    : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
                 }`}
                 title={`Set ruler angle to ${deg}°`}
               >
@@ -528,7 +528,7 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
           </div>
         )}
 
-        <div className="h-3.5 w-px bg-white/[0.1] mx-0.5" />
+        <div className="h-3.5 w-px bg-ui-subtle mx-0.5" />
 
         <button
           type="button"
@@ -536,10 +536,10 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
           onClick={() => onUpdateRuler({ ...ruler, locked: !ruler.locked })}
           title={ruler.locked ? 'Unlock Ruler Position & Angle' : 'Lock Ruler in Place'}
           aria-pressed={ruler.locked}
-          className={`px-1.5 py-0.5 rounded flex items-center gap-1 cursor-pointer transition-colors ${
+          className={`px-1.5 py-0.5 rounded-ui-xs border flex items-center gap-1 cursor-pointer transition-colors ${
             ruler.locked
-              ? 'bg-amber-500/20 text-amber-300 border border-amber-400/30'
-              : 'text-[#cccccc] hover:text-white hover:bg-[#2c2c2c]'
+              ? 'bg-ui-warning/15 text-ui-warning border-ui-warning/40'
+              : 'border-transparent text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           {ruler.locked ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3" />}
@@ -552,10 +552,10 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
           onClick={() => onUpdateRuler({ ...ruler, snapEnabled: !ruler.snapEnabled })}
           title={ruler.snapEnabled ? 'Disable Snapping (or hold Alt while drawing)' : 'Enable Snapping'}
           aria-pressed={ruler.snapEnabled}
-          className={`w-6 h-5 rounded flex items-center justify-center cursor-pointer transition-colors ${
+          className={`w-6 h-5 rounded-ui-xs flex items-center justify-center cursor-pointer transition-colors ${
             ruler.snapEnabled
-              ? 'bg-sky-500/20 text-sky-300'
-              : 'text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c]'
+              ? 'bg-ui-accent-subtle text-ui-accent ring-1 ring-inset ring-ui-accent-border'
+              : 'text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover'
           }`}
         >
           <Magnet className="w-3 h-3" />
@@ -567,7 +567,7 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
             data-testid="straight-ruler-center-btn"
             onClick={handleRecenter}
             title="Center Ruler in Viewport"
-            className="w-6 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-[#e5e5e5] hover:bg-[#2c2c2c] cursor-pointer transition-colors"
+            className="w-6 h-5 rounded-ui-xs flex items-center justify-center text-ui-icon-muted hover:text-ui-primary hover:bg-ui-control-hover cursor-pointer transition-colors"
           >
             <Crosshair className="w-3 h-3" />
           </button>
@@ -578,7 +578,7 @@ export const StraightRulerOverlay: React.FC<StraightRulerOverlayProps> = ({
           data-testid="straight-ruler-close-btn"
           onClick={onCloseRuler}
           title="Hide Ruler (R)"
-          className="w-6 h-5 rounded flex items-center justify-center text-[#8a8a8a] hover:text-rose-400 hover:bg-[#2c2c2c] cursor-pointer transition-colors"
+          className="w-6 h-5 rounded-ui-xs flex items-center justify-center text-ui-icon-muted hover:text-ui-danger hover:bg-ui-danger/15 cursor-pointer transition-colors"
         >
           <X className="w-3 h-3" />
         </button>

@@ -13,6 +13,7 @@ import {
   SpeechBalloon,
   TextLayerData,
   VectorStroke,
+  hasTileBackedLayer,
 } from '../types/editor';
 import {
   LayerClearableField,
@@ -605,10 +606,197 @@ export type LayerTreeDiff =
       maskRemovedIds: string[];
     };
 
+function isVectorStrokeEqualFast(
+  sa: VectorStroke | undefined,
+  sb: VectorStroke | undefined,
+  compareAllKnots: boolean
+): boolean {
+  if (sa === sb) return true;
+  if (!sa || !sb) return false;
+  if (
+    sa.id !== sb.id ||
+    Boolean(sa.deleted) !== Boolean(sb.deleted) ||
+    sa.color !== sb.color ||
+    sa.baseWidth !== sb.baseWidth ||
+    sa.opacity !== sb.opacity ||
+    sa.tool !== sb.tool ||
+    sa.curveType !== sb.curveType ||
+    Boolean(sa.closed) !== Boolean(sb.closed) ||
+    sa.fillColor !== sb.fillColor
+  ) {
+    return false;
+  }
+
+  const ba = sa.bounds;
+  const bb = sb.bounds;
+  if (ba !== bb) {
+    if (
+      !ba ||
+      !bb ||
+      ba.minX !== bb.minX ||
+      ba.minY !== bb.minY ||
+      ba.maxX !== bb.maxX ||
+      ba.maxY !== bb.maxY
+    ) {
+      return false;
+    }
+  }
+
+  const ka = sa.knots;
+  const kb = sb.knots;
+  if (ka === kb) return true;
+  if (!ka || !kb || ka.length !== kb.length) return false;
+  const kLen = ka.length;
+  if (kLen === 0) return true;
+
+  if (compareAllKnots) {
+    for (let i = 0; i < kLen; i++) {
+      const pa = ka[i];
+      const pb = kb[i];
+      if (pa === pb) continue;
+      if (
+        pa.x !== pb.x ||
+        pa.y !== pb.y ||
+        pa.width !== pb.width ||
+        pa.pressure !== pb.pressure ||
+        pa.handleType !== pb.handleType ||
+        (pa.handleIn?.x ?? null) !== (pb.handleIn?.x ?? null) ||
+        (pa.handleIn?.y ?? null) !== (pb.handleIn?.y ?? null) ||
+        (pa.handleOut?.x ?? null) !== (pb.handleOut?.x ?? null) ||
+        (pa.handleOut?.y ?? null) !== (pb.handleOut?.y ?? null)
+      ) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  // O(1) sampled knot check for large JSON-cloned arrays
+  const kLast = kLen - 1;
+  const kMid = kLast >> 1;
+  const checkIdx = (idx: number): boolean => {
+    const pa = ka[idx];
+    const pb = kb[idx];
+    if (pa === pb) return true;
+    return (
+      pa.x === pb.x &&
+      pa.y === pb.y &&
+      pa.width === pb.width &&
+      pa.pressure === pb.pressure
+    );
+  };
+  return checkIdx(0) && (kLast === 0 || (checkIdx(kMid) && checkIdx(kLast)));
+}
+
+/**
+ * High-performance equality check for `vectorStrokes` arrays (up to 20,000 items).
+ * Uses O(1) reference/length/tail fast-paths and avoids recursive `Object.keys` traversal.
+ */
+export function areVectorStrokesEqual(
+  a: VectorStroke[] | undefined,
+  b: VectorStroke[] | undefined
+): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  const len = a.length;
+  if (len !== b.length) return false;
+  if (len === 0) return true;
+
+  // Tail fast-path catches stroke appends / tail edits in O(1)
+  const lastIdx = len - 1;
+  if (a[lastIdx] !== b[lastIdx] && !isVectorStrokeEqualFast(a[lastIdx], b[lastIdx], true)) {
+    return false;
+  }
+
+  let clonedCount = 0;
+  for (let i = 0; i < len; i++) {
+    const sa = a[i];
+    const sb = b[i];
+    if (sa === sb) continue;
+    clonedCount++;
+    // Compare every knot when only a few strokes differ by reference (e.g. pinch/width edits);
+    // switch to O(1) per-stroke header+bounds+sampled-knot check when whole 20k array was JSON-cloned.
+    const compareAllKnots = clonedCount <= 16;
+    if (!isVectorStrokeEqualFast(sa, sb, compareAllKnots)) return false;
+  }
+  return true;
+}
+
+function isSyncedLayerFieldEqual(
+  key: keyof WireLayerItem,
+  a: unknown,
+  b: unknown
+): boolean {
+  if (a === b) return true;
+  if (key === 'vectorStrokes') {
+    return areVectorStrokesEqual(
+      a as VectorStroke[] | undefined,
+      b as VectorStroke[] | undefined
+    );
+  }
+  return deepEqualWireValue(a, b);
+}
+
+/**
+ * Serializes `nextLayers` while reusing previously serialized `WireLayerItem` objects
+ * for unchanged `LayerItem` references (eliminating redundant allocations & deep diffs
+ * on thumbnail refreshes or unrelated layer updates).
+ */
+export function serializeLayersForWireCached(
+  nextLayers: LayerItem[],
+  prevSourceLayers: LayerItem[],
+  prevWireLayers: WireLayerItem[]
+): WireLayerItem[] {
+  const len = nextLayers.length;
+  if (prevSourceLayers.length === len && prevWireLayers.length === len) {
+    let allSame = true;
+    for (let i = 0; i < len; i++) {
+      const l = nextLayers[i];
+      const prevL = prevSourceLayers[i];
+      const prevW = prevWireLayers[i];
+      if (
+        l !== prevL ||
+        l.vectorStrokes !== prevW.vectorStrokes ||
+        Boolean(l.maskCanvas || (l as WireLayerItem).hasMask) !== Boolean(prevW.hasMask)
+      ) {
+        allSame = false;
+        break;
+      }
+    }
+    if (allSame) return prevWireLayers;
+  }
+
+  let prevByRef: Map<LayerItem, WireLayerItem> | null = null;
+  if (prevSourceLayers.length > 0 && prevSourceLayers.length === prevWireLayers.length) {
+    prevByRef = new Map();
+    for (let i = 0; i < prevSourceLayers.length; i++) {
+      prevByRef.set(prevSourceLayers[i], prevWireLayers[i]);
+    }
+  }
+
+  const out = new Array<WireLayerItem>(len);
+  for (let i = 0; i < len; i++) {
+    const l = nextLayers[i];
+    const cached = prevByRef?.get(l);
+    if (
+      cached &&
+      l.vectorStrokes === cached.vectorStrokes &&
+      Boolean(l.maskCanvas || (l as WireLayerItem).hasMask) === Boolean(cached.hasMask)
+    ) {
+      out[i] = cached;
+    } else {
+      out[i] = serializeLayerForWire(l);
+    }
+  }
+  return out;
+}
+
 export function diffWireLayerTrees(
   prev: WireLayerItem[],
   next: WireLayerItem[]
 ): LayerTreeDiff {
+  if (prev === next) return { kind: 'none' };
+
   const sameOrderAndIds =
     prev.length === next.length && prev.every((l, i) => l.id === next[i].id);
 
@@ -619,10 +807,11 @@ export function diffWireLayerTrees(
     for (let i = 0; i < prev.length; i++) {
       const a = prev[i];
       const b = next[i];
+      if (a === b) continue;
       let layerChanged = false;
       for (let k = 0; k < SYNCED_LAYER_KEYS.length; k++) {
         const key = SYNCED_LAYER_KEYS[k];
-        if (!deepEqualWireValue(a[key], b[key])) {
+        if (!isSyncedLayerFieldEqual(key, a[key], b[key])) {
           layerChanged = true;
           break;
         }
@@ -644,7 +833,7 @@ export function diffWireLayerTrees(
 
       for (let k = 0; k < SYNCED_LAYER_KEYS.length; k++) {
         const key = SYNCED_LAYER_KEYS[k];
-        if (!deepEqualWireValue(a[key], b[key])) {
+        if (!isSyncedLayerFieldEqual(key, a[key], b[key])) {
           if (b[key] === undefined) {
             if (CLEARABLE_FIELDS_SET.has(key as LayerClearableField)) {
               clearedFields.push(key as LayerClearableField);
@@ -914,4 +1103,228 @@ export function applyRemoteLayerPatch(
   }
 
   return next;
+}
+
+export interface MergeRemoteLayerTreeResult {
+  nextLayers: LayerItem[];
+  removedIds: string[];
+  preservedIds: string[];
+  newlyAddedTileLayers: LayerItem[];
+  newlyCreatedMaskLayers: LayerItem[];
+  toRenderTextBalloon: LayerItem[];
+  toRenderVector: LayerItem[];
+}
+
+function isBgLayerId(id: string): boolean {
+  return id === 'layer-bg' || id.startsWith('layer-bg');
+}
+
+function isDescendantOfInList(
+  list: ReadonlyArray<LayerItem>,
+  candidate: LayerItem,
+  ancestorId: string
+): boolean {
+  let currParent = candidate.parentId;
+  const visited = new Set<string>([candidate.id]);
+  while (currParent) {
+    if (currParent === ancestorId) return true;
+    if (visited.has(currParent)) return false;
+    visited.add(currParent);
+    const parent = list.find((l) => l.id === currParent);
+    currParent = parent ? parent.parentId : null;
+  }
+  return false;
+}
+
+function findAfterBlockIndex(list: ReadonlyArray<LayerItem>, anchorIdx: number): number {
+  const anchor = list[anchorIdx];
+  if (!anchor) return anchorIdx + 1;
+  let end = anchorIdx + 1;
+  if (anchor.type === 'folder' || anchor.type === 'frame-folder') {
+    while (end < list.length && isDescendantOfInList(list, list[end], anchor.id)) {
+      end++;
+    }
+  }
+  return end;
+}
+
+/**
+ * Conflict-safe LAYER_TREE_SYNC merge by `layerId`:
+ * - Applies the sender's ordering and properties for all layers in `wireLayers`.
+ * - ONLY removes local layers explicitly named in `removedLayerIds` (not in `wireLayers`).
+ * - Preserves locally-created / concurrently-added layers unknown to the sender, inserting
+ *   them deterministically relative to their original parent/siblings without breaking cycles.
+ */
+export function mergeRemoteLayerTree(
+  prevLayers: LayerItem[],
+  wireLayers: WireLayerItem[],
+  removedLayerIds: string[] | undefined,
+  dims: CanvasDimensions
+): MergeRemoteLayerTreeResult {
+  const prevById = new Map(prevLayers.map((l) => [l.id, l]));
+  const incomingIds = new Set(wireLayers.map((l) => l.id));
+
+  const removedSet = new Set<string>();
+  if (removedLayerIds && removedLayerIds.length > 0) {
+    for (let i = 0; i < removedLayerIds.length; i++) {
+      const remId = removedLayerIds[i];
+      if (!incomingIds.has(remId)) {
+        removedSet.add(remId);
+      }
+    }
+  }
+
+  const newlyAddedTileLayers: LayerItem[] = [];
+  const newlyCreatedMaskLayers: LayerItem[] = [];
+  const toRenderTextBalloon: LayerItem[] = [];
+  const toRenderVector: LayerItem[] = [];
+
+  const nextLayers: LayerItem[] = wireLayers.map((wire) => {
+    const existing = prevById.get(wire.id);
+    const merged = mergeRemoteWireLayerIntoLocal(existing, wire, dims);
+    if (!existing && hasTileBackedLayer(merged)) {
+      newlyAddedTileLayers.push(merged);
+    }
+    if (merged.maskCanvas && !existing?.maskCanvas) {
+      newlyCreatedMaskLayers.push(merged);
+    }
+    if (
+      (merged.type === 'text' &&
+        merged.textData &&
+        (!existing || !deepEqualWireValue(existing.textData, merged.textData))) ||
+      (merged.type === 'balloon' &&
+        merged.balloonData &&
+        (!existing || !deepEqualWireValue(existing.balloonData, merged.balloonData)))
+    ) {
+      toRenderTextBalloon.push(merged);
+    }
+    if (
+      merged.type === 'vector' &&
+      merged.vectorStrokes &&
+      (!existing || !areVectorStrokesEqual(existing.vectorStrokes, merged.vectorStrokes))
+    ) {
+      toRenderVector.push(merged);
+    }
+    return merged;
+  });
+
+  // Preserve locally-added layers that are not in the sender's tree and not explicitly removed
+  const preservedIds: string[] = [];
+  const preservedEntries: Array<{ layer: LayerItem; prevIdx: number }> = [];
+  for (let i = 0; i < prevLayers.length; i++) {
+    const localLayer = prevLayers[i];
+    if (!incomingIds.has(localLayer.id) && !removedSet.has(localLayer.id)) {
+      preservedEntries.push({ layer: localLayer, prevIdx: i });
+    }
+  }
+
+  for (let p = 0; p < preservedEntries.length; p++) {
+    const { layer: rawPreserved, prevIdx } = preservedEntries[p];
+    const parentExists =
+      rawPreserved.parentId !== null &&
+      nextLayers.some((l) => l.id === rawPreserved.parentId);
+    const preserved: LayerItem =
+      rawPreserved.parentId && !parentExists
+        ? { ...rawPreserved, parentId: null }
+        : rawPreserved;
+
+    let insertIdx = 0;
+
+    if (preserved.parentId) {
+      let anchored = false;
+      for (let j = prevIdx - 1; j >= 0; j--) {
+        const cand = prevLayers[j];
+        if (cand.parentId === preserved.parentId) {
+          const sibIdx = nextLayers.findIndex((l) => l.id === cand.id);
+          if (sibIdx >= 0) {
+            insertIdx = findAfterBlockIndex(nextLayers, sibIdx);
+            anchored = true;
+            break;
+          }
+        }
+      }
+      if (!anchored) {
+        const parentIdx = nextLayers.findIndex((l) => l.id === preserved.parentId);
+        insertIdx = parentIdx >= 0 ? parentIdx + 1 : 0;
+      }
+    } else if (prevIdx === 0) {
+      insertIdx = 0;
+    } else {
+      let anchored = false;
+      for (let j = prevIdx - 1; j >= 0; j--) {
+        const cand = prevLayers[j];
+        if (cand.parentId === null && !isBgLayerId(cand.id)) {
+          const anchorIdx = nextLayers.findIndex((l) => l.id === cand.id);
+          if (anchorIdx >= 0) {
+            insertIdx = findAfterBlockIndex(nextLayers, anchorIdx);
+            anchored = true;
+            break;
+          }
+        }
+      }
+      if (!anchored) {
+        for (let j = prevIdx + 1; j < prevLayers.length; j++) {
+          const cand = prevLayers[j];
+          if (cand.parentId === null) {
+            const succIdx = nextLayers.findIndex((l) => l.id === cand.id);
+            if (succIdx >= 0) {
+              insertIdx = succIdx;
+              anchored = true;
+              break;
+            }
+          }
+        }
+      }
+      if (!anchored) {
+        const bgIdx = nextLayers.findIndex((l) => isBgLayerId(l.id));
+        insertIdx = bgIdx >= 0 ? bgIdx : 0;
+      }
+    }
+
+    if (!isBgLayerId(preserved.id)) {
+      const bgIdx = nextLayers.findIndex((l) => isBgLayerId(l.id));
+      if (bgIdx >= 0 && insertIdx > bgIdx) {
+        insertIdx = bgIdx;
+      }
+    }
+
+    insertIdx = Math.max(0, Math.min(insertIdx, nextLayers.length));
+    nextLayers.splice(insertIdx, 0, preserved);
+    preservedIds.push(preserved.id);
+  }
+
+  // Enforce acyclic, valid parentId graph after merge
+  const mergedById = new Map<string, LayerItem>(nextLayers.map((l) => [l.id, l]));
+  for (let i = 0; i < nextLayers.length; i++) {
+    const layer = nextLayers[i];
+    if (!layer.parentId) continue;
+    if (layer.parentId === layer.id || !mergedById.has(layer.parentId)) {
+      const fixed = { ...layer, parentId: null };
+      nextLayers[i] = fixed;
+      mergedById.set(fixed.id, fixed);
+      continue;
+    }
+    const visited = new Set<string>([layer.id]);
+    let curr: LayerItem | undefined = mergedById.get(layer.parentId);
+    while (curr) {
+      if (visited.has(curr.id)) {
+        const fixed = { ...layer, parentId: null };
+        nextLayers[i] = fixed;
+        mergedById.set(fixed.id, fixed);
+        break;
+      }
+      visited.add(curr.id);
+      curr = curr.parentId ? mergedById.get(curr.parentId) : undefined;
+    }
+  }
+
+  return {
+    nextLayers,
+    removedIds: Array.from(removedSet),
+    preservedIds,
+    newlyAddedTileLayers,
+    newlyCreatedMaskLayers,
+    toRenderTextBalloon,
+    toRenderVector,
+  };
 }
