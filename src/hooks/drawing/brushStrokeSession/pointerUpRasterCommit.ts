@@ -28,7 +28,7 @@ import {
 } from '../../../engine/BrushEngine';
 import { isRibbonBrush } from '../../../engine/RibbonBrushEngine';
 import { LayerPixelSampler } from '../../../utils/colorMixingEngine';
-import { detectWhitePaperGround } from '../../../utils/pigmentEngine';
+import { detectWhitePaperGround } from '../../../utils/spectralPigmentEngine';
 import { buildStrokeSelectionMask } from '../../../utils/selectionUtils';
 import {
   DraftCanvasElement,

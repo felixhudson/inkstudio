@@ -11,7 +11,7 @@ import {
   applyRetouchStrokeSegment,
   createRetouchStrokeSession,
 } from '../../utils/retouchEngine';
-import { detectWhitePaperGround } from '../../utils/pigmentEngine';
+import { detectWhitePaperGround } from '../../utils/spectralPigmentEngine';
 import { createSelectionMask } from '../../utils/tonalEngine';
 import { documentStore } from '../../utils/documentStore';
 import { TileFormat } from '../../utils/tileEngine';

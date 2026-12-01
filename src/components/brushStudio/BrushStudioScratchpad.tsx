@@ -27,7 +27,7 @@ import {
 import {
   compositePigmentOverPixelInto,
   isPigmentCompatibleCombineMode,
-} from '../../utils/pigmentEngine';
+} from '../../utils/spectralPigmentEngine';
 
 type ScratchpadBg = 'dark' | 'gray' | 'white';
 

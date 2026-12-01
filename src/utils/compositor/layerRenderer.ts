@@ -1,9 +1,6 @@
 import { CanvasDimensions, LayerItem } from '../../types/editor';
 import { SparseTileGrid, TILE_SIZE, TileBuffer } from '../tileEngine';
-import {
-  getPigmentLutTexture,
-  isPigmentCompatibleCombineMode,
-} from '../pigmentEngine';
+import { isPigmentCompatibleCombineMode } from '../spectralPigmentEngine';
 import { docBoundsToViewportScissor, parseHexColor } from './bounds';
 import { blitFolderTexture } from './effectsPass';
 import {
@@ -174,9 +171,9 @@ export function renderSingleLayer(
   const maskTex = hasMask && layer.maskCanvas ? getMaskTexture(state, layer) : null;
   const effectiveOpacity = layer.opacity * opacityMultiplier;
 
-  // Live Physical Pigment Draft Compositing Path (WebGL2 Kubelka-Munk 4-Pigment LUT)
+  // Live Physical Pigment Draft Compositing Path (WebGL2 8-Band Spectral Kubelka-Munk)
   // Renders the active layer's existing tiles into state.layerFbo, composites the active draft
-  // in pigment latent space into state.layerStylesOutFbo (matching CPU compositePigmentOverPixelInto 1:1),
+  // in spectral pigment space into state.layerStylesOutFbo (matching CPU compositePigmentOverPixelInto 1:1),
   // and blits the result onto target with the layer's blendMode & opacity — zero pop on pointerUp!
   if (
     needsPigmentDraftFbo &&
@@ -194,15 +191,13 @@ export function renderSingleLayer(
     if (!state.layerStylesOutFbo) {
       state.layerStylesOutFbo = createFboSurface(gl, false);
     }
-    const pigmentLutTex = getPigmentLutTexture(gl);
     const draftSpace = opts?.activeDraftSpace ?? 'document';
     const draftUploaded =
       state.layerStylesOutFbo &&
       ensureFboSurfaceSize(gl, state.layerStylesOutFbo, fs.viewportW, fs.viewportH) &&
-      pigmentLutTex !== null &&
       uploadActiveDraftTexture(state, gl, draftCanvas, opts?.activeDraftVersion, draftSpace);
 
-    if (draftUploaded && state.layerStylesOutFbo && state.draftTexture && pigmentLutTex) {
+    if (draftUploaded && state.layerStylesOutFbo && state.draftTexture) {
       const stencilWasEnabled = gl.isEnabled(gl.STENCIL_TEST);
       if (stencilWasEnabled) gl.disable(gl.STENCIL_TEST);
 
@@ -325,10 +320,6 @@ export function renderSingleLayer(
       gl.bindTexture(gl.TEXTURE_2D, maskTex);
       gl.uniform1i(state.uPigmentDraftMaskTexLoc, 2);
 
-      gl.activeTexture(gl.TEXTURE3);
-      gl.bindTexture(gl.TEXTURE_2D, pigmentLutTex);
-      gl.uniform1i(state.uPigmentDraftLutTexLoc, 3);
-
       gl.uniform2f(state.uPigmentDraftDocDimensionsLoc, dimensions.width, dimensions.height);
       gl.uniform2f(state.uPigmentDraftViewportSizeLoc, fs.viewportW, fs.viewportH);
       gl.uniform2f(state.uPigmentDraftPanLoc, fs.transform.pan.x, fs.transform.pan.y);
@@ -380,8 +371,6 @@ export function renderSingleLayer(
       }
 
       // Unbind all texture units before re-binding parent FBO
-      gl.activeTexture(gl.TEXTURE3);
-      gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE2);
       gl.bindTexture(gl.TEXTURE_2D, null);
       gl.activeTexture(gl.TEXTURE1);

@@ -25,7 +25,7 @@ import { ConstraintAxis } from '../../../types/perspective';
 import { uiStoreActions, useUiStore } from '../../../stores';
 import { recoveryService } from '../../../services/recoveryService';
 import { evaluateGlobalPressureCurve } from '../../../utils/pressureCurve';
-import { isPigmentCompatibleCombineMode } from '../../../utils/pigmentEngine';
+import { isPigmentCompatibleCombineMode } from '../../../utils/spectralPigmentEngine';
 import { DraftCanvasElement, applySelectionCanvasClip } from '../types';
 import { StrokeSessionState, TouchedTileSpan, UseBrushStrokeSessionParams } from './types';
 

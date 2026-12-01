@@ -9,11 +9,7 @@ import {
 } from '../types/editor';
 import { getSurfaceTextureHeightField, SURFACE_TEXTURE_SIZE } from '../utils/proceduralBrushTips';
 import { performanceManager } from '../utils/performanceManager';
-import {
-  PIGMENT_GLSL_WEBGL1,
-  getPigmentLutTexture,
-  invalidatePigmentLutTexture,
-} from '../utils/pigmentEngine';
+import { SPECTRAL_PIGMENT_GLSL } from '../utils/spectralPigmentEngine';
 import { dualBrushCompositeModeToIndex } from './DualBrushEngine';
 
 export function paperTextureModeToIndex(mode?: CspPaperTextureMode): number {
@@ -177,7 +173,6 @@ uniform vec2 u_paperTexSize;
 uniform bool u_colorMixing;
 uniform bool u_perceptualMixing;
 uniform float u_pigmentStrength;
-uniform sampler2D u_pigmentLut;
 uniform bool u_hasCanvasTexture;
 uniform sampler2D u_canvasTexture;
 uniform vec2 u_canvasResolution;
@@ -239,7 +234,7 @@ float samplePaperTooth(vec2 worldPos) {
   return clamp(g, 0.0, 1.0);
 }
 
-${PIGMENT_GLSL_WEBGL1}
+${SPECTRAL_PIGMENT_GLSL}
 
 void main() {
   float dist = length(v_localPos);
@@ -913,7 +908,6 @@ export class WebGlBrushEngine {
   private uColorMixingLoc: WebGLUniformLocation | null = null;
   private uPerceptualMixingLoc: WebGLUniformLocation | null = null;
   private uPigmentStrengthLoc: WebGLUniformLocation | null = null;
-  private uPigmentLutLoc: WebGLUniformLocation | null = null;
   private uHasCanvasTextureLoc: WebGLUniformLocation | null = null;
   private uCanvasTextureLoc: WebGLUniformLocation | null = null;
   private uAmountOfPaintLoc: WebGLUniformLocation | null = null;
@@ -1067,7 +1061,6 @@ export class WebGlBrushEngine {
   }
 
   private clearTextureMapsState() {
-    invalidatePigmentLutTexture(this.gl, false);
     this.tipTexturesMap.clear();
     this.multiTipAtlasCache.clear();
     this.surfaceTexturesMap.clear();
@@ -1279,7 +1272,6 @@ export class WebGlBrushEngine {
             this.uColorMixingLoc = gl.getUniformLocation(program, 'u_colorMixing');
             this.uPerceptualMixingLoc = gl.getUniformLocation(program, 'u_perceptualMixing');
             this.uPigmentStrengthLoc = gl.getUniformLocation(program, 'u_pigmentStrength');
-            this.uPigmentLutLoc = gl.getUniformLocation(program, 'u_pigmentLut');
             this.uHasCanvasTextureLoc = gl.getUniformLocation(program, 'u_hasCanvasTexture');
             this.uCanvasTextureLoc = gl.getUniformLocation(program, 'u_canvasTexture');
             this.uAmountOfPaintLoc = gl.getUniformLocation(program, 'u_amountOfPaint');
@@ -2627,14 +2619,6 @@ export class WebGlBrushEngine {
       const pStr = settings.perceptualMixing === false ? 0.0 : (settings.naturalPaint?.pigmentMixingStrength ?? 1.0);
       gl.uniform1f(this.uPigmentStrengthLoc, Math.max(0, Math.min(1, pStr)));
     }
-    if (this.uPigmentLutLoc) {
-      const lutTex = getPigmentLutTexture(gl);
-      if (lutTex) {
-        gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, lutTex);
-        gl.uniform1i(this.uPigmentLutLoc, 2);
-      }
-    }
 
     if (enableColorMix && underlyingCanvas) {
       const canvasTex = this.uploadCanvasTexture(underlyingCanvas, {
@@ -3130,14 +3114,6 @@ export class WebGlBrushEngine {
     if (this.uPigmentStrengthLoc) {
       const pStr = settings.perceptualMixing === false ? 0.0 : (settings.naturalPaint?.pigmentMixingStrength ?? 1.0);
       gl.uniform1f(this.uPigmentStrengthLoc, Math.max(0, Math.min(1, pStr)));
-    }
-    if (this.uPigmentLutLoc) {
-      const lutTex = getPigmentLutTexture(gl);
-      if (lutTex) {
-        gl.activeTexture(gl.TEXTURE2);
-        gl.bindTexture(gl.TEXTURE_2D, lutTex);
-        gl.uniform1i(this.uPigmentLutLoc, 2);
-      }
     }
 
     if (enableColorMix && underlyingCanvas) {

@@ -33,7 +33,7 @@ import {
   SurfaceGradientField,
 } from '../utils/proceduralBrushTips';
 import { LayerPixelSampler } from '../utils/colorMixingEngine';
-import { PigmentRgb, pigmentMixRgbOut } from '../utils/pigmentEngine';
+import { PigmentRgb, pigmentMixRgbOut } from '../utils/spectralPigmentEngine';
 import {
   BRISTLE_SEG_STRIDE,
   BristleRibbonEngine,

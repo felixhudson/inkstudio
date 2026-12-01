@@ -1,6 +1,6 @@
 import { buildBlendModeGlsl } from './blendModesGlsl';
 import { buildScreentoneGlsl } from './screentoneGlsl';
-import { PIGMENT_GLSL_WEBGL2 } from '../../pigmentEngine';
+import { SPECTRAL_PIGMENT_GLSL } from '../../spectralPigmentEngine';
 
 // Document-Space Solid Polygon Shaders for Frame Border Folder Stencil Clipping & Borders
 // Clips fragments cleanly to [0, u_docDimensions] so off-canvas manga bleed (tachikiri) frames
@@ -394,7 +394,7 @@ void main() {
 
 // Live Physical Pigment Draft Compositing Fragment Shader (WebGL2)
 // Composites the active layer's existing pixels (u_layerTex) with the active stroke draft (u_draftTex)
-// in 7-channel Kubelka-Munk pigment latent space — matching CPU compositePigmentOverPixelInto 1-to-1
+// in 8-band spectral Kubelka-Munk pigment space — matching CPU compositePigmentOverPixelInto 1-to-1
 // for zero-pop live/commit parity.
 export const PIGMENT_DRAFT_FRAGMENT_SHADER = `#version 300 es
 precision highp float;
@@ -404,7 +404,6 @@ in vec2 v_uv;
 uniform sampler2D u_layerTex;
 uniform sampler2D u_draftTex;
 uniform sampler2D u_maskTex;
-uniform sampler2D u_pigmentLut;
 
 uniform vec2 u_docDimensions;
 uniform vec2 u_viewportSize;
@@ -428,7 +427,7 @@ uniform vec3 u_layerSubColor;
 
 out vec4 fragColor;
 
-${PIGMENT_GLSL_WEBGL2}
+${SPECTRAL_PIGMENT_GLSL}
 
 vec4 encodePigmentOverWhiteGpu(vec3 srcRgb, float sA, float strength) {
   if (sA <= 0.0001) return vec4(0.0);

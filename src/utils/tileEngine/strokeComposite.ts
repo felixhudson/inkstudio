@@ -8,7 +8,7 @@ import type { CspBrushCombineMode } from '../../types/editor';
 import {
   compositePigmentOverPixelInto,
   isPigmentCompatibleCombineMode,
-} from '../pigmentEngine';
+} from '../spectralPigmentEngine';
 import { packRGBATo1Bit, packRGBATo8Bit, unpack8BitToRGBA } from './pixelCodec';
 import {
   ISparseTileGridHost,

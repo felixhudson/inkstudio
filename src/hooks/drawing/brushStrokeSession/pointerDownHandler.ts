@@ -2,7 +2,7 @@ import React from 'react';
 import { Point, isBrushLikeTool } from '../../../types/editor';
 import { calculateStrokeWidth, getGpu2DContext } from '../../../utils/canvasUtils';
 import { PaintReservoir, LayerPixelSampler } from '../../../utils/colorMixingEngine';
-import { detectWhitePaperGround } from '../../../utils/pigmentEngine';
+import { detectWhitePaperGround } from '../../../utils/spectralPigmentEngine';
 import {
   isNaturalPaintBrush,
   NaturalPaintStrokeSession,

@@ -21,7 +21,6 @@ import {
   performanceManager,
 } from './performanceManager';
 import { SparseTileGrid, TILE_SIZE, globalTileGrid } from './tileEngine';
-import { invalidatePigmentLutTexture } from './pigmentEngine';
 import { calculateVisibleDocumentBounds } from './compositor/bounds';
 import { disposeFboSurface, disposePingPongTarget } from './compositor/fboManager';
 import { initGL, resetGLStateOnContextLost } from './compositor/glInit';
@@ -160,7 +159,6 @@ function createInitialCompositorState(
     uPigmentDraftLayerTexLoc: null,
     uPigmentDraftDraftTexLoc: null,
     uPigmentDraftMaskTexLoc: null,
-    uPigmentDraftLutTexLoc: null,
     uPigmentDraftDocDimensionsLoc: null,
     uPigmentDraftViewportSizeLoc: null,
     uPigmentDraftPanLoc: null,
@@ -562,7 +560,6 @@ export class ViewportCompositor {
         gl.deleteProgram(s.pigmentDraftProgram);
         s.pigmentDraftProgram = null;
       }
-      invalidatePigmentLutTexture(gl, true);
       if (s.adjProgram) {
         gl.deleteProgram(s.adjProgram);
         s.adjProgram = null;

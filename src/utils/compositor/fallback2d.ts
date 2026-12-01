@@ -4,7 +4,7 @@ import { applyMultiFrameClip, renderFrameBorder } from '../frameEngine';
 import {
   compositePigmentOverPixelInto,
   isPigmentCompatibleCombineMode,
-} from '../pigmentEngine';
+} from '../spectralPigmentEngine';
 import { applyScreentoneCPU } from '../screentoneEngine';
 import { SparseTileGrid, TILE_SIZE, TileBuffer } from '../tileEngine';
 import { applyAdjustment } from '../tonalEngine';

@@ -1,5 +1,4 @@
 import { TILE_SIZE } from '../tileEngine';
-import { invalidatePigmentLutTexture } from '../pigmentEngine';
 import {
   COMPOSITOR_FRAGMENT_SHADER,
   COMPOSITOR_VERTEX_SHADER,
@@ -211,7 +210,6 @@ export function initTileArrayPool(state: CompositorState, gl: WebGL2RenderingCon
 }
 
 export function resetGLStateOnContextLost(state: CompositorState): void {
-  invalidatePigmentLutTexture(state.gl, false);
   state.contextLost = true;
   state.gl = null;
   state.program = null;
@@ -454,7 +452,6 @@ export function initGL(state: CompositorState): boolean {
         state.uPigmentDraftLayerTexLoc = gl.getUniformLocation(pdProg, 'u_layerTex');
         state.uPigmentDraftDraftTexLoc = gl.getUniformLocation(pdProg, 'u_draftTex');
         state.uPigmentDraftMaskTexLoc = gl.getUniformLocation(pdProg, 'u_maskTex');
-        state.uPigmentDraftLutTexLoc = gl.getUniformLocation(pdProg, 'u_pigmentLut');
         state.uPigmentDraftDocDimensionsLoc = gl.getUniformLocation(pdProg, 'u_docDimensions');
         state.uPigmentDraftViewportSizeLoc = gl.getUniformLocation(pdProg, 'u_viewportSize');
         state.uPigmentDraftPanLoc = gl.getUniformLocation(pdProg, 'u_pan');

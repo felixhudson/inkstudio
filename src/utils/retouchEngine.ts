@@ -28,12 +28,12 @@ import {
   mixPigmentRgbOut,
 } from './colorMixingEngine';
 import {
-  PIGMENT_LATENT_SIZE,
+  SPECTRAL_STATE_SIZE,
   detectWhitePaperGround,
   encodePigmentOverWhiteOut,
-  pigmentLatentToSrgbOut,
-  srgbToPigmentLatentOut,
-} from './pigmentEngine';
+  spectralStateToSrgbOut,
+  srgbToSpectralStateOut,
+} from './spectralPigmentEngine';
 
 const _smudgeMixOut: RgbColor = { r: 0, g: 0, b: 0 };
 const _smudgeReloadOut: RgbColor = { r: 0, g: 0, b: 0 };
@@ -649,20 +649,20 @@ function applyBlurDab(
     premul[o + 3] = srcData[o + 3];
   }
 
-  // Optional 7-channel premultiplied Kubelka-Munk pigment latent buffers for true physical pigment blur
+  // Optional 12-channel premultiplied 8-band spectral Kubelka-Munk buffers for true physical pigment blur
   let specPremul: Float32Array | null = null;
   let specHoriz: Float32Array | null = null;
   if (usePigment) {
-    specPremul = new Float32Array(pw * ph * PIGMENT_LATENT_SIZE);
-    specHoriz = new Float32Array(pw * ph * PIGMENT_LATENT_SIZE);
-    const tmpSpec = new Float32Array(PIGMENT_LATENT_SIZE);
+    specPremul = new Float32Array(pw * ph * SPECTRAL_STATE_SIZE);
+    specHoriz = new Float32Array(pw * ph * SPECTRAL_STATE_SIZE);
+    const tmpSpec = new Float32Array(SPECTRAL_STATE_SIZE);
     for (let i = 0; i < pw * ph; i++) {
       const o = i * 4;
       const a = srcData[o + 3] / 255;
       if (a > 0) {
-        srgbToPigmentLatentOut(srcData[o], srcData[o + 1], srcData[o + 2], tmpSpec, 0);
-        const so = i * PIGMENT_LATENT_SIZE;
-        for (let c = 0; c < PIGMENT_LATENT_SIZE; c++) {
+        srgbToSpectralStateOut(srcData[o], srcData[o + 1], srcData[o + 2], tmpSpec, 0);
+        const so = i * SPECTRAL_STATE_SIZE;
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
           specPremul[so + c] = tmpSpec[c] * a;
         }
       }
@@ -670,7 +670,7 @@ function applyBlurDab(
   }
 
   // Horizontal pass
-  const sRowSum = usePigment ? new Float32Array(PIGMENT_LATENT_SIZE) : null;
+  const sRowSum = usePigment ? new Float32Array(SPECTRAL_STATE_SIZE) : null;
   for (let y = 0; y < ph; y++) {
     const rowBase = y * pw;
     let sr = 0;
@@ -686,8 +686,8 @@ function applyBlurDab(
       sb += premul[o + 2];
       sa += premul[o + 3];
       if (sRowSum && specPremul) {
-        const so = (rowBase + sx) * PIGMENT_LATENT_SIZE;
-        for (let c = 0; c < PIGMENT_LATENT_SIZE; c++) sRowSum[c] += specPremul[so + c];
+        const so = (rowBase + sx) * SPECTRAL_STATE_SIZE;
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) sRowSum[c] += specPremul[so + c];
       }
     }
     for (let x = 0; x < pw; x++) {
@@ -697,8 +697,8 @@ function applyBlurDab(
       horiz[o + 2] = sb * invK;
       horiz[o + 3] = sa * invK;
       if (sRowSum && specHoriz) {
-        const so = (rowBase + x) * PIGMENT_LATENT_SIZE;
-        for (let c = 0; c < PIGMENT_LATENT_SIZE; c++) specHoriz[so + c] = sRowSum[c] * invK;
+        const so = (rowBase + x) * SPECTRAL_STATE_SIZE;
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) specHoriz[so + c] = sRowSum[c] * invK;
       }
 
       const remX = x - blurK < 0 ? 0 : x - blurK;
@@ -710,9 +710,9 @@ function applyBlurDab(
       sb += premul[ao + 2] - premul[ro + 2];
       sa += premul[ao + 3] - premul[ro + 3];
       if (sRowSum && specPremul) {
-        const rso = (rowBase + remX) * PIGMENT_LATENT_SIZE;
-        const aso = (rowBase + addX) * PIGMENT_LATENT_SIZE;
-        for (let c = 0; c < PIGMENT_LATENT_SIZE; c++) {
+        const rso = (rowBase + remX) * SPECTRAL_STATE_SIZE;
+        const aso = (rowBase + addX) * SPECTRAL_STATE_SIZE;
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
           sRowSum[c] += specPremul[aso + c] - specPremul[rso + c];
         }
       }
@@ -730,8 +730,8 @@ function applyBlurDab(
 
   snapshotRoiTiles(grid, session.layerId, rx0, ry0, rw, rh, session.beforeSnapshot);
 
-  const sColSum = usePigment ? new Float32Array(PIGMENT_LATENT_SIZE) : null;
-  const sColDec = usePigment ? new Float32Array(PIGMENT_LATENT_SIZE) : null;
+  const sColSum = usePigment ? new Float32Array(SPECTRAL_STATE_SIZE) : null;
+  const sColDec = usePigment ? new Float32Array(SPECTRAL_STATE_SIZE) : null;
 
   for (let lx = 0; lx < rw; lx++) {
     const sx = rx0 - px0 + lx;
@@ -752,8 +752,8 @@ function applyBlurDab(
       sb += horiz[o + 2];
       sa += horiz[o + 3];
       if (sColSum && specHoriz) {
-        const so = (sy * pw + sx) * PIGMENT_LATENT_SIZE;
-        for (let c = 0; c < PIGMENT_LATENT_SIZE; c++) sColSum[c] += specHoriz[so + c];
+        const so = (sy * pw + sx) * SPECTRAL_STATE_SIZE;
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) sColSum[c] += specHoriz[so + c];
       }
     }
 
@@ -771,10 +771,10 @@ function applyBlurDab(
       const hasPigBlur = Boolean(sColSum && sColDec && ba > 0.5);
       if (hasPigBlur && sColSum && sColDec) {
         const invAlphaNorm = 1 / ((ba / 255) * kSize);
-        for (let c = 0; c < PIGMENT_LATENT_SIZE; c++) {
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
           sColDec[c] = sColSum[c] * invAlphaNorm;
         }
-        pigmentLatentToSrgbOut(sColDec, 0, _blurDecodeOut);
+        spectralStateToSrgbOut(sColDec, 0, _blurDecodeOut);
         const invBa = 255 / ba;
         const regBlurR = br * invBa;
         const regBlurG = bg * invBa;
@@ -793,9 +793,9 @@ function applyBlurDab(
       sb += horiz[ao + 2] - horiz[ro + 2];
       sa += horiz[ao + 3] - horiz[ro + 3];
       if (sColSum && specHoriz) {
-        const rso = (remY * pw + sx) * PIGMENT_LATENT_SIZE;
-        const aso = (addY * pw + sx) * PIGMENT_LATENT_SIZE;
-        for (let c = 0; c < PIGMENT_LATENT_SIZE; c++) {
+        const rso = (remY * pw + sx) * SPECTRAL_STATE_SIZE;
+        const aso = (addY * pw + sx) * SPECTRAL_STATE_SIZE;
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
           sColSum[c] += specHoriz[aso + c] - specHoriz[rso + c];
         }
       }

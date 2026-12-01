@@ -301,7 +301,6 @@ export interface CompositorState {
   uPigmentDraftLayerTexLoc: WebGLUniformLocation | null;
   uPigmentDraftDraftTexLoc: WebGLUniformLocation | null;
   uPigmentDraftMaskTexLoc: WebGLUniformLocation | null;
-  uPigmentDraftLutTexLoc: WebGLUniformLocation | null;
   uPigmentDraftDocDimensionsLoc: WebGLUniformLocation | null;
   uPigmentDraftViewportSizeLoc: WebGLUniformLocation | null;
   uPigmentDraftPanLoc: WebGLUniformLocation | null;

@@ -142,20 +142,20 @@ export function oklabToLinearRgb(L: number, a: number, b: number): { r: number; 
 import { SparseTileGrid, TILE_SIZE, globalTileGrid } from './tileEngine';
 import type { BristleProfilePreset, BristleSettings, NaturalMixingMode, NaturalPaintSettings } from '../types/editor';
 import {
-  PIGMENT_LATENT_SIZE,
-  pigmentLatentToSrgbOut,
+  SPECTRAL_STATE_SIZE,
+  spectralStateToSrgbOut,
   pigmentMixRgbOut,
-  srgbToPigmentLatentOut,
-} from './pigmentEngine';
+  srgbToSpectralStateOut,
+} from './spectralPigmentEngine';
 
 // -------------------------------------------------------------
-// Physical Kubelka-Munk 4-Pigment + Residual Latent Space Engine
-// Uses a calibrated 64x64x64 3D pigment concentration LUT + 20-term cubic
-// Bernstein polynomial (7-float latent space: 4 physical pigment concentrations
-// + 3 linear sRGB residuals).
+// Clean-Room 8-Band Spectral Two-Constant Kubelka-Munk + Saunderson Engine
+// Uses analytical 8-band visible reflectance spectra (410..680 nm) with
+// Kubelka-Munk (1931) absorption/scattering and Saunderson (1942) air-binder
+// reflection correction (12-float linear spectral state, zero external LUTs).
 // Guarantees:
 // - Blue + Yellow -> vibrant natural Green (no muddy gray)
-// - Dark Navy / Crimson / Emerald + White -> luminous Cerulean / Magenta / Teal
+// - Dark Navy / Crimson / Emerald + White -> luminous Cerulean / Rose / Teal
 // - Red + Blue -> rich Violet; Red + Yellow -> luminous Orange
 // - Exact self-mix invariance: mix(c, c, t) === c
 // - Exact neutral-gray invariance: Black + White stays strictly neutral gray
@@ -179,7 +179,7 @@ function fastOneMinusExpNeg(x: number): number {
 }
 
 /**
- * Encodes an sRGB color [0..255] into 7 Kubelka-Munk pigment latent components
+ * Encodes an sRGB color [0..255] into 12 spectral Kubelka-Munk state components
  * written starting at `offset`. Useful for separable pigment convolution (Pigment Blur).
  */
 export function encodeSrgbToPigmentLatent(
@@ -189,32 +189,32 @@ export function encodeSrgbToPigmentLatent(
   out: Float32Array,
   offset: number
 ): void {
-  srgbToPigmentLatentOut(r, g, b, out, offset);
+  srgbToSpectralStateOut(r, g, b, out, offset);
 }
 
 /**
- * Decodes 7 Kubelka-Munk pigment latent components back to sRGB [0..255].
+ * Decodes 12 spectral Kubelka-Munk state components back to sRGB [0..255].
  */
 export function decodePigmentLatentToSrgb(
   buf: Float32Array,
   offset: number,
   out: RgbColor
 ): RgbColor {
-  return pigmentLatentToSrgbOut(buf, offset, out);
+  return spectralStateToSrgbOut(buf, offset, out);
 }
 
 /**
- * Backward-compatible alias for encoding sRGB into 7-channel pigment latent space.
+ * Backward-compatible alias for encoding sRGB into 12-channel spectral K/S state.
  */
 export const encodeSrgbToSpectralKS = encodeSrgbToPigmentLatent;
 
 /**
- * Backward-compatible alias for decoding 7-channel pigment latent space to sRGB.
+ * Backward-compatible alias for decoding 12-channel spectral K/S state to sRGB.
  */
 export const decodeSpectralKSToSrgb = decodePigmentLatentToSrgb;
 
 /**
- * Zero-allocation physical Kubelka-Munk pigment mixer writing directly into `out`.
+ * Zero-allocation physical 8-band spectral Kubelka-Munk pigment mixer writing directly into `out`.
  * `pigmentStrength` in [0..1]: 0.0 = regular sRGB blend, 1.0 = full physical pigment blend.
  */
 export function mixPigmentRgbOut(
@@ -232,18 +232,18 @@ export function mixPigmentRgbOut(
 }
 
 // Reusable scratch buffers for zero-allocation pigment sampling & deposit in LayerPixelSampler
-const _samplerLatTmp = new Float32Array(PIGMENT_LATENT_SIZE);
-const _samplerLatAcc = new Float32Array(PIGMENT_LATENT_SIZE);
-const _samplerRgbScratch: RgbColor = { r: 0, g: 0, b: 0 };
+const _samplerLatTmp = new Float32Array(SPECTRAL_STATE_SIZE);
+const _samplerLatAcc = new Float32Array(SPECTRAL_STATE_SIZE);
 const _sample5TapR = new Uint8Array(5);
 const _sample5TapG = new Uint8Array(5);
 const _sample5TapB = new Uint8Array(5);
 const _sample5TapW = new Float32Array(5);
+const _samplerRgbScratch: RgbColor = { r: 0, g: 0, b: 0 };
 
 /**
- * Subtractive Pigment Mixing (Physical Kubelka-Munk 4-Pigment Latent Engine).
+ * Subtractive Pigment Mixing (8-Band Spectral Two-Constant Kubelka-Munk Engine).
  * Simulates real-world paint absorption and scattering where Blue + Yellow = vibrant Green,
- * Dark Navy / Crimson / Emerald + White = luminous Cerulean / Magenta / Teal,
+ * Dark Navy / Crimson / Emerald + White = luminous Cerulean / Rose / Teal,
  * Red + Blue = Violet, Red + Yellow = Orange.
  */
 export function mixSubtractivePigments(
@@ -473,8 +473,8 @@ export class LayerPixelSampler {
             if (alpha > 4) {
               const radialWeight = geomWeight * (alpha / 255);
               if (usePigment) {
-                srgbToPigmentLatentOut(tile[idx], tile[idx + 1], tile[idx + 2], _samplerLatTmp, 0);
-                for (let c = 0; c < 7; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * radialWeight;
+                srgbToSpectralStateOut(tile[idx], tile[idx + 1], tile[idx + 2], _samplerLatTmp, 0);
+                for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * radialWeight;
               } else {
                 sumR += tile[idx] * radialWeight;
                 sumG += tile[idx + 1] * radialWeight;
@@ -489,8 +489,8 @@ export class LayerPixelSampler {
       if (weightSum > 0.001 && radialAreaSum > 0) {
         if (usePigment) {
           const invW = 1 / weightSum;
-          for (let c = 0; c < 7; c++) _samplerLatAcc[c] *= invW;
-          pigmentLatentToSrgbOut(_samplerLatAcc, 0, _samplerRgbScratch);
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] *= invW;
+          spectralStateToSrgbOut(_samplerLatAcc, 0, _samplerRgbScratch);
           return {
             r: _samplerRgbScratch.r,
             g: _samplerRgbScratch.g,
@@ -551,8 +551,8 @@ export class LayerPixelSampler {
           if (alpha > 4) {
             const radialWeight = geomWeight * (alpha / 255);
             if (usePigment) {
-              srgbToPigmentLatentOut(this.data[idx], this.data[idx + 1], this.data[idx + 2], _samplerLatTmp, 0);
-              for (let c = 0; c < 7; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * radialWeight;
+              srgbToSpectralStateOut(this.data[idx], this.data[idx + 1], this.data[idx + 2], _samplerLatTmp, 0);
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * radialWeight;
             } else {
               sumR += this.data[idx] * radialWeight;
               sumG += this.data[idx + 1] * radialWeight;
@@ -567,8 +567,8 @@ export class LayerPixelSampler {
     if (weightSum > 0.001 && radialAreaSum > 0) {
       if (usePigment) {
         const invW = 1 / weightSum;
-        for (let c = 0; c < 7; c++) _samplerLatAcc[c] *= invW;
-        pigmentLatentToSrgbOut(_samplerLatAcc, 0, _samplerRgbScratch);
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] *= invW;
+        spectralStateToSrgbOut(_samplerLatAcc, 0, _samplerRgbScratch);
         return {
           r: _samplerRgbScratch.r,
           g: _samplerRgbScratch.g,
@@ -864,23 +864,11 @@ export class LayerPixelSampler {
           _samplerLatAcc.fill(0);
           for (let k = 0; k < tapCount; k++) {
             const tw = tapW[k];
-            srgbToPigmentLatentOut(tapR[k], tapG[k], tapB[k], _samplerLatTmp, 0);
-            _samplerLatAcc[0] += _samplerLatTmp[0] * tw;
-            _samplerLatAcc[1] += _samplerLatTmp[1] * tw;
-            _samplerLatAcc[2] += _samplerLatTmp[2] * tw;
-            _samplerLatAcc[3] += _samplerLatTmp[3] * tw;
-            _samplerLatAcc[4] += _samplerLatTmp[4] * tw;
-            _samplerLatAcc[5] += _samplerLatTmp[5] * tw;
-            _samplerLatAcc[6] += _samplerLatTmp[6] * tw;
+            srgbToSpectralStateOut(tapR[k], tapG[k], tapB[k], _samplerLatTmp, 0);
+            for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * tw;
           }
-          _samplerLatAcc[0] *= invW;
-          _samplerLatAcc[1] *= invW;
-          _samplerLatAcc[2] *= invW;
-          _samplerLatAcc[3] *= invW;
-          _samplerLatAcc[4] *= invW;
-          _samplerLatAcc[5] *= invW;
-          _samplerLatAcc[6] *= invW;
-          pigmentLatentToSrgbOut(_samplerLatAcc, 0, out);
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] *= invW;
+          spectralStateToSrgbOut(_samplerLatAcc, 0, out);
         } else {
           out.r = sumR * invW;
           out.g = sumG * invW;
@@ -956,23 +944,11 @@ export class LayerPixelSampler {
         _samplerLatAcc.fill(0);
         for (let k = 0; k < tapCount; k++) {
           const tw = tapW[k];
-          srgbToPigmentLatentOut(tapR[k], tapG[k], tapB[k], _samplerLatTmp, 0);
-          _samplerLatAcc[0] += _samplerLatTmp[0] * tw;
-          _samplerLatAcc[1] += _samplerLatTmp[1] * tw;
-          _samplerLatAcc[2] += _samplerLatTmp[2] * tw;
-          _samplerLatAcc[3] += _samplerLatTmp[3] * tw;
-          _samplerLatAcc[4] += _samplerLatTmp[4] * tw;
-          _samplerLatAcc[5] += _samplerLatTmp[5] * tw;
-          _samplerLatAcc[6] += _samplerLatTmp[6] * tw;
+          srgbToSpectralStateOut(tapR[k], tapG[k], tapB[k], _samplerLatTmp, 0);
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * tw;
         }
-        _samplerLatAcc[0] *= invW;
-        _samplerLatAcc[1] *= invW;
-        _samplerLatAcc[2] *= invW;
-        _samplerLatAcc[3] *= invW;
-        _samplerLatAcc[4] *= invW;
-        _samplerLatAcc[5] *= invW;
-        _samplerLatAcc[6] *= invW;
-        pigmentLatentToSrgbOut(_samplerLatAcc, 0, out);
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] *= invW;
+        spectralStateToSrgbOut(_samplerLatAcc, 0, out);
       } else {
         out.r = sumR * invW;
         out.g = sumG * invW;
@@ -1062,23 +1038,23 @@ export class LayerPixelSampler {
           if (differs) {
             _samplerLatAcc.fill(0);
             if (aw00 > 0) {
-              srgbToPigmentLatentOut(r00, g00, b00, _samplerLatTmp, 0);
-              for (let c = 0; c < 7; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw00;
+              srgbToSpectralStateOut(r00, g00, b00, _samplerLatTmp, 0);
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw00;
             }
             if (aw10 > 0) {
-              srgbToPigmentLatentOut(r10, g10, b10, _samplerLatTmp, 0);
-              for (let c = 0; c < 7; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw10;
+              srgbToSpectralStateOut(r10, g10, b10, _samplerLatTmp, 0);
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw10;
             }
             if (aw01 > 0) {
-              srgbToPigmentLatentOut(r01, g01, b01, _samplerLatTmp, 0);
-              for (let c = 0; c < 7; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw01;
+              srgbToSpectralStateOut(r01, g01, b01, _samplerLatTmp, 0);
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw01;
             }
             if (aw11 > 0) {
-              srgbToPigmentLatentOut(r11, g11, b11, _samplerLatTmp, 0);
-              for (let c = 0; c < 7; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw11;
+              srgbToSpectralStateOut(r11, g11, b11, _samplerLatTmp, 0);
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw11;
             }
-            for (let c = 0; c < 7; c++) _samplerLatAcc[c] *= inv;
-            pigmentLatentToSrgbOut(_samplerLatAcc, 0, out);
+            for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] *= inv;
+            spectralStateToSrgbOut(_samplerLatAcc, 0, out);
             out.a = sumA > 1 ? 1 : sumA;
             return out;
           }
@@ -1122,8 +1098,8 @@ export class LayerPixelSampler {
       if (ta > 0.002) {
         const aw = wt * ta;
         if (usePigment) {
-          srgbToPigmentLatentOut(tr, tg, tb, _samplerLatTmp, 0);
-          for (let c = 0; c < 7; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw;
+          srgbToSpectralStateOut(tr, tg, tb, _samplerLatTmp, 0);
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw;
         } else {
           sumR += tr * aw;
           sumG += tg * aw;
@@ -1141,8 +1117,8 @@ export class LayerPixelSampler {
     if (sumA > 0.002) {
       const inv = 1 / sumA;
       if (usePigment) {
-        for (let c = 0; c < 7; c++) _samplerLatAcc[c] *= inv;
-        pigmentLatentToSrgbOut(_samplerLatAcc, 0, out);
+        for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] *= inv;
+        spectralStateToSrgbOut(_samplerLatAcc, 0, out);
       } else {
         out.r = sumR * inv;
         out.g = sumG * inv;
@@ -1159,9 +1135,9 @@ export class LayerPixelSampler {
   }
 
   /**
-   * Zero-allocation O(1) bilinear sample directly into 7-channel Kubelka-Munk latent space
+   * Zero-allocation O(1) bilinear sample directly into 12-channel spectral Kubelka-Munk state
    * for SpatialTipMixer: eliminates redundant encode/decode roundtrips per texel!
-   * Writes linear RGB into `out` (and 7 latent floats into `outLat[outLatOff..+6]` when `out.a > 0.002`).
+   * Writes linear RGB into `out` (and 12 spectral floats into `outLat[outLatOff..+11]` when `out.a > 0.002`).
    */
   public sampleBilinearLatentFast(
     cx: number,
@@ -1288,38 +1264,30 @@ export class LayerPixelSampler {
       (aw11 > 0 && Math.abs(r11 - r00) + Math.abs(g11 - g00) + Math.abs(b11 - b00) > 12);
 
     if (!differs) {
-      srgbToPigmentLatentOut(linR, linG, linB, outLat, outLatOff);
+      srgbToSpectralStateOut(linR, linG, linB, outLat, outLatOff);
       return out;
     }
 
-    let l0 = 0, l1 = 0, l2 = 0, l3 = 0, l4 = 0, l5 = 0, l6 = 0;
+    _samplerLatAcc.fill(0);
     if (aw00 > 0) {
-      srgbToPigmentLatentOut(r00, g00, b00, _samplerLatTmp, 0);
-      l0 += _samplerLatTmp[0] * aw00; l1 += _samplerLatTmp[1] * aw00; l2 += _samplerLatTmp[2] * aw00;
-      l3 += _samplerLatTmp[3] * aw00; l4 += _samplerLatTmp[4] * aw00; l5 += _samplerLatTmp[5] * aw00; l6 += _samplerLatTmp[6] * aw00;
+      srgbToSpectralStateOut(r00, g00, b00, _samplerLatTmp, 0);
+      for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw00;
     }
     if (aw10 > 0) {
-      srgbToPigmentLatentOut(r10, g10, b10, _samplerLatTmp, 0);
-      l0 += _samplerLatTmp[0] * aw10; l1 += _samplerLatTmp[1] * aw10; l2 += _samplerLatTmp[2] * aw10;
-      l3 += _samplerLatTmp[3] * aw10; l4 += _samplerLatTmp[4] * aw10; l5 += _samplerLatTmp[5] * aw10; l6 += _samplerLatTmp[6] * aw10;
+      srgbToSpectralStateOut(r10, g10, b10, _samplerLatTmp, 0);
+      for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw10;
     }
     if (aw01 > 0) {
-      srgbToPigmentLatentOut(r01, g01, b01, _samplerLatTmp, 0);
-      l0 += _samplerLatTmp[0] * aw01; l1 += _samplerLatTmp[1] * aw01; l2 += _samplerLatTmp[2] * aw01;
-      l3 += _samplerLatTmp[3] * aw01; l4 += _samplerLatTmp[4] * aw01; l5 += _samplerLatTmp[5] * aw01; l6 += _samplerLatTmp[6] * aw01;
+      srgbToSpectralStateOut(r01, g01, b01, _samplerLatTmp, 0);
+      for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw01;
     }
     if (aw11 > 0) {
-      srgbToPigmentLatentOut(r11, g11, b11, _samplerLatTmp, 0);
-      l0 += _samplerLatTmp[0] * aw11; l1 += _samplerLatTmp[1] * aw11; l2 += _samplerLatTmp[2] * aw11;
-      l3 += _samplerLatTmp[3] * aw11; l4 += _samplerLatTmp[4] * aw11; l5 += _samplerLatTmp[5] * aw11; l6 += _samplerLatTmp[6] * aw11;
+      srgbToSpectralStateOut(r11, g11, b11, _samplerLatTmp, 0);
+      for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) _samplerLatAcc[c] += _samplerLatTmp[c] * aw11;
     }
-    outLat[outLatOff] = l0 * inv;
-    outLat[outLatOff + 1] = l1 * inv;
-    outLat[outLatOff + 2] = l2 * inv;
-    outLat[outLatOff + 3] = l3 * inv;
-    outLat[outLatOff + 4] = l4 * inv;
-    outLat[outLatOff + 5] = l5 * inv;
-    outLat[outLatOff + 6] = l6 * inv;
+    for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+      outLat[outLatOff + c] = _samplerLatAcc[c] * inv;
+    }
     return out;
   }
 
@@ -2377,8 +2345,8 @@ export class SpatialTipMixer {
   private uniG: number;
   private uniB: number;
   private uniCarry: number = 0;
-  private readonly uniLat = new Float32Array(PIGMENT_LATENT_SIZE);
-  private readonly freshLat = new Float32Array(PIGMENT_LATENT_SIZE);
+  private readonly uniLat = new Float32Array(SPECTRAL_STATE_SIZE);
+  private readonly freshLat = new Float32Array(SPECTRAL_STATE_SIZE);
   private cachedFreshR: number = -9999;
   private cachedFreshG: number = -9999;
   private cachedFreshB: number = -9999;
@@ -2393,11 +2361,11 @@ export class SpatialTipMixer {
   private readonly tmpR = new Float32Array(MAX_SPATIAL_COLOR_DIM * MAX_SPATIAL_COLOR_DIM);
   private readonly tmpG = new Float32Array(MAX_SPATIAL_COLOR_DIM * MAX_SPATIAL_COLOR_DIM);
   private readonly tmpB = new Float32Array(MAX_SPATIAL_COLOR_DIM * MAX_SPATIAL_COLOR_DIM);
-  private readonly latBuf = new Float32Array(MAX_SPATIAL_COLOR_DIM * MAX_SPATIAL_COLOR_DIM * PIGMENT_LATENT_SIZE);
-  private readonly latTmp = new Float32Array(MAX_SPATIAL_COLOR_DIM * MAX_SPATIAL_COLOR_DIM * PIGMENT_LATENT_SIZE);
-  private readonly canvasLatSum = new Float32Array(PIGMENT_LATENT_SIZE);
-  private readonly latSampleTmp = new Float32Array(PIGMENT_LATENT_SIZE);
-  private readonly latEqTmp = new Float32Array(PIGMENT_LATENT_SIZE);
+  private readonly latBuf = new Float32Array(MAX_SPATIAL_COLOR_DIM * MAX_SPATIAL_COLOR_DIM * SPECTRAL_STATE_SIZE);
+  private readonly latTmp = new Float32Array(MAX_SPATIAL_COLOR_DIM * MAX_SPATIAL_COLOR_DIM * SPECTRAL_STATE_SIZE);
+  private readonly canvasLatSum = new Float32Array(SPECTRAL_STATE_SIZE);
+  private readonly latSampleTmp = new Float32Array(SPECTRAL_STATE_SIZE);
+  private readonly latEqTmp = new Float32Array(SPECTRAL_STATE_SIZE);
 
   private readonly surfacePool = new Map<number, SpatialSurfaceEntry>();
   private scratchCanvas: HTMLCanvasElement | null = null;
@@ -2583,7 +2551,7 @@ export class SpatialTipMixer {
     const freshLat = this.freshLat;
     if (usePigment) {
       if (freshR !== this.cachedFreshR || freshG !== this.cachedFreshG || freshB !== this.cachedFreshB) {
-        srgbToPigmentLatentOut(freshR, freshG, freshB, freshLat, 0);
+        srgbToSpectralStateOut(freshR, freshG, freshB, freshLat, 0);
         this.cachedFreshR = freshR;
         this.cachedFreshG = freshG;
         this.cachedFreshB = freshB;
@@ -2591,21 +2559,21 @@ export class SpatialTipMixer {
       // If stroke switched into pigment mode after already initializing in linear mode, sync latBuf once
       if (!firstTouch && !this.latInitialized) {
         for (let i = 0; i < totalTexels; i++) {
-          srgbToPigmentLatentOut(this.bufR[i], this.bufG[i], this.bufB[i], this.latBuf, i * 7);
+          srgbToSpectralStateOut(this.bufR[i], this.bufG[i], this.bufB[i], this.latBuf, i * SPECTRAL_STATE_SIZE);
           if (partialPigment) {
             this.linR[i] = this.bufR[i];
             this.linG[i] = this.bufG[i];
             this.linB[i] = this.bufB[i];
           }
         }
-        srgbToPigmentLatentOut(this.uniR, this.uniG, this.uniB, this.uniLat, 0);
+        srgbToSpectralStateOut(this.uniR, this.uniG, this.uniB, this.uniLat, 0);
         this.latInitialized = true;
       }
     }
 
     // 1. Sample underlying canvas & update 2D oriented paint buffer
-    // When usePigment is active, ALL mixing & diffusion run directly in 7-channel Kubelka-Munk latent
-    // space (7 linear float ops/texel) with ONE single decode at the end of Step 2 — 15-25x faster!
+    // When usePigment is active, ALL mixing & diffusion run directly in 12-channel spectral Kubelka-Munk
+    // state with ONE single decode at the end of Step 2 — 15-25x faster!
     const stretchPickupBoost = 1.0 + clampedStretch * (isRunning ? 1.45 : 1.15);
     const wFreshBase = clampedAmount * (isRunning ? 0.72 : 0.88);
     const wFreshFirst = clampedAmount * (isRunning ? 0.75 : 0.9);
@@ -2625,14 +2593,8 @@ export class SpatialTipMixer {
         this.bufA[i] = 1.0;
         this.bufCarry[i] = 0.0;
         if (usePigment) {
-          const lo = i * 7;
-          latBuf[lo] = freshLat[0];
-          latBuf[lo + 1] = freshLat[1];
-          latBuf[lo + 2] = freshLat[2];
-          latBuf[lo + 3] = freshLat[3];
-          latBuf[lo + 4] = freshLat[4];
-          latBuf[lo + 5] = freshLat[5];
-          latBuf[lo + 6] = freshLat[6];
+          const lo = i * SPECTRAL_STATE_SIZE;
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latBuf[lo + c] = freshLat[c];
         }
       }
       sumBufR = freshR * totalTexels;
@@ -2649,7 +2611,7 @@ export class SpatialTipMixer {
         let wy = p.y + lx0Start * sinA + ly * cosA;
         for (let gx = 0; gx < gw; gx++) {
           const idx = rowOff + gx;
-          const lo = idx * 7;
+          const lo = idx * SPECTRAL_STATE_SIZE;
           const sampled = sampler
             ? sampler.sampleBilinearLatentFast(wx, wy, this.sampleScratch, latSamp, 0)
             : ((this.sampleScratch.a = 0), this.sampleScratch);
@@ -2663,13 +2625,7 @@ export class SpatialTipMixer {
               canvasSumR += sampled.r * ca;
               canvasSumG += sampled.g * ca;
               canvasSumB += sampled.b * ca;
-              this.canvasLatSum[0] += latSamp[0] * ca;
-              this.canvasLatSum[1] += latSamp[1] * ca;
-              this.canvasLatSum[2] += latSamp[2] * ca;
-              this.canvasLatSum[3] += latSamp[3] * ca;
-              this.canvasLatSum[4] += latSamp[4] * ca;
-              this.canvasLatSum[5] += latSamp[5] * ca;
-              this.canvasLatSum[6] += latSamp[6] * ca;
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) this.canvasLatSum[c] += latSamp[c] * ca;
               canvasAlphaSum += ca;
             }
           }
@@ -2677,15 +2633,12 @@ export class SpatialTipMixer {
           if (firstTouch) {
             if (isPureSmudge) {
               if (ca > 0.002) {
-                latBuf[lo] = latSamp[0]; latBuf[lo + 1] = latSamp[1]; latBuf[lo + 2] = latSamp[2];
-                latBuf[lo + 3] = latSamp[3]; latBuf[lo + 4] = latSamp[4]; latBuf[lo + 5] = latSamp[5];
-                latBuf[lo + 6] = latSamp[6];
+                for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latBuf[lo + c] = latSamp[c];
                 if (partialPigment) {
                   this.linR[idx] = sampled.r; this.linG[idx] = sampled.g; this.linB[idx] = sampled.b;
                 }
               } else {
-                latBuf[lo] = 0; latBuf[lo + 1] = 0; latBuf[lo + 2] = 0; latBuf[lo + 3] = 1;
-                latBuf[lo + 4] = 0; latBuf[lo + 5] = 0; latBuf[lo + 6] = 0;
+                srgbToSpectralStateOut(255, 255, 255, latBuf, lo);
                 if (partialPigment) {
                   this.linR[idx] = 255; this.linG[idx] = 255; this.linB[idx] = 255;
                 }
@@ -2696,13 +2649,9 @@ export class SpatialTipMixer {
               const wCanvas = (1.0 - clampedAmount) * stretchPickupBoost * ca;
               const eqFresh = wFreshFirst / Math.max(1e-4, wFreshFirst + wCanvas);
               const invEq = 1.0 - eqFresh;
-              latBuf[lo] = latSamp[0] * invEq + freshLat[0] * eqFresh;
-              latBuf[lo + 1] = latSamp[1] * invEq + freshLat[1] * eqFresh;
-              latBuf[lo + 2] = latSamp[2] * invEq + freshLat[2] * eqFresh;
-              latBuf[lo + 3] = latSamp[3] * invEq + freshLat[3] * eqFresh;
-              latBuf[lo + 4] = latSamp[4] * invEq + freshLat[4] * eqFresh;
-              latBuf[lo + 5] = latSamp[5] * invEq + freshLat[5] * eqFresh;
-              latBuf[lo + 6] = latSamp[6] * invEq + freshLat[6] * eqFresh;
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                latBuf[lo + c] = latSamp[c] * invEq + freshLat[c] * eqFresh;
+              }
               if (partialPigment) {
                 this.linR[idx] = sampled.r * invEq + freshR * eqFresh;
                 this.linG[idx] = sampled.g * invEq + freshG * eqFresh;
@@ -2711,9 +2660,7 @@ export class SpatialTipMixer {
               this.bufA[idx] = 1.0;
               this.bufCarry[idx] = Math.min(1.0, ca * (1.0 - eqFresh * 0.65));
             } else {
-              latBuf[lo] = freshLat[0]; latBuf[lo + 1] = freshLat[1]; latBuf[lo + 2] = freshLat[2];
-              latBuf[lo + 3] = freshLat[3]; latBuf[lo + 4] = freshLat[4]; latBuf[lo + 5] = freshLat[5];
-              latBuf[lo + 6] = freshLat[6];
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latBuf[lo + c] = freshLat[c];
               if (partialPigment) {
                 this.linR[idx] = freshR; this.linG[idx] = freshG; this.linB[idx] = freshB;
               }
@@ -2725,22 +2672,16 @@ export class SpatialTipMixer {
               const rate = Math.min(1.0, pickupRate * (0.55 + 0.45 * ca));
               const curA = this.bufA[idx];
               if (curA <= 0.02) {
-                latBuf[lo] = latSamp[0]; latBuf[lo + 1] = latSamp[1]; latBuf[lo + 2] = latSamp[2];
-                latBuf[lo + 3] = latSamp[3]; latBuf[lo + 4] = latSamp[4]; latBuf[lo + 5] = latSamp[5];
-                latBuf[lo + 6] = latSamp[6];
+                for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latBuf[lo + c] = latSamp[c];
                 if (partialPigment) {
                   this.linR[idx] = sampled.r; this.linG[idx] = sampled.g; this.linB[idx] = sampled.b;
                 }
                 this.bufA[idx] = ca;
                 this.bufCarry[idx] = ca;
               } else {
-                latBuf[lo] += (latSamp[0] - latBuf[lo]) * rate;
-                latBuf[lo + 1] += (latSamp[1] - latBuf[lo + 1]) * rate;
-                latBuf[lo + 2] += (latSamp[2] - latBuf[lo + 2]) * rate;
-                latBuf[lo + 3] += (latSamp[3] - latBuf[lo + 3]) * rate;
-                latBuf[lo + 4] += (latSamp[4] - latBuf[lo + 4]) * rate;
-                latBuf[lo + 5] += (latSamp[5] - latBuf[lo + 5]) * rate;
-                latBuf[lo + 6] += (latSamp[6] - latBuf[lo + 6]) * rate;
+                for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                  latBuf[lo + c] += (latSamp[c] - latBuf[lo + c]) * rate;
+                }
                 if (partialPigment) {
                   this.linR[idx] += (sampled.r - this.linR[idx]) * rate;
                   this.linG[idx] += (sampled.g - this.linG[idx]) * rate;
@@ -2754,13 +2695,9 @@ export class SpatialTipMixer {
               const wCanvas = (1.0 - clampedAmount) * stretchPickupBoost * ca;
               const eqFresh = wFreshBase / Math.max(1e-4, wFreshBase + wCanvas);
               const invEq = 1.0 - eqFresh;
-              latBuf[lo] += (latSamp[0] * invEq + freshLat[0] * eqFresh - latBuf[lo]) * pickupRate;
-              latBuf[lo + 1] += (latSamp[1] * invEq + freshLat[1] * eqFresh - latBuf[lo + 1]) * pickupRate;
-              latBuf[lo + 2] += (latSamp[2] * invEq + freshLat[2] * eqFresh - latBuf[lo + 2]) * pickupRate;
-              latBuf[lo + 3] += (latSamp[3] * invEq + freshLat[3] * eqFresh - latBuf[lo + 3]) * pickupRate;
-              latBuf[lo + 4] += (latSamp[4] * invEq + freshLat[4] * eqFresh - latBuf[lo + 4]) * pickupRate;
-              latBuf[lo + 5] += (latSamp[5] * invEq + freshLat[5] * eqFresh - latBuf[lo + 5]) * pickupRate;
-              latBuf[lo + 6] += (latSamp[6] * invEq + freshLat[6] * eqFresh - latBuf[lo + 6]) * pickupRate;
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                latBuf[lo + c] += (latSamp[c] * invEq + freshLat[c] * eqFresh - latBuf[lo + c]) * pickupRate;
+              }
               if (partialPigment) {
                 this.linR[idx] += (sampled.r * invEq + freshR * eqFresh - this.linR[idx]) * pickupRate;
                 this.linG[idx] += (sampled.g * invEq + freshG * eqFresh - this.linG[idx]) * pickupRate;
@@ -2775,13 +2712,9 @@ export class SpatialTipMixer {
               this.bufA[idx] = Math.max(0, this.bufA[idx] * (1.0 - smudgeDecay));
               this.bufCarry[idx] = Math.max(0, this.bufCarry[idx] * (1.0 - carryDecay));
             } else {
-              latBuf[lo] += (freshLat[0] - latBuf[lo]) * recoverRate;
-              latBuf[lo + 1] += (freshLat[1] - latBuf[lo + 1]) * recoverRate;
-              latBuf[lo + 2] += (freshLat[2] - latBuf[lo + 2]) * recoverRate;
-              latBuf[lo + 3] += (freshLat[3] - latBuf[lo + 3]) * recoverRate;
-              latBuf[lo + 4] += (freshLat[4] - latBuf[lo + 4]) * recoverRate;
-              latBuf[lo + 5] += (freshLat[5] - latBuf[lo + 5]) * recoverRate;
-              latBuf[lo + 6] += (freshLat[6] - latBuf[lo + 6]) * recoverRate;
+              for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                latBuf[lo + c] += (freshLat[c] - latBuf[lo + c]) * recoverRate;
+              }
               if (partialPigment) {
                 this.linR[idx] += (freshR - this.linR[idx]) * recoverRate;
                 this.linG[idx] += (freshG - this.linG[idx]) * recoverRate;
@@ -2915,7 +2848,7 @@ export class SpatialTipMixer {
       if (usePigment) {
         const uniLat = this.uniLat;
         if (hasCanvasAvg) {
-          for (let c = 0; c < 7; c++) latSamp[c] = this.canvasLatSum[c] * invCa;
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latSamp[c] = this.canvasLatSum[c] * invCa;
         }
         const avgLinR = hasCanvasAvg ? canvasSumR * invCa : 0;
         const avgLinG = hasCanvasAvg ? canvasSumG * invCa : 0;
@@ -2926,13 +2859,13 @@ export class SpatialTipMixer {
             const wCanvasUni = (1.0 - clampedAmount) * stretchPickupBoost * avgCanvasCa;
             const uniFresh = wFreshFirst / Math.max(1e-4, wFreshFirst + wCanvasUni);
             const invUF = 1.0 - uniFresh;
-            for (let c = 0; c < 7; c++) uniLat[c] = latSamp[c] * invUF + freshLat[c] * uniFresh;
+            for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) uniLat[c] = latSamp[c] * invUF + freshLat[c] * uniFresh;
             this.uniR = avgLinR * invUF + freshR * uniFresh;
             this.uniG = avgLinG * invUF + freshG * uniFresh;
             this.uniB = avgLinB * invUF + freshB * uniFresh;
             this.uniCarry = Math.min(1.0, avgCanvasCa * (1.0 - uniFresh * 0.65));
           } else {
-            for (let c = 0; c < 7; c++) uniLat[c] = freshLat[c];
+            for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) uniLat[c] = freshLat[c];
             this.uniR = freshR;
             this.uniG = freshG;
             this.uniB = freshB;
@@ -2942,7 +2875,7 @@ export class SpatialTipMixer {
           const wCanvasUni = (1.0 - clampedAmount) * stretchPickupBoost * avgCanvasCa;
           const uniFresh = wFreshBase / Math.max(1e-4, wFreshBase + wCanvasUni);
           const invUF = 1.0 - uniFresh;
-          for (let c = 0; c < 7; c++) {
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
             latEq[c] = latSamp[c] * invUF + freshLat[c] * uniFresh;
             uniLat[c] += (latEq[c] - uniLat[c]) * pickupRate;
           }
@@ -2954,7 +2887,7 @@ export class SpatialTipMixer {
           const targetCarry = Math.min(1.0, avgCanvasCa * (1.0 - uniFresh * 0.55));
           this.uniCarry += (targetCarry - this.uniCarry) * pickupRate;
         } else if (step > 0) {
-          for (let c = 0; c < 7; c++) uniLat[c] += (freshLat[c] - uniLat[c]) * recoverRate;
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) uniLat[c] += (freshLat[c] - uniLat[c]) * recoverRate;
           if (partialPigment) {
             this.uniR += (freshR - this.uniR) * recoverRate;
             this.uniG += (freshG - this.uniG) * recoverRate;
@@ -2963,16 +2896,11 @@ export class SpatialTipMixer {
           this.uniCarry = Math.max(0, this.uniCarry * (1.0 - carryDecay));
         }
 
-        const u0 = uniLat[0], u1 = uniLat[1], u2 = uniLat[2], u3 = uniLat[3], u4 = uniLat[4], u5 = uniLat[5], u6 = uniLat[6];
         for (let i = 0; i < totalTexels; i++) {
-          const lo = i * 7;
-          latBuf[lo] = latBuf[lo] * invU + u0 * u;
-          latBuf[lo + 1] = latBuf[lo + 1] * invU + u1 * u;
-          latBuf[lo + 2] = latBuf[lo + 2] * invU + u2 * u;
-          latBuf[lo + 3] = latBuf[lo + 3] * invU + u3 * u;
-          latBuf[lo + 4] = latBuf[lo + 4] * invU + u4 * u;
-          latBuf[lo + 5] = latBuf[lo + 5] * invU + u5 * u;
-          latBuf[lo + 6] = latBuf[lo + 6] * invU + u6 * u;
+          const lo = i * SPECTRAL_STATE_SIZE;
+          for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+            latBuf[lo + c] = latBuf[lo + c] * invU + uniLat[c] * u;
+          }
           if (partialPigment) {
             this.linR[i] = this.linR[i] * invU + this.uniR * u;
             this.linG[i] = this.linG[i] * invU + this.uniG * u;
@@ -3034,7 +2962,7 @@ export class SpatialTipMixer {
     }
 
     // 2. Lateral / isotropic pigment diffusion & CSP useBlur optical smoothing:
-    // - When pigment mode is active, `this.latBuf` is ALREADY in 7-channel Kubelka-Munk latent space
+    // - When pigment mode is active, `this.latBuf` is ALREADY in 12-channel spectral Kubelka-Munk state
     //   so convolution runs directly with ZERO per-dab re-encoding!
     if (!isFullFresh && blendUniformity < 0.999 && gw >= 4 && gh >= 4) {
       if (blurAmt > 0.005) {
@@ -3048,12 +2976,10 @@ export class SpatialTipMixer {
               const row = gy * gw;
               for (let gx = 0; gx < gw; gx++) {
                 const i = row + gx;
-                const lo = i * 7;
+                const lo = i * SPECTRAL_STATE_SIZE;
                 const aC = this.bufA[i];
                 if (aC <= 0.001) {
-                  latTmp[lo] = latBuf[lo]; latTmp[lo + 1] = latBuf[lo + 1]; latTmp[lo + 2] = latBuf[lo + 2];
-                  latTmp[lo + 3] = latBuf[lo + 3]; latTmp[lo + 4] = latBuf[lo + 4]; latTmp[lo + 5] = latBuf[lo + 5];
-                  latTmp[lo + 6] = latBuf[lo + 6];
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latTmp[lo + c] = latBuf[lo + c];
                   continue;
                 }
                 const iL = row + (gx > 0 ? gx - 1 : 0);
@@ -3064,19 +2990,13 @@ export class SpatialTipMixer {
                 const wSum = wL + wC + wR;
                 if (wSum > 1e-4) {
                   const invW = 1.0 / wSum;
-                  const loL = iL * 7;
-                  const loR = iR * 7;
-                  latTmp[lo] = (latBuf[loL] * wL + latBuf[lo] * wC + latBuf[loR] * wR) * invW;
-                  latTmp[lo + 1] = (latBuf[loL + 1] * wL + latBuf[lo + 1] * wC + latBuf[loR + 1] * wR) * invW;
-                  latTmp[lo + 2] = (latBuf[loL + 2] * wL + latBuf[lo + 2] * wC + latBuf[loR + 2] * wR) * invW;
-                  latTmp[lo + 3] = (latBuf[loL + 3] * wL + latBuf[lo + 3] * wC + latBuf[loR + 3] * wR) * invW;
-                  latTmp[lo + 4] = (latBuf[loL + 4] * wL + latBuf[lo + 4] * wC + latBuf[loR + 4] * wR) * invW;
-                  latTmp[lo + 5] = (latBuf[loL + 5] * wL + latBuf[lo + 5] * wC + latBuf[loR + 5] * wR) * invW;
-                  latTmp[lo + 6] = (latBuf[loL + 6] * wL + latBuf[lo + 6] * wC + latBuf[loR + 6] * wR) * invW;
+                  const loL = iL * SPECTRAL_STATE_SIZE;
+                  const loR = iR * SPECTRAL_STATE_SIZE;
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                    latTmp[lo + c] = (latBuf[loL + c] * wL + latBuf[lo + c] * wC + latBuf[loR + c] * wR) * invW;
+                  }
                 } else {
-                  latTmp[lo] = latBuf[lo]; latTmp[lo + 1] = latBuf[lo + 1]; latTmp[lo + 2] = latBuf[lo + 2];
-                  latTmp[lo + 3] = latBuf[lo + 3]; latTmp[lo + 4] = latBuf[lo + 4]; latTmp[lo + 5] = latBuf[lo + 5];
-                  latTmp[lo + 6] = latBuf[lo + 6];
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latTmp[lo + c] = latBuf[lo + c];
                 }
               }
             }
@@ -3086,12 +3006,10 @@ export class SpatialTipMixer {
               const rowDn = (gy < gh - 1 ? gy + 1 : gh - 1) * gw;
               for (let gx = 0; gx < gw; gx++) {
                 const i = row + gx;
-                const lo = i * 7;
+                const lo = i * SPECTRAL_STATE_SIZE;
                 const aC = this.bufA[i];
                 if (aC <= 0.001) {
-                  latBuf[lo] = latTmp[lo]; latBuf[lo + 1] = latTmp[lo + 1]; latBuf[lo + 2] = latTmp[lo + 2];
-                  latBuf[lo + 3] = latTmp[lo + 3]; latBuf[lo + 4] = latTmp[lo + 4]; latBuf[lo + 5] = latTmp[lo + 5];
-                  latBuf[lo + 6] = latTmp[lo + 6];
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latBuf[lo + c] = latTmp[lo + c];
                   continue;
                 }
                 const iU = rowUp + gx;
@@ -3102,19 +3020,13 @@ export class SpatialTipMixer {
                 const wSum = wU + wC + wD;
                 if (wSum > 1e-4) {
                   const invW = 1.0 / wSum;
-                  const loU = iU * 7;
-                  const loD = iD * 7;
-                  latBuf[lo] = (latTmp[loU] * wU + latTmp[lo] * wC + latTmp[loD] * wD) * invW;
-                  latBuf[lo + 1] = (latTmp[loU + 1] * wU + latTmp[lo + 1] * wC + latTmp[loD + 1] * wD) * invW;
-                  latBuf[lo + 2] = (latTmp[loU + 2] * wU + latTmp[lo + 2] * wC + latTmp[loD + 2] * wD) * invW;
-                  latBuf[lo + 3] = (latTmp[loU + 3] * wU + latTmp[lo + 3] * wC + latTmp[loD + 3] * wD) * invW;
-                  latBuf[lo + 4] = (latTmp[loU + 4] * wU + latTmp[lo + 4] * wC + latTmp[loD + 4] * wD) * invW;
-                  latBuf[lo + 5] = (latTmp[loU + 5] * wU + latTmp[lo + 5] * wC + latTmp[loD + 5] * wD) * invW;
-                  latBuf[lo + 6] = (latTmp[loU + 6] * wU + latTmp[lo + 6] * wC + latTmp[loD + 6] * wD) * invW;
+                  const loU = iU * SPECTRAL_STATE_SIZE;
+                  const loD = iD * SPECTRAL_STATE_SIZE;
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                    latBuf[lo + c] = (latTmp[loU + c] * wU + latTmp[lo + c] * wC + latTmp[loD + c] * wD) * invW;
+                  }
                 } else {
-                  latBuf[lo] = latTmp[lo]; latBuf[lo + 1] = latTmp[lo + 1]; latBuf[lo + 2] = latTmp[lo + 2];
-                  latBuf[lo + 3] = latTmp[lo + 3]; latBuf[lo + 4] = latTmp[lo + 4]; latBuf[lo + 5] = latTmp[lo + 5];
-                  latBuf[lo + 6] = latTmp[lo + 6];
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) latBuf[lo + c] = latTmp[lo + c];
                 }
               }
             }
@@ -3197,21 +3109,19 @@ export class SpatialTipMixer {
                 const rowDn = (gy < gh - 1 ? gy + 1 : gh - 1) * gw;
                 for (let gx = 0; gx < gw; gx++) {
                   const i = row + gx;
-                  const lo = i * 7;
-                  const loL = (row + (gx > 0 ? gx - 1 : 0)) * 7;
-                  const loR = (row + (gx < gw - 1 ? gx + 1 : gw - 1)) * 7;
-                  const loU = (rowUp + gx) * 7;
-                  const loD = (rowDn + gx) * 7;
-                  latTmp[lo] = latBuf[lo] * centerW + (latBuf[loL] + latBuf[loR] + latBuf[loU] + latBuf[loD]) * diff2d;
-                  latTmp[lo + 1] = latBuf[lo + 1] * centerW + (latBuf[loL + 1] + latBuf[loR + 1] + latBuf[loU + 1] + latBuf[loD + 1]) * diff2d;
-                  latTmp[lo + 2] = latBuf[lo + 2] * centerW + (latBuf[loL + 2] + latBuf[loR + 2] + latBuf[loU + 2] + latBuf[loD + 2]) * diff2d;
-                  latTmp[lo + 3] = latBuf[lo + 3] * centerW + (latBuf[loL + 3] + latBuf[loR + 3] + latBuf[loU + 3] + latBuf[loD + 3]) * diff2d;
-                  latTmp[lo + 4] = latBuf[lo + 4] * centerW + (latBuf[loL + 4] + latBuf[loR + 4] + latBuf[loU + 4] + latBuf[loD + 4]) * diff2d;
-                  latTmp[lo + 5] = latBuf[lo + 5] * centerW + (latBuf[loL + 5] + latBuf[loR + 5] + latBuf[loU + 5] + latBuf[loD + 5]) * diff2d;
-                  latTmp[lo + 6] = latBuf[lo + 6] * centerW + (latBuf[loL + 6] + latBuf[loR + 6] + latBuf[loU + 6] + latBuf[loD + 6]) * diff2d;
+                  const lo = i * SPECTRAL_STATE_SIZE;
+                  const loL = (row + (gx > 0 ? gx - 1 : 0)) * SPECTRAL_STATE_SIZE;
+                  const loR = (row + (gx < gw - 1 ? gx + 1 : gw - 1)) * SPECTRAL_STATE_SIZE;
+                  const loU = (rowUp + gx) * SPECTRAL_STATE_SIZE;
+                  const loD = (rowDn + gx) * SPECTRAL_STATE_SIZE;
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                    latTmp[lo + c] =
+                      latBuf[lo + c] * centerW +
+                      (latBuf[loL + c] + latBuf[loR + c] + latBuf[loU + c] + latBuf[loD + c]) * diff2d;
+                  }
                 }
               }
-              latBuf.set(latTmp.subarray(0, totalTexels * 7));
+              latBuf.set(latTmp.subarray(0, totalTexels * SPECTRAL_STATE_SIZE));
             } else {
               for (let gy = 0; gy < gh; gy++) {
                 const row = gy * gw;
@@ -3245,29 +3155,28 @@ export class SpatialTipMixer {
               if (wideAlongX) {
                 for (let gy = 0; gy < gh; gy++) {
                   const row = gy * gw;
-                  const firstOff = row * 7;
-                  const lastOff = (row + gw - 1) * 7;
-                  for (let c = 0; c < 7; c++) {
+                  const firstOff = row * SPECTRAL_STATE_SIZE;
+                  const lastOff = (row + gw - 1) * SPECTRAL_STATE_SIZE;
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
                     latTmp[firstOff + c] = latBuf[firstOff + c];
                     latTmp[lastOff + c] = latBuf[lastOff + c];
                   }
                   for (let gx = 1; gx < gw - 1; gx++) {
-                    const lo = (row + gx) * 7;
-                    latTmp[lo] = latBuf[lo - 7] * diff + latBuf[lo] * centerW + latBuf[lo + 7] * diff;
-                    latTmp[lo + 1] = latBuf[lo - 6] * diff + latBuf[lo + 1] * centerW + latBuf[lo + 8] * diff;
-                    latTmp[lo + 2] = latBuf[lo - 5] * diff + latBuf[lo + 2] * centerW + latBuf[lo + 9] * diff;
-                    latTmp[lo + 3] = latBuf[lo - 4] * diff + latBuf[lo + 3] * centerW + latBuf[lo + 10] * diff;
-                    latTmp[lo + 4] = latBuf[lo - 3] * diff + latBuf[lo + 4] * centerW + latBuf[lo + 11] * diff;
-                    latTmp[lo + 5] = latBuf[lo - 2] * diff + latBuf[lo + 5] * centerW + latBuf[lo + 12] * diff;
-                    latTmp[lo + 6] = latBuf[lo - 1] * diff + latBuf[lo + 6] * centerW + latBuf[lo + 13] * diff;
+                    const lo = (row + gx) * SPECTRAL_STATE_SIZE;
+                    for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                      latTmp[lo + c] =
+                        latBuf[lo - SPECTRAL_STATE_SIZE + c] * diff +
+                        latBuf[lo + c] * centerW +
+                        latBuf[lo + SPECTRAL_STATE_SIZE + c] * diff;
+                    }
                   }
                 }
               } else {
-                const stride = gw * 7;
+                const stride = gw * SPECTRAL_STATE_SIZE;
                 for (let gx = 0; gx < gw; gx++) {
-                  const topOff = gx * 7;
-                  const botOff = ((gh - 1) * gw + gx) * 7;
-                  for (let c = 0; c < 7; c++) {
+                  const topOff = gx * SPECTRAL_STATE_SIZE;
+                  const botOff = ((gh - 1) * gw + gx) * SPECTRAL_STATE_SIZE;
+                  for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
                     latTmp[topOff + c] = latBuf[topOff + c];
                     latTmp[botOff + c] = latBuf[botOff + c];
                   }
@@ -3275,18 +3184,17 @@ export class SpatialTipMixer {
                 for (let gy = 1; gy < gh - 1; gy++) {
                   const row = gy * gw;
                   for (let gx = 0; gx < gw; gx++) {
-                    const lo = (row + gx) * 7;
-                    latTmp[lo] = latBuf[lo - stride] * diff + latBuf[lo] * centerW + latBuf[lo + stride] * diff;
-                    latTmp[lo + 1] = latBuf[lo - stride + 1] * diff + latBuf[lo + 1] * centerW + latBuf[lo + stride + 1] * diff;
-                    latTmp[lo + 2] = latBuf[lo - stride + 2] * diff + latBuf[lo + 2] * centerW + latBuf[lo + stride + 2] * diff;
-                    latTmp[lo + 3] = latBuf[lo - stride + 3] * diff + latBuf[lo + 3] * centerW + latBuf[lo + stride + 3] * diff;
-                    latTmp[lo + 4] = latBuf[lo - stride + 4] * diff + latBuf[lo + 4] * centerW + latBuf[lo + stride + 4] * diff;
-                    latTmp[lo + 5] = latBuf[lo - stride + 5] * diff + latBuf[lo + 5] * centerW + latBuf[lo + stride + 5] * diff;
-                    latTmp[lo + 6] = latBuf[lo - stride + 6] * diff + latBuf[lo + 6] * centerW + latBuf[lo + stride + 6] * diff;
+                    const lo = (row + gx) * SPECTRAL_STATE_SIZE;
+                    for (let c = 0; c < SPECTRAL_STATE_SIZE; c++) {
+                      latTmp[lo + c] =
+                        latBuf[lo - stride + c] * diff +
+                        latBuf[lo + c] * centerW +
+                        latBuf[lo + stride + c] * diff;
+                    }
                   }
                 }
               }
-              latBuf.set(latTmp.subarray(0, totalTexels * 7));
+              latBuf.set(latTmp.subarray(0, totalTexels * SPECTRAL_STATE_SIZE));
             } else {
               if (wideAlongX) {
                 for (let gy = 0; gy < gh; gy++) {
@@ -3335,7 +3243,7 @@ export class SpatialTipMixer {
       }
     }
 
-    // 2b. Single decode pass from 7-channel Kubelka-Munk latent buffer -> bufR/G/B (ONCE per dab!)
+    // 2b. Single decode pass from 12-channel spectral Kubelka-Munk buffer -> bufR/G/B (ONCE per dab!)
     if (usePigment && !isFullFresh) {
       sumBufR = 0;
       sumBufG = 0;
@@ -3348,7 +3256,7 @@ export class SpatialTipMixer {
             this.bufB[i] = this.linB[i];
             continue;
           }
-          pigmentLatentToSrgbOut(latBuf, i * 7, this.c1Scratch);
+          spectralStateToSrgbOut(latBuf, i * SPECTRAL_STATE_SIZE, this.c1Scratch);
           const r = this.linR[i] + (this.c1Scratch.r - this.linR[i]) * effPigmentStrength;
           const g = this.linG[i] + (this.c1Scratch.g - this.linG[i]) * effPigmentStrength;
           const b = this.linB[i] + (this.c1Scratch.b - this.linB[i]) * effPigmentStrength;
@@ -3362,7 +3270,7 @@ export class SpatialTipMixer {
       } else {
         for (let i = 0; i < totalTexels; i++) {
           if (this.bufA[i] <= 0.002) continue;
-          pigmentLatentToSrgbOut(latBuf, i * 7, this.c1Scratch);
+          spectralStateToSrgbOut(latBuf, i * SPECTRAL_STATE_SIZE, this.c1Scratch);
           const r = this.c1Scratch.r;
           const g = this.c1Scratch.g;
           const b = this.c1Scratch.b;

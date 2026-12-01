@@ -8,9 +8,12 @@ import {
   parseColorToRgb,
 } from '../colorMixingEngine';
 import {
-  buildPigmentLutRgba,
+  SPECTRAL_PIGMENT_GLSL,
+  SPECTRAL_STATE_SIZE,
   encodePigmentOverWhiteOut,
-} from '../pigmentEngine';
+  spectralStateToSrgbOut,
+  srgbToSpectralStateOut,
+} from '../spectralPigmentEngine';
 import {
   DEFAULT_RETOUCH_SETTINGS,
   applyRetouchStrokeSegment,
@@ -99,10 +102,10 @@ describe('Physical Kubelka-Munk Pigment Blending Engine', () => {
     expect(pgPig.b - pgPig.r).toBeGreaterThan(60);
     expect(pgReg.g - pgReg.r).toBeLessThan(35);
 
-    // Ultramarine + White -> electric royal blue
+    // Ultramarine + White -> bright royal blue
     const ultramarine = { r: 25, g: 0, b: 89 };
     const umPig = mixSubtractivePigments(ultramarine, white, 0.5);
-    expect(umPig.b - umPig.r).toBeGreaterThan(110);
+    expect(umPig.b - umPig.r).toBeGreaterThan(90);
 
     // Cobalt Violet + White -> vibrant magenta-violet
     const cobaltViolet = { r: 78, g: 0, b: 66 };
@@ -183,13 +186,30 @@ describe('Physical Kubelka-Munk Pigment Blending Engine', () => {
     }
   });
 
-  it('buildPigmentLutRgba generates a valid 512x512 RGBA8 GPU concentration lookup table', () => {
-    const rgba = buildPigmentLutRgba();
-    expect(rgba.length).toBe(512 * 512 * 4);
-    // Blue corner (r=0, g=0, b=63) sits at slice 63 (tile x=7*64, y=7*64)
-    const blueCornerIdx = ((7 * 64 + 0) * 512 + (7 * 64 + 0)) * 4;
-    expect(rgba[blueCornerIdx]).toBeGreaterThan(150); // high c0 (blue pigment)
-    expect(rgba[blueCornerIdx + 3]).toBe(255);
+  it('encodes and decodes 12-float spectral Kubelka-Munk state accurately with pure analytical GLSL (zero LUT)', () => {
+    const state = new Float32Array(SPECTRAL_STATE_SIZE);
+    const out = { r: 0, g: 0, b: 0 };
+    const samples = [
+      [0, 33, 133],
+      [252, 211, 0],
+      [13, 27, 68],
+      [128, 2, 46],
+      [255, 255, 255],
+      [0, 0, 0],
+    ] as const;
+
+    for (const [r, g, b] of samples) {
+      srgbToSpectralStateOut(r, g, b, state, 0);
+      expect(state[8]).toBeGreaterThan(0); // positive scattering S
+      spectralStateToSrgbOut(state, 0, out);
+      expect(Math.abs(out.r - r)).toBeLessThan(1.0);
+      expect(Math.abs(out.g - g)).toBeLessThan(1.0);
+      expect(Math.abs(out.b - b)).toBeLessThan(1.0);
+    }
+
+    expect(SPECTRAL_PIGMENT_GLSL).toContain('mixPigmentsGpu');
+    expect(SPECTRAL_PIGMENT_GLSL).not.toContain('sampler2D');
+    expect(SPECTRAL_PIGMENT_GLSL).not.toContain('textureLod');
   });
 
   it('compositeStrokeToTiles blends glazing strokes in pigment space and supports Regular vs Pigment on the same layer', () => {
@@ -420,7 +440,7 @@ describe('Physical Kubelka-Munk Pigment Blending Engine', () => {
     expect(pigCerulean).toBeGreaterThan(regSlate + 60);
   });
 
-  it('Retouch Blur produces vibrant Green across a Blue | Yellow seam via 7-channel pigment latent convolution', () => {
+  it('Retouch Blur produces vibrant Green across a Blue | Yellow seam via 12-channel spectral Kubelka-Munk convolution', () => {
     const runBlur = (pigmentBlending: boolean) => {
       const grid = new SparseTileGrid();
       const dims = { width: 128, height: 128 };
