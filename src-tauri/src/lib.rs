@@ -1227,6 +1227,7 @@ async fn purge_unused_scratch_files(active_session_ids: Vec<String>) -> Result<u
 
 fn focus_main_window(app: &tauri::AppHandle) {
     if let Some(main_window) = app.get_webview_window("main") {
+        #[cfg(desktop)]
         let _ = main_window.unminimize();
         let _ = main_window.show();
         let _ = main_window.set_focus();
