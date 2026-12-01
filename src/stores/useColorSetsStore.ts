@@ -1,6 +1,13 @@
 import { createStore } from './createStore';
 import { safeLocalStorageGetItem, safeLocalStorageSetItem } from '../utils/safeStorage';
 import { isValidHex } from '../utils/colorUtils';
+import {
+  deriveColorSetNameFromFilename,
+  hasPngSignature,
+  hasSlccMagic,
+  parseClipStudioColorSet,
+  parsePngColorSet,
+} from '../utils/colorSetImport';
 
 export const COLOR_SETS_STORAGE_KEY = 'ink_studio_color_sets_v1';
 export const COLOR_SET_EXPORT_FORMAT = 'ink-studio-color-set' as const;
@@ -392,6 +399,88 @@ export function parseColorSetJson(rawJson: string): { ok: true; name: string; sw
   return { ok: true, name, swatches };
 }
 
+export function parseColorSetBytes(
+  data: Uint8Array | ArrayBuffer,
+  filename?: string
+): { ok: true; name: string; swatches: ColorSwatch[] } | { ok: false; error: string } {
+  const bytes = data instanceof Uint8Array ? data : new Uint8Array(data);
+  if (bytes.byteLength === 0) {
+    return { ok: false, error: 'Color set file is empty.' };
+  }
+
+  const lower = (filename ?? '').trim().toLowerCase();
+
+  if (hasSlccMagic(bytes) || lower.endsWith('.cls')) {
+    const parsed = parseClipStudioColorSet(bytes, filename, MAX_SWATCHES_PER_SET);
+    if (!parsed.ok) return parsed;
+    const swatches = sanitizeSwatches(parsed.swatches);
+    if (swatches.length === 0) {
+      return { ok: false, error: 'No valid colors found in Clip Studio color set.' };
+    }
+    return { ok: true, name: parsed.name, swatches };
+  }
+
+  if (hasPngSignature(bytes) || lower.endsWith('.png')) {
+    const parsed = parsePngColorSet(bytes, filename, MAX_SWATCHES_PER_SET);
+    if (!parsed.ok) return parsed;
+    const swatches = sanitizeSwatches(parsed.swatches);
+    if (swatches.length === 0) {
+      return { ok: false, error: 'No valid colors found in PNG color palette.' };
+    }
+    return { ok: true, name: parsed.name, swatches };
+  }
+
+  if (lower && !lower.endsWith('.json')) {
+    return {
+      ok: false,
+      error: 'Unsupported color set format. Use .json, Clip Studio .cls, or .png palette files.',
+    };
+  }
+
+  const text = new TextDecoder('utf-8').decode(bytes);
+  const jsonRes = parseColorSetJson(text);
+  if (!jsonRes.ok) return jsonRes;
+
+  const resolvedName =
+    jsonRes.name === 'Imported Set' && filename
+      ? deriveColorSetNameFromFilename(filename, 'Imported Set')
+      : jsonRes.name;
+
+  return { ok: true, name: resolvedName, swatches: jsonRes.swatches };
+}
+
+function commitImportedColorSet(name: string, swatches: ColorSwatch[]): ImportColorSetResult {
+  const state = useColorSetsStore.getState();
+  if (state.sets.length >= MAX_COLOR_SETS) {
+    return {
+      ok: false,
+      error: `Maximum of ${MAX_COLOR_SETS} color sets reached. Delete a set before importing.`,
+    };
+  }
+
+  let uniqueName = name.trim().slice(0, 48) || 'Imported Set';
+  const existingLower = new Set(state.sets.map((s) => s.name.trim().toLowerCase()));
+  if (existingLower.has(uniqueName.toLowerCase())) {
+    let n = 2;
+    while (existingLower.has(`${uniqueName} (${n})`.toLowerCase()) && n < 100) {
+      n += 1;
+    }
+    uniqueName = `${uniqueName.slice(0, 42)} (${n})`;
+  }
+
+  const imported: ColorSet = {
+    id: makeId('set'),
+    name: uniqueName,
+    swatches,
+  };
+  useColorSetsStore.setState((prev) => ({
+    sets: [...prev.sets, imported].slice(0, MAX_COLOR_SETS),
+    activeSetId: imported.id,
+  }));
+  persist();
+  return { ok: true, set: imported };
+}
+
 export const colorSetsStoreActions = {
   selectSet(setId: string): void {
     const state = useColorSetsStore.getState();
@@ -602,26 +691,21 @@ export const colorSetsStoreActions = {
   importSetJson(rawJson: string): ImportColorSetResult {
     const parsed = parseColorSetJson(rawJson);
     if (!parsed.ok) return parsed;
-    const state = useColorSetsStore.getState();
-    let uniqueName = parsed.name;
-    const existingLower = new Set(state.sets.map((s) => s.name.trim().toLowerCase()));
-    if (existingLower.has(uniqueName.toLowerCase())) {
-      let n = 2;
-      while (existingLower.has(`${uniqueName} (${n})`.toLowerCase()) && n < 100) {
-        n += 1;
-      }
-      uniqueName = `${uniqueName.slice(0, 42)} (${n})`;
+    return commitImportedColorSet(parsed.name, parsed.swatches);
+  },
+
+  importSetBytes(data: Uint8Array | ArrayBuffer, filename?: string): ImportColorSetResult {
+    const parsed = parseColorSetBytes(data, filename);
+    if (!parsed.ok) return parsed;
+    return commitImportedColorSet(parsed.name, parsed.swatches);
+  },
+
+  async importSetFile(file: File): Promise<ImportColorSetResult> {
+    try {
+      const buffer = await file.arrayBuffer();
+      return this.importSetBytes(new Uint8Array(buffer), file.name);
+    } catch {
+      return { ok: false, error: 'Failed to read color set file.' };
     }
-    const imported: ColorSet = {
-      id: makeId('set'),
-      name: uniqueName,
-      swatches: parsed.swatches,
-    };
-    useColorSetsStore.setState((prev) => ({
-      sets: [...prev.sets, imported].slice(0, MAX_COLOR_SETS),
-      activeSetId: imported.id,
-    }));
-    persist();
-    return { ok: true, set: imported };
   },
 };

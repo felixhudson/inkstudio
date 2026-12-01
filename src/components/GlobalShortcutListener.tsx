@@ -756,6 +756,7 @@ export const GlobalShortcutListener: React.FC<GlobalShortcutListenerProps> = Rea
               modKey === 'Alt' &&
               tempTool === 'pipette' &&
               (Boolean(p.transformSession?.active) ||
+                Boolean(p.textSession) ||
                 (curState.tool === 'retouch' && curState.retouchSettings.mode === 'clone-stamp') ||
                 curState.tool === 'pen' ||
                 curState.tool === '3d');

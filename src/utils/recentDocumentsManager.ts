@@ -4,6 +4,16 @@ import {
   safeLocalStorageGetItem,
   safeLocalStorageSetItem,
 } from './safeStorage';
+import { normalizePathForComparison } from './osFileOpen';
+
+function isDeduplicableDiskPath(path: string | undefined): boolean {
+  if (!path) return false;
+  const trimmed = path.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('InkStudio\\') || trimmed.startsWith('InkStudio/')) return false;
+  if (trimmed.startsWith('C:\\Users\\Artist\\Documents\\InkStudio\\')) return false;
+  return /^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith('\\\\') || trimmed.startsWith('/');
+}
 
 export interface FileSystemFileHandleLike {
   name: string;
@@ -173,12 +183,47 @@ export async function saveRecentDocument(
     lastOpened: doc.lastOpened ?? Date.now(),
   };
 
+  const dedupTargetPath = isDeduplicableDiskPath(fullDoc.path)
+    ? normalizePathForComparison(fullDoc.path)
+    : '';
+
   try {
     const db = await openDB();
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(STORE_NAME, 'readwrite');
-      const req = tx.objectStore(STORE_NAME).put(fullDoc);
-      req.onerror = () => reject(req.error);
+      const store = tx.objectStore(STORE_NAME);
+
+      const writeDeduped = (existingDocs: RecentDocument[]) => {
+        let preservedStarred = fullDoc.isStarred;
+        for (const existing of existingDocs) {
+          if (existing.id === fullDoc.id) {
+            preservedStarred = preservedStarred || Boolean(existing.isStarred);
+            continue;
+          }
+          if (
+            dedupTargetPath &&
+            isDeduplicableDiskPath(existing.path) &&
+            normalizePathForComparison(existing.path) === dedupTargetPath
+          ) {
+            preservedStarred = preservedStarred || Boolean(existing.isStarred);
+            store.delete(existing.id);
+          }
+        }
+        store.put({ ...fullDoc, isStarred: preservedStarred });
+      };
+
+      if (dedupTargetPath) {
+        const getAllReq = store.getAll();
+        getAllReq.onsuccess = () => {
+          writeDeduped((getAllReq.result as RecentDocument[]) || []);
+        };
+        getAllReq.onerror = () => {
+          store.put(fullDoc);
+        };
+      } else {
+        store.put(fullDoc);
+      }
+
       tx.oncomplete = () => resolve();
       tx.onerror = () => reject(tx.error);
     });
@@ -201,8 +246,23 @@ export async function saveRecentDocument(
     }
     handleIndexedDbError(err, 'recent document thumbnail');
     // Fallback to localStorage without heavy thumbnail payloads or file handles
-    const current = getFallbackDocs().filter((d) => d.id !== fullDoc.id);
-    writeFallbackDocs([stripForLocalStorage(fullDoc), ...current]);
+    let preservedStarred = fullDoc.isStarred;
+    const current = getFallbackDocs().filter((d) => {
+      if (d.id === fullDoc.id) {
+        preservedStarred = preservedStarred || Boolean(d.isStarred);
+        return false;
+      }
+      if (
+        dedupTargetPath &&
+        isDeduplicableDiskPath(d.path) &&
+        normalizePathForComparison(d.path) === dedupTargetPath
+      ) {
+        preservedStarred = preservedStarred || Boolean(d.isStarred);
+        return false;
+      }
+      return true;
+    });
+    writeFallbackDocs([stripForLocalStorage({ ...fullDoc, isStarred: preservedStarred }), ...current]);
   }
 }
 

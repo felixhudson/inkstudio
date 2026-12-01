@@ -154,7 +154,7 @@ export function renderArtboardBackground(
   gl.uniform1i(state.stdLocs.uExpressionMode, 0);
   gl.uniform1i(state.uShowCheckerboardLoc, showCheckerboard ? 1 : 0);
   if (drawShadow) {
-    const marginDoc = 56 / Math.max(0.01, state.currentZoom);
+    const marginDoc = 64 / Math.max(0.01, state.currentZoom);
     gl.uniform2f(state.uTileOriginLoc, -marginDoc, -marginDoc);
     gl.uniform2f(
       state.uTileSizeLoc,

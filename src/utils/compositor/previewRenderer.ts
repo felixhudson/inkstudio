@@ -10,7 +10,43 @@ let previewTileCanvas: HTMLCanvasElement | null = null;
 let previewTileImgData: ImageData | null = null;
 let previewScratchCanvas: HTMLCanvasElement | null = null;
 let previewDraftScratchCanvas: HTMLCanvasElement | null = null;
+let previewMaskScratchCanvas: HTMLCanvasElement | null = null;
 const previewFolderCanvasPool: HTMLCanvasElement[] = [];
+
+function applyPreviewFolderMask(
+  dstCtx: CanvasRenderingContext2D,
+  maskCanvas: HTMLCanvasElement,
+  outW: number,
+  outH: number
+): void {
+  if (outW <= 0 || outH <= 0 || typeof document === 'undefined') return;
+  try {
+    if (!previewMaskScratchCanvas) {
+      previewMaskScratchCanvas = document.createElement('canvas');
+    }
+    if (previewMaskScratchCanvas.width !== outW) previewMaskScratchCanvas.width = outW;
+    if (previewMaskScratchCanvas.height !== outH) previewMaskScratchCanvas.height = outH;
+    const mCtx = previewMaskScratchCanvas.getContext('2d', { willReadFrequently: true });
+    if (!mCtx) return;
+    mCtx.setTransform(1, 0, 0, 1, 0, 0);
+    mCtx.clearRect(0, 0, outW, outH);
+    mCtx.drawImage(maskCanvas, 0, 0, outW, outH);
+
+    const imgData = dstCtx.getImageData(0, 0, outW, outH);
+    const maskData = mCtx.getImageData(0, 0, outW, outH).data;
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue;
+      const maskLum =
+        ((0.299 * maskData[i] + 0.587 * maskData[i + 1] + 0.114 * maskData[i + 2]) / 255) *
+        (maskData[i + 3] / 255);
+      d[i + 3] = Math.round(d[i + 3] * maskLum);
+    }
+    dstCtx.putImageData(imgData, 0, 0);
+  } catch {
+    // Ignore in mock contexts without getImageData
+  }
+}
 
 function acquirePreviewFolderCanvas(depth: number, width: number, height: number): HTMLCanvasElement {
   let c = previewFolderCanvasPool[depth];
@@ -265,6 +301,9 @@ export function renderLowResPreview(
           for (const sf of scaledFrames) {
             renderFrameBorder(tmpCtx, sf, false);
           }
+          if (baseLayer.maskCanvas && baseLayer.maskEnabled !== false) {
+            applyPreviewFolderMask(tmpCtx, baseLayer.maskCanvas, outW, outH);
+          }
           dstCtx.save();
           dstCtx.globalAlpha = Math.max(0, Math.min(1, folderOpacity));
           const blend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
@@ -277,7 +316,8 @@ export function renderLowResPreview(
 
       if (baseLayer.type === 'folder') {
         const folderOpacity = opacityMul * baseLayer.opacity;
-        if (baseLayer.blendMode === 'pass-through') {
+        const hasFolderMask = Boolean(baseLayer.maskCanvas && baseLayer.maskEnabled !== false);
+        if (baseLayer.blendMode === 'pass-through' && !hasFolderMask) {
           if (baseNode.children.length > 0) {
             renderNodes(dstCtx, baseNode.children, folderOpacity, depth);
           }
@@ -290,9 +330,13 @@ export function renderLowResPreview(
             if (baseNode.children.length > 0) {
               renderNodes(tmpCtx, baseNode.children, 1.0, depth + 1);
             }
+            if (hasFolderMask && baseLayer.maskCanvas) {
+              applyPreviewFolderMask(tmpCtx, baseLayer.maskCanvas, outW, outH);
+            }
             dstCtx.save();
             dstCtx.globalAlpha = Math.max(0, Math.min(1, folderOpacity));
-            dstCtx.globalCompositeOperation = getCanvasCompositeOperation(baseLayer.blendMode);
+            const blend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
+            dstCtx.globalCompositeOperation = getCanvasCompositeOperation(blend);
             dstCtx.drawImage(tmp, 0, 0);
             dstCtx.restore();
           }

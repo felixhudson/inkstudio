@@ -33,6 +33,7 @@ import {
   prepareBrushSettingsForCsp,
   saveCustomBrush,
 } from './brushStorage';
+import { saveFileWithDialog } from './fileSaveDialog';
 import { parseSutFile } from './sutParser';
 import { normalizeDualBrushCompositeMode } from '../engine/DualBrushEngine';
 import { toolStoreActions } from '../stores';
@@ -114,6 +115,7 @@ const VALID_CATEGORIES = new Set<BrushCategory | 'custom'>([
   'brush',
   'blend',
   'natural-paint',
+  'texture-fx',
   'deco-background',
   'deco-clothing',
   'deco-effect',
@@ -932,48 +934,27 @@ export function parseInkbFile(buffer: ArrayBuffer, fileName: string = 'Brush.ink
 }
 
 /**
- * Triggers a save dialog (or browser download fallback) for a `[brush].inkb` file.
+ * Triggers a native Save As dialog (or browser picker / download fallback) for a `[brush].inkb` file.
  */
 export async function exportBrushToInkbFile(
   brush: CspBrush
-): Promise<{ exported: boolean; fileName: string }> {
+): Promise<{ exported: boolean; fileName: string; path?: string }> {
   const bytes = serializeInkbBrush(brush);
   const suggestedName = sanitizeBrushFileName(brush.name);
-  const blob = new Blob([bytes.buffer as ArrayBuffer], { type: 'application/octet-stream' });
-
-  if (typeof window !== 'undefined' && 'showSaveFilePicker' in window) {
-    try {
-      const handle = await (window as any).showSaveFilePicker({
-        suggestedName,
-        types: [
-          {
-            description: 'Ink Studio Brush (.inkb)',
-            accept: { 'application/octet-stream': [INKB_EXTENSION] },
-          },
-        ],
-      });
-      const writable = await handle.createWritable();
-      await writable.write(blob);
-      await writable.close();
-      return { exported: true, fileName: handle.name || suggestedName };
-    } catch (err: unknown) {
-      if ((err as { name?: string })?.name === 'AbortError') {
-        return { exported: false, fileName: suggestedName };
-      }
-      // Fall through to anchor download
-    }
-  }
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = suggestedName;
-  a.style.display = 'none';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-  return { exported: true, fileName: suggestedName };
+  const res = await saveFileWithDialog({
+    data: bytes,
+    suggestedName,
+    mimeType: 'application/octet-stream',
+    description: 'Ink Studio Brush',
+    extensions: [INKB_EXTENSION],
+    category: 'brush',
+    title: 'Save Brush As',
+  });
+  return {
+    exported: res.saved && !res.canceled,
+    fileName: res.fileName,
+    ...(res.path ? { path: res.path } : {}),
+  };
 }
 
 export function isSupportedBrushFileName(fileName: string): boolean {

@@ -1,7 +1,11 @@
 import { LoadedDocument, LayerItem, CanvasColorMode } from '../types/editor';
 import { renderVectorLayer } from './vectorEngine';
 import { renderBalloonLayerData, renderTextLayerData } from './vectorLayerRenderer';
-import { PRIMARY_PROJECT_EXTENSION, parseInkProject } from './saveManager';
+import {
+  PRIMARY_PROJECT_EXTENSION,
+  parseInkProject,
+  sanitizeDocumentStem,
+} from './saveManager';
 import { SparseTileGrid, releaseTemporaryCanvas } from './tileEngine';
 
 /**
@@ -36,10 +40,11 @@ export async function loadStandardImage(file: File): Promise<LoadedDocument> {
         const thumb = grid.generateThumbnail(layerId, 64, 64, { width, height }, true);
         const bgThumb = grid.generateThumbnail(bgId, 64, 64, { width, height }, false);
 
+        const cleanName = sanitizeDocumentStem(file.name, 'Untitled');
         const layers: LayerItem[] = [
           {
             id: layerId,
-            name: file.name.replace(/\.[^/.]+$/, ''),
+            name: cleanName,
             type: 'raster',
             visible: true,
             opacity: 1,
@@ -62,7 +67,7 @@ export async function loadStandardImage(file: File): Promise<LoadedDocument> {
         ];
 
         resolve({
-          name: file.name.replace(/\.[^/.]+$/, ''),
+          name: cleanName,
           dimensions: { width, height, dpi: 600 },
           colorMode: 'color' as CanvasColorMode,
           layers,
@@ -139,8 +144,14 @@ export async function openFile(file: File): Promise<LoadedDocument> {
       }
     }
 
+    // Prefer the actual disk filename (healed of any chained extensions) over stale manifest.name
+    // so files renamed on disk keep their real filename on reopen and resave.
+    const resolvedDocName = file.name
+      ? sanitizeDocumentStem(file.name, sanitizeDocumentStem(project.name, 'Untitled'))
+      : sanitizeDocumentStem(project.name, 'Untitled');
+
     return {
-      name: project.name || file.name.replace(/\.[^/.]+$/, ''),
+      name: resolvedDocName,
       dimensions: { width, height, dpi },
       colorMode,
       layers,

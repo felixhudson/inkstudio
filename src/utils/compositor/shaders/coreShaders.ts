@@ -74,9 +74,18 @@ precision highp float;
 in vec2 v_uv;
 uniform sampler2D u_blitTexture;
 uniform sampler2D u_backdropTexture;
+uniform sampler2D u_maskTexture;
 uniform int u_hasBackdrop;
 uniform int u_blendMode;
 uniform float u_blitOpacity;
+uniform int u_maskEnabled;
+uniform vec2 u_docDimensions;
+uniform vec2 u_viewportSize;
+uniform vec2 u_pan;
+uniform float u_zoom;
+uniform float u_rotationRad;
+uniform vec2 u_flip;
+uniform float u_dpr;
 out vec4 fragColor;
 
 ${buildBlendModeGlsl('Folder')}
@@ -86,6 +95,33 @@ void main() {
   float srcA = srcPremul.a * u_blitOpacity;
   if (srcA < 0.002) {
     discard;
+  }
+  if (u_maskEnabled == 1) {
+    vec2 screenPos = vec2(v_uv.x * u_viewportSize.x, (1.0 - v_uv.y) * u_viewportSize.y);
+    vec2 cssScreen = screenPos / max(0.0001, u_dpr);
+    vec2 unscaled = (cssScreen - u_pan) / max(0.0001, u_zoom);
+    float cosR = cos(u_rotationRad);
+    float sinR = sin(u_rotationRad);
+    vec2 unrotated = vec2(
+      unscaled.x * cosR + unscaled.y * sinR,
+      -unscaled.x * sinR + unscaled.y * cosR
+    );
+    vec2 docCoord = unrotated * u_flip + u_docDimensions * 0.5;
+    if (
+      docCoord.x < 0.0 ||
+      docCoord.y < 0.0 ||
+      docCoord.x > u_docDimensions.x ||
+      docCoord.y > u_docDimensions.y
+    ) {
+      discard;
+    }
+    vec2 maskCoord = clamp(docCoord / max(vec2(1.0), u_docDimensions), 0.0, 1.0);
+    vec4 maskPixel = texture(u_maskTexture, maskCoord);
+    float maskLum = dot(maskPixel.rgb, vec3(0.299, 0.587, 0.114)) * maskPixel.a;
+    srcA *= maskLum;
+    if (srcA < 0.002) {
+      discard;
+    }
   }
   vec3 Cs = srcPremul.a > 0.001 ? clamp(srcPremul.rgb / srcPremul.a, 0.0, 1.0) : vec3(0.0);
   if (u_hasBackdrop == 1 && u_blendMode != 0 && u_blendMode != 12) {
@@ -206,7 +242,7 @@ vec4 applyLayerTint(vec4 color) {
 
 void main() {
   if (u_isBackground == 1) {
-    vec2 outsideDoc = max(vec2(0.0) - v_docCoord, v_docCoord - u_docDimensions);
+    vec2 outsideDoc = max(vec2(0.0), max(vec2(0.0) - v_docCoord, v_docCoord - u_docDimensions));
     if (outsideDoc.x > 0.0 || outsideDoc.y > 0.0) {
       float safeZoom = max(0.01, u_zoom);
       vec2 outsidePx = outsideDoc * safeZoom;
@@ -216,7 +252,7 @@ void main() {
         return;
       }
       vec2 shadowCoord = v_docCoord - vec2(0.0, 10.0 / safeZoom);
-      vec2 shadowOutside = max(vec2(0.0) - shadowCoord, shadowCoord - u_docDimensions);
+      vec2 shadowOutside = max(vec2(0.0), max(vec2(0.0) - shadowCoord, shadowCoord - u_docDimensions));
       float shadowDist = length(shadowOutside * safeZoom);
       float shadowA = 0.55 * exp(-shadowDist * shadowDist / 520.0) * smoothstep(48.0, 0.0, shadowDist);
       if (shadowA < 0.002) {
@@ -234,6 +270,15 @@ void main() {
       fragColor = vec4(1.0, 1.0, 1.0, 1.0);
     }
     return;
+  }
+
+  if (
+    v_docCoord.x < 0.0 ||
+    v_docCoord.y < 0.0 ||
+    v_docCoord.x > u_docDimensions.x ||
+    v_docCoord.y > u_docDimensions.y
+  ) {
+    discard;
   }
 
   vec4 rawTex = texture(u_tileTexture, v_texCoord);

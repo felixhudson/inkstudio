@@ -103,6 +103,15 @@ vec4 applyLayerTint(vec4 color) {
 }
 
 void main() {
+  if (
+    v_docCoord.x < 0.0 ||
+    v_docCoord.y < 0.0 ||
+    v_docCoord.x > u_docDimensions.x ||
+    v_docCoord.y > u_docDimensions.y
+  ) {
+    discard;
+  }
+
   // Single hardware TMU fetch on premultiplied RGBA8 TEXTURE_2D_ARRAY
   vec4 rawTex = texture(u_tileArrayTexture, vec3(v_texCoord, v_sliceIndex));
 

@@ -260,7 +260,13 @@ struct ParsedOffscreenAttribute {
     bitmap_height: u32,
     block_grid_width: u32,
     block_grid_height: u32,
+    channel_order: u32,
+    channel_bytes: u32,
+    image_channel_count: u32,
+    pixel_bytes: u32,
     default_fill: u32,
+    init_do_initialize: bool,
+    init_alpha: u8,
     init_color: Option<[u8; 4]>,
 }
 
@@ -274,6 +280,28 @@ fn normalize_color_channel_u64(v: u64) -> u8 {
     }
 }
 
+/// Converts a CSP canvas dimension (`CanvasWidth` / `CanvasHeight`) from `CanvasUnit` to pixels.
+/// CSP CanvasUnit enum: 0 = px, 1 = cm, 2 = mm, 3 = in, 4 = pt (1/72 in), 5 = Q (0.25 mm).
+fn convert_csp_canvas_dim_to_px(raw_val: f64, unit: i64, dpi: f64) -> f64 {
+    if !raw_val.is_finite() || raw_val <= 0.0 {
+        return raw_val;
+    }
+    let safe_dpi = if dpi.is_finite() && dpi > 0.0 {
+        dpi
+    } else {
+        300.0
+    };
+    match unit {
+        0 => raw_val,
+        1 => raw_val * safe_dpi / 2.54,
+        2 => raw_val * safe_dpi / 25.4,
+        3 => raw_val * safe_dpi,
+        4 => raw_val * safe_dpi / 72.0,
+        5 => raw_val * 0.25 * safe_dpi / 25.4,
+        _ => raw_val,
+    }
+}
+
 fn parse_offscreen_attribute(
     blob: Option<&[u8]>,
     fallback_w: u32,
@@ -284,7 +312,13 @@ fn parse_offscreen_attribute(
         bitmap_height: fallback_h,
         block_grid_width: fallback_w.div_ceil(TILE_SIZE as u32).max(1),
         block_grid_height: fallback_h.div_ceil(TILE_SIZE as u32).max(1),
+        channel_order: 0,
+        channel_bytes: 1,
+        image_channel_count: 0,
+        pixel_bytes: 0,
         default_fill: 0,
+        init_do_initialize: false,
+        init_alpha: 0,
         init_color: None,
     };
 
@@ -322,8 +356,29 @@ fn parse_offscreen_attribute(
             def.bitmap_height = read_u32_be(blob, p + 4).unwrap_or(fallback_h);
             def.block_grid_width = read_u32_be(blob, p + 8).unwrap_or(def.block_grid_width);
             def.block_grid_height = read_u32_be(blob, p + 12).unwrap_or(def.block_grid_height);
-            if p + 20 <= blob.len() {
-                def.default_fill = read_u32_be(blob, p + 16).unwrap_or(0);
+            if p + 24 <= blob.len() {
+                let v4 = read_u32_be(blob, p + 16).unwrap_or(0);
+                let v5 = read_u32_be(blob, p + 20).unwrap_or(0);
+                // Real CSP Parameter puts BlockDataChannelOrder at +16 (1, 17, 33, ...) and
+                // BlockDataChannelBytes (>= 1) at +20. Only legacy synthetic blobs have v5 == 0
+                // with default_fill (0 or 1) at +16.
+                if v5 == 0 && v4 <= 1 {
+                    def.default_fill = v4;
+                } else {
+                    def.channel_order = v4;
+                    def.channel_bytes = v5;
+                    if p + 32 <= blob.len() {
+                        def.image_channel_count = read_u32_be(blob, p + 24).unwrap_or(0);
+                        def.pixel_bytes = read_u32_be(blob, p + 28).unwrap_or(0);
+                    }
+                }
+            } else if p + 20 <= blob.len() {
+                let v4 = read_u32_be(blob, p + 16).unwrap_or(0);
+                if v4 <= 1 {
+                    def.default_fill = v4;
+                } else {
+                    def.channel_order = v4;
+                }
             }
         }
     }
@@ -332,21 +387,76 @@ fn parse_offscreen_attribute(
     if let Some(init_idx) = find_bytes(blob, t_init, 0) {
         let p = init_idx + t_init.len();
         if p + 20 <= blob.len() {
-            let enabled = read_u32_be(blob, p).unwrap_or(0);
-            if enabled == 1 {
+            let first = read_u32_be(blob, p).unwrap_or(0);
+            if first == 20 {
+                // Real CSP InitColor chunk layout:
+                // [0]: header_bytes (20)
+                // [1]: InitColorDataDoInitialize (0 or 1)
+                // [2]: InitColorDataAlphaValue (0..0xFFFFFFFF)
+                // [3]: InitColorDataImageValueCount (0..4)
+                // [4]: element_bytes (4)
+                // [5..]: InitColorDataImageValue00..
+                let do_init = read_u32_be(blob, p + 4).unwrap_or(0);
+                let alpha_raw = read_u32_be(blob, p + 8).unwrap_or(0) as u64;
+                let val_count = read_u32_be(blob, p + 12).unwrap_or(0) as usize;
+                let elem_size = read_u32_be(blob, p + 16).unwrap_or(4);
+                def.init_do_initialize = do_init != 0;
+                def.init_alpha = if do_init != 0 {
+                    normalize_color_channel_u64(alpha_raw)
+                } else {
+                    0
+                };
+                def.default_fill = if def.init_do_initialize && def.init_alpha > 0 {
+                    1
+                } else {
+                    0
+                };
+                if def.init_do_initialize
+                    && elem_size == 4
+                    && val_count > 0
+                    && val_count <= 10
+                    && p + 20 + val_count * 4 <= blob.len()
+                {
+                    if val_count >= 3 {
+                        let v0 = read_u32_be(blob, p + 20).unwrap_or(0) as u64;
+                        let v1 = read_u32_be(blob, p + 24).unwrap_or(0) as u64;
+                        let v2 = read_u32_be(blob, p + 28).unwrap_or(0) as u64;
+                        let n0 = normalize_color_channel_u64(v0);
+                        let n1 = normalize_color_channel_u64(v1);
+                        let n2 = normalize_color_channel_u64(v2);
+                        // Color BGRX offscreens store B, G, R, X order
+                        let (r, g, b) = if def.channel_order == 33 {
+                            (n2, n1, n0)
+                        } else {
+                            (n0, n1, n2)
+                        };
+                        def.init_color = Some([r, g, b, def.init_alpha]);
+                    } else if val_count == 1 {
+                        let g = normalize_color_channel_u64(
+                            read_u32_be(blob, p + 20).unwrap_or(0) as u64,
+                        );
+                        def.init_color = Some([g, g, g, def.init_alpha]);
+                    }
+                }
+            } else if first == 1 {
+                // Legacy / compact InitColor layout: [enabled=1, c0, c1, c2, c3]
                 let c0 = read_u32_be(blob, p + 4).unwrap_or(0) as u64;
                 let c1 = read_u32_be(blob, p + 8).unwrap_or(0) as u64;
                 let c2 = read_u32_be(blob, p + 12).unwrap_or(0) as u64;
                 let c3 = read_u32_be(blob, p + 16).unwrap_or(0) as u64;
+                let alpha = if c3 > 0 {
+                    normalize_color_channel_u64(c3)
+                } else {
+                    255
+                };
+                def.init_do_initialize = true;
+                def.init_alpha = alpha;
+                def.default_fill = if alpha > 0 { 1 } else { 0 };
                 def.init_color = Some([
                     normalize_color_channel_u64(c0),
                     normalize_color_channel_u64(c1),
                     normalize_color_channel_u64(c2),
-                    if c3 > 0 {
-                        normalize_color_channel_u64(c3)
-                    } else {
-                        255
-                    },
+                    alpha,
                 ]);
             }
         }
@@ -535,8 +645,39 @@ fn parse_block_data_payload_parallel(
     out
 }
 
+#[derive(Debug, Clone, Copy)]
+struct CspTileDecodeOpts {
+    single_plane_ink_white: bool,
+    express_black: bool,
+    express_white: bool,
+    apply_bw_filter: bool,
+}
+
+impl Default for CspTileDecodeOpts {
+    fn default() -> Self {
+        Self {
+            single_plane_ink_white: false,
+            express_black: true,
+            express_white: true,
+            apply_bw_filter: false,
+        }
+    }
+}
+
 /// Decodes a decompressed 256x256 CSP tile into RGBA8. Returns None if fully transparent.
 fn decode_csp_tile_to_rgba(raw: &[u8], default_fill: u32) -> Option<Vec<u8>> {
+    decode_csp_tile_to_rgba_with_opts(
+        raw,
+        CspTileDecodeOpts {
+            single_plane_ink_white: default_fill == 1,
+            express_black: true,
+            express_white: true,
+            apply_bw_filter: false,
+        },
+    )
+}
+
+fn decode_csp_tile_to_rgba_with_opts(raw: &[u8], opts: CspTileDecodeOpts) -> Option<Vec<u8>> {
     let len = raw.len();
     let mut out = vec![0u8; BYTES_32BIT];
     let mut has_pixels = false;
@@ -587,24 +728,41 @@ fn decode_csp_tile_to_rgba(raw: &[u8], default_fill: u32) -> Option<Vec<u8>> {
     // 3. Grayscale 2-plane: Alpha(65536) + Gray(65536) = 131072
     if len >= TILE_PIXELS * 2 {
         let gray = &raw[TILE_PIXELS..];
+        if opts.apply_bw_filter && !opts.express_black && !opts.express_white {
+            return None;
+        }
         for p in 0..TILE_PIXELS {
             let a = raw[p];
             if a != 0 {
                 let g = gray[p];
-                let di = p << 2;
-                out[di] = g;
-                out[di + 1] = g;
-                out[di + 2] = g;
-                out[di + 3] = a;
-                has_pixels = true;
+                let (out_g, out_a) = if opts.apply_bw_filter && opts.express_black && !opts.express_white {
+                    let eff_a = (((a as u32) * (255u32 - g as u32) + 127) / 255) as u8;
+                    (0u8, eff_a)
+                } else if opts.apply_bw_filter && !opts.express_black && opts.express_white {
+                    let eff_a = (((a as u32) * (g as u32) + 127) / 255) as u8;
+                    (255u8, eff_a)
+                } else {
+                    (g, a)
+                };
+                if out_a != 0 {
+                    let di = p << 2;
+                    out[di] = out_g;
+                    out[di + 1] = out_g;
+                    out[di + 2] = out_g;
+                    out[di + 3] = out_a;
+                    has_pixels = true;
+                }
             }
         }
         return if has_pixels { Some(out) } else { None };
     }
 
-    // 4. Single-channel 8-bit (65536): Alpha-only ink
+    // 4. Single-channel 8-bit (65536): Alpha-only ink (black unless white-only expression color)
     if len >= TILE_PIXELS {
-        let ink = if default_fill == 1 { 255u8 } else { 0u8 };
+        if opts.apply_bw_filter && !opts.express_black && !opts.express_white {
+            return None;
+        }
+        let ink = if opts.single_plane_ink_white { 255u8 } else { 0u8 };
         for p in 0..TILE_PIXELS {
             let a = raw[p];
             if a != 0 {
@@ -619,8 +777,11 @@ fn decode_csp_tile_to_rgba(raw: &[u8], default_fill: u32) -> Option<Vec<u8>> {
         return if has_pixels { Some(out) } else { None };
     }
 
-    // 5. Monochrome 2-plane 1-bit (16384)
+    // 5. Monochrome 2-plane 1-bit (16384): Alpha bits (8192) + Color bits (8192, 0=black, 1=white)
     if len >= 16384 {
+        if opts.apply_bw_filter && !opts.express_black && !opts.express_white {
+            return None;
+        }
         for byte_idx in 0..8192 {
             let a_byte = raw[byte_idx];
             if a_byte == 0 {
@@ -631,7 +792,13 @@ fn decode_csp_tile_to_rgba(raw: &[u8], default_fill: u32) -> Option<Vec<u8>> {
             for bit in 0..8 {
                 let mask = 1u8 << (7 - bit);
                 if (a_byte & mask) != 0 {
-                    let c = if (c_byte & mask) != 0 { 255 } else { 0 };
+                    let is_white = (c_byte & mask) != 0;
+                    if opts.apply_bw_filter
+                        && ((is_white && !opts.express_white) || (!is_white && !opts.express_black))
+                    {
+                        continue;
+                    }
+                    let c = if is_white { 255 } else { 0 };
                     let di = (base_p + bit) << 2;
                     out[di] = c;
                     out[di + 1] = c;
@@ -644,9 +811,12 @@ fn decode_csp_tile_to_rgba(raw: &[u8], default_fill: u32) -> Option<Vec<u8>> {
         return if has_pixels { Some(out) } else { None };
     }
 
-    // 6. Monochrome 1-plane 1-bit (8192)
+    // 6. Monochrome 1-plane 1-bit (8192): Ink bits (black unless white-only expression color)
     if len >= 8192 {
-        let ink = if default_fill == 1 { 255u8 } else { 0u8 };
+        if opts.apply_bw_filter && !opts.express_black && !opts.express_white {
+            return None;
+        }
+        let ink = if opts.single_plane_ink_white { 255u8 } else { 0u8 };
         for byte_idx in 0..8192 {
             let a_byte = raw[byte_idx];
             if a_byte == 0 {
@@ -832,6 +1002,47 @@ struct MipmapInfoRecord {
     next_index: i64,
 }
 
+fn is_csp_fill_or_paper_layer(
+    layer_row: &SqlRow,
+    attr: Option<&ParsedOffscreenAttribute>,
+) -> bool {
+    let layer_type = get_i64(layer_row, &["LayerType"], -1);
+    let has_mono_fill_info = get_bytes(layer_row, &["MonochromeFillInfo"]).is_some();
+    let has_init_fill = attr.map_or(false, |a| a.init_do_initialize && a.init_alpha > 0);
+    let name = get_str(layer_row, &["LayerName"], "").trim().to_lowercase();
+    let is_paper_name = matches!(
+        name.as_str(),
+        "paper" | "用紙" | "papier" | "papel" | "бумага" | "紙"
+    );
+    layer_type == 1584 || layer_type == 1280 || has_mono_fill_info || has_init_fill || is_paper_name
+}
+
+fn extract_draw_color_main_hex(layer_row: &SqlRow) -> Option<String> {
+    let (r, g, b) = (
+        get_opt_i64(layer_row, &["DrawColorMainRed"])?,
+        get_opt_i64(layer_row, &["DrawColorMainGreen"])?,
+        get_opt_i64(layer_row, &["DrawColorMainBlue"])?,
+    );
+    Some(rgb_to_hex(
+        normalize_color_channel_u64(r.max(0) as u64),
+        normalize_color_channel_u64(g.max(0) as u64),
+        normalize_color_channel_u64(b.max(0) as u64),
+    ))
+}
+
+fn extract_draw_color_sub_hex(layer_row: &SqlRow) -> Option<String> {
+    let (r, g, b) = (
+        get_opt_i64(layer_row, &["DrawColorSubRed"])?,
+        get_opt_i64(layer_row, &["DrawColorSubGreen"])?,
+        get_opt_i64(layer_row, &["DrawColorSubBlue"])?,
+    );
+    Some(rgb_to_hex(
+        normalize_color_channel_u64(r.max(0) as u64),
+        normalize_color_channel_u64(g.max(0) as u64),
+        normalize_color_channel_u64(b.max(0) as u64),
+    ))
+}
+
 fn extract_solid_fill_color(
     layer_row: &SqlRow,
     attr: Option<&ParsedOffscreenAttribute>,
@@ -863,6 +1074,16 @@ fn extract_solid_fill_color(
             ));
         }
     }
+
+    let is_fill_or_paper = is_csp_fill_or_paper_layer(layer_row, attr);
+    // Real CSP Paper, Solid Fill, and Simple Tone Fill layers (LayerType 1584 / MonochromeFillInfo /
+    // InitColor.doInitialize=1) store their fill color in DrawColorMainRed/Green/Blue (0..0xFFFFFFFF).
+    if is_fill_or_paper {
+        if let Some(hex) = extract_draw_color_main_hex(layer_row) {
+            return Some(hex);
+        }
+    }
+
     if let Some(a) = attr {
         if let Some(ic) = a.init_color {
             if ic[3] > 0 {
@@ -871,11 +1092,15 @@ fn extract_solid_fill_color(
         }
     }
     let name = get_str(layer_row, &["LayerName"], "").trim().to_lowercase();
-    let is_paper_name = matches!(name.as_str(), "paper" | "用紙" | "papier" | "papel");
+    let is_paper_name = matches!(
+        name.as_str(),
+        "paper" | "用紙" | "papier" | "papel" | "бумага" | "紙"
+    );
     let layer_type = get_i64(layer_row, &["LayerType"], -1);
     if is_paper_name
         || (is_bottom_most && attr.map_or(false, |a| a.default_fill == 1))
         || layer_type == 1280
+        || layer_type == 1584
     {
         return Some("#ffffff".to_string());
     }
@@ -893,21 +1118,53 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
     let conn = open_readonly_mem_sqlite(sqlite_data)?;
     let tables = get_table_names(&conn);
 
-    // 1. Canvas metadata
+    // 1. Canvas metadata (converting physical CanvasUnit mm/cm/in/pt/Q -> pixels using CanvasResolution)
     let mut width = 1440u32;
     let mut height = 900u32;
     let mut dpi = 300u32;
+    let mut canvas_unit = 0i64;
     let mut root_folder_id: Option<i64> = None;
 
     let canvas_rows = query_table(&conn, &tables, "Canvas");
     if let Some(c) = canvas_rows.first() {
-        width = (get_f64(c, &["CanvasWidth"], 1440.0).round() as i64).clamp(1, MAX_CANVAS_DIM as i64)
-            as u32;
-        height = (get_f64(c, &["CanvasHeight"], 900.0).round() as i64)
-            .clamp(1, MAX_CANVAS_DIM as i64) as u32;
-        dpi = (get_f64(c, &["CanvasResolution", "CanvasDpi"], 300.0).round() as i64).clamp(1, 2400)
-            as u32;
+        let raw_dpi = get_f64(c, &["CanvasResolution", "CanvasDpi"], 300.0);
+        dpi = (raw_dpi.round() as i64).clamp(1, 2400) as u32;
+        canvas_unit = get_i64(c, &["CanvasUnit"], 0);
+        let raw_w = get_f64(c, &["CanvasWidth"], 1440.0);
+        let raw_h = get_f64(c, &["CanvasHeight"], 900.0);
+        let px_w = convert_csp_canvas_dim_to_px(raw_w, canvas_unit, raw_dpi);
+        let px_h = convert_csp_canvas_dim_to_px(raw_h, canvas_unit, raw_dpi);
+        width = (px_w.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
+        height = (px_h.round() as i64).clamp(1, MAX_CANVAS_DIM as i64) as u32;
         root_folder_id = get_opt_i64(c, &["CanvasRootFolder"]);
+    }
+
+    // Read LayerThumbnail to collect thumbnail offscreen IDs (to exclude from render fallback)
+    // and authoritative integer pixel canvas dimensions written by CSP.
+    let mut referenced_as_thumbnail_offscreen = HashSet::<i64>::new();
+    let mut thumb_canvas_dims: Option<(u32, u32)> = None;
+    for row in query_table(&conn, &tables, "LayerThumbnail") {
+        let toff = get_i64(&row, &["ThumbnailOffscreen"], 0);
+        if toff > 0 {
+            referenced_as_thumbnail_offscreen.insert(toff);
+        }
+        if thumb_canvas_dims.is_none() {
+            let tw = get_i64(&row, &["ThumbnailCanvasWidth"], 0);
+            let th = get_i64(&row, &["ThumbnailCanvasHeight"], 0);
+            if tw > 0 && th > 0 && tw <= MAX_CANVAS_DIM as i64 && th <= MAX_CANVAS_DIM as i64 {
+                thumb_canvas_dims = Some((tw as u32, th as u32));
+            }
+        }
+    }
+    if let Some((tw, th)) = thumb_canvas_dims {
+        // When CanvasUnit is physical (mm/cm/in/pt/Q) or unknown, CSP's ThumbnailCanvasWidth/Height
+        // stores CSP's exact integer pixel rounding (avoiding ±1 px unit-conversion drift).
+        if canvas_unit != 0
+            && (width.abs_diff(tw) <= 8 && height.abs_diff(th) <= 8 || canvas_unit > 5)
+        {
+            width = tw;
+            height = th;
+        }
     }
 
     // 2. Preview image
@@ -954,7 +1211,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                     main_id,
                     MipmapInfoRecord {
                         offscreen_id: get_i64(&row, &["Offscreen"], 0),
-                        this_scale: get_f64(&row, &["ThisScale"], 1.0),
+                        this_scale: get_f64(&row, &["ThisScale"], 100.0),
                         next_index: get_i64(&row, &["NextIndex"], 0),
                     },
                 );
@@ -1005,34 +1262,50 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         }
     }
 
+    // Resolve full-resolution (highest ThisScale: 100.0 in real CSP or 1.0 in unit-scale files)
+    // offscreen from a Mipmap linked list, breaking scale ties in favor of offscreens present in Exta.
     let resolve_mipmap_to_offscreen = |mipmap_id: i64| -> Option<OffscreenRecord> {
         if mipmap_id <= 0 {
             return None;
         }
         let mut info_id = *mipmap_base_info.get(&mipmap_id)?;
-        let mut best: Option<OffscreenRecord> = None;
+        let mut best: Option<(f64, bool, OffscreenRecord)> = None;
         let mut seen = HashSet::new();
         while info_id > 0 && seen.insert(info_id) {
             let Some(info) = mipmap_info_by_id.get(&info_id) else {
                 break;
             };
             if let Some(off) = offscreen_by_id.get(&info.offscreen_id) {
-                if (info.this_scale - 1.0).abs() < 0.001 {
-                    return Some(off.clone());
-                }
-                if best.is_none() {
-                    best = Some(off.clone());
+                let scale = if info.this_scale.is_finite() && info.this_scale > 0.0 {
+                    info.this_scale
+                } else {
+                    0.0
+                };
+                let has_exta =
+                    !off.block_data_id.is_empty() && exta_chunks.contains_key(&off.block_data_id);
+                let replace = match &best {
+                    None => true,
+                    Some((best_scale, best_has_exta, _)) => {
+                        if (scale - *best_scale).abs() < 0.001 {
+                            has_exta && !*best_has_exta
+                        } else {
+                            scale > *best_scale
+                        }
+                    }
+                };
+                if replace {
+                    best = Some((scale, has_exta, off.clone()));
                 }
             }
             info_id = info.next_index;
         }
-        best
+        best.map(|(_, _, off)| off)
     };
 
     // 5. Layer tree
     let layer_rows = query_table(&conn, &tables, "Layer");
     let mut layer_row_by_id = HashMap::<i64, &SqlRow>::new();
-    let mut referenced_as_mask_offscreen = HashSet::<i64>::new();
+    let mut referenced_as_special_offscreen = HashSet::<i64>::new();
     for row in &layer_rows {
         let mid = get_i64(row, &["MainId"], -1);
         if mid < 0 {
@@ -1041,7 +1314,30 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         layer_row_by_id.insert(mid, row);
         let mask_mm = get_i64(row, &["LayerLayerMaskMipmap", "LayerMaskMipmap"], 0);
         if let Some(off) = resolve_mipmap_to_offscreen(mask_mm) {
-            referenced_as_mask_offscreen.insert(off.main_id);
+            referenced_as_special_offscreen.insert(off.main_id);
+        }
+        let frame_mm = get_i64(row, &["ComicFrameLineMipmap"], 0);
+        if let Some(off) = resolve_mipmap_to_offscreen(frame_mm) {
+            referenced_as_special_offscreen.insert(off.main_id);
+        }
+    }
+
+    // If physical CanvasUnit was used and LayerThumbnail was absent, refine ±1 px rounding against
+    // the root folder's or Paper layer's full-scale Offscreen.Attribute bitmap dimensions.
+    if canvas_unit != 0 && thumb_canvas_dims.is_none() {
+        if let Some(rr) = root_folder_id.and_then(|id| layer_row_by_id.get(&id).copied()) {
+            let root_mm = get_i64(rr, &["LayerRenderMipmap"], 0);
+            if let Some(off) = resolve_mipmap_to_offscreen(root_mm) {
+                let a = parse_offscreen_attribute(off.attribute.as_deref(), width, height);
+                if a.bitmap_width > 0
+                    && a.bitmap_height > 0
+                    && (width.abs_diff(a.bitmap_width) <= 8 && height.abs_diff(a.bitmap_height) <= 8
+                        || canvas_unit > 5)
+                {
+                    width = a.bitmap_width;
+                    height = a.bitmap_height;
+                }
+            }
         }
     }
 
@@ -1069,6 +1365,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         render_offscreen: Option<OffscreenRecord>,
         row: &'a SqlRow,
         is_bottom_most_root: bool,
+        is_frame_border_overlay: bool,
     }
 
     let resolve_render_offscreen = |row: &SqlRow, main_id: i64| -> Option<OffscreenRecord> {
@@ -1086,7 +1383,9 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let mut best: Option<OffscreenRecord> = None;
         let mut best_area: u64 = 0;
         for c in cands {
-            if referenced_as_mask_offscreen.contains(&c.main_id) {
+            if referenced_as_special_offscreen.contains(&c.main_id)
+                || referenced_as_thumbnail_offscreen.contains(&c.main_id)
+            {
                 continue;
             }
             if c.block_data_id.is_empty() || !exta_chunks.contains_key(&c.block_data_id) {
@@ -1135,6 +1434,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         seq: &mut usize,
         plans: &mut Vec<LayerPlan<'a>>,
         layer_row_by_id: &HashMap<i64, &'a SqlRow>,
+        exta_chunks: &HashMap<String, &'a [u8]>,
         resolve_render: &dyn Fn(&SqlRow, i64) -> Option<OffscreenRecord>,
         resolve_mipmap: &dyn Fn(i64) -> Option<OffscreenRecord>,
     ) {
@@ -1152,6 +1452,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         let lock_val = get_i64(row, &["LayerLock"], 0);
         let clip_val = get_i64(row, &["LayerClip"], 0);
         let layer_select = get_opt_i64(row, &["LayerSelect"]);
+        let masking_val = get_opt_i64(row, &["LayerMasking"]);
 
         let base_ox = parent_ox + get_f64(row, &["LayerOffsetX", "LayerMoveOffsetX"], 0.0);
         let base_oy = parent_oy + get_f64(row, &["LayerOffsetY", "LayerMoveOffsetY"], 0.0);
@@ -1179,17 +1480,15 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
         .round() as i32;
 
         let render_offscreen = resolve_render(row, main_id);
+        let comic_frame_mm = get_i64(row, &["ComicFrameLineMipmap"], 0);
+        let comic_frame_offscreen = resolve_mipmap(comic_frame_mm).filter(|off| {
+            !off.block_data_id.is_empty() && exta_chunks.contains_key(&off.block_data_id)
+        });
         let is_folder = layer_folder.map_or(false, |v| v != 0)
             || first_child_id > 0
+            || comic_frame_mm > 0
             || (layer_folder.is_none() && layer_type == 0 && render_offscreen.is_none());
 
-        *seq += 1;
-        let id = format!(
-            "csp-{}-{}-{}",
-            if is_folder { "folder" } else { "layer" },
-            main_id,
-            *seq
-        );
         let blend_mode = map_csp_blend_mode(composite_val).to_string();
         let opacity = (raw_opacity / 256.0).clamp(0.0, 1.0) as f32;
         let visible = (vis_val & 1) != 0;
@@ -1201,12 +1500,65 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
 
         let mask_mm = get_i64(row, &["LayerLayerMaskMipmap", "LayerMaskMipmap"], 0);
         let mask_offscreen = resolve_mipmap(mask_mm);
-        let mask_enabled = if row.contains_key("LayerVisibility") {
-            (vis_val & 2) != 0
+        let mask_enabled = if mask_offscreen.is_some() {
+            let vis_has_mask_bit = (vis_val & 2) != 0;
+            let masking_enabled_bit = masking_val.map_or(false, |m| (m & 1) != 0 || (m & 32) != 0);
+            if vis_has_mask_bit || masking_enabled_bit {
+                true
+            } else if comic_frame_mm > 0 {
+                // Frame border folders mask their contents unless explicitly disabled
+                !masking_val.map_or(false, |m| (m & 2) != 0 && (m & 1) == 0)
+            } else {
+                !row.contains_key("LayerVisibility") && !row.contains_key("LayerMasking")
+            }
         } else {
-            true
+            false
         };
         let mask_linked = layer_select.map_or(true, |v| (v & 256) != 0);
+
+        // Emit rasterized Comic Frame Border lines immediately ABOVE the frame folder so borders
+        // render crisply on top of panel artwork without being clipped by the folder's inner mask.
+        if is_folder {
+            if let Some(frame_off) = comic_frame_offscreen {
+                *seq += 1;
+                plans.push(LayerPlan {
+                    id: format!("csp-frame-border-{}-{}", main_id, *seq),
+                    name: format!("{} (Border)", name),
+                    is_folder: false,
+                    visible,
+                    opacity,
+                    blend_mode: if blend_mode == "pass-through" {
+                        "normal".to_string()
+                    } else {
+                        blend_mode.clone()
+                    },
+                    locked,
+                    alpha_locked: false,
+                    clipped: false,
+                    collapsed: false,
+                    parent_id: parent_id.clone(),
+                    offset_x: base_ox.round() as i32,
+                    offset_y: base_oy.round() as i32,
+                    mask_offset_x: 0,
+                    mask_offset_y: 0,
+                    mask_enabled: false,
+                    mask_linked: true,
+                    mask_offscreen: None,
+                    render_offscreen: Some(frame_off),
+                    row,
+                    is_bottom_most_root: false,
+                    is_frame_border_overlay: true,
+                });
+            }
+        }
+
+        *seq += 1;
+        let id = format!(
+            "csp-{}-{}-{}",
+            if is_folder { "folder" } else { "layer" },
+            main_id,
+            *seq
+        );
 
         plans.push(LayerPlan {
             id: id.clone(),
@@ -1230,6 +1582,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             render_offscreen,
             row,
             is_bottom_most_root,
+            is_frame_border_overlay: false,
         });
 
         if is_folder && first_child_id > 0 {
@@ -1246,6 +1599,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                     seq,
                     plans,
                     layer_row_by_id,
+                    exta_chunks,
                     resolve_render,
                     resolve_mipmap,
                 );
@@ -1300,6 +1654,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                     &mut seq,
                     &mut plans,
                     &layer_row_by_id,
+                    &exta_chunks,
                     &resolve_render_offscreen,
                     &resolve_mipmap_to_offscreen,
                 );
@@ -1325,6 +1680,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 &mut seq,
                 &mut plans,
                 &layer_row_by_id,
+                &exta_chunks,
                 &resolve_render_offscreen,
                 &resolve_mipmap_to_offscreen,
             );
@@ -1341,7 +1697,13 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
             // Decode mask if present
             let mask = plan.mask_offscreen.as_ref().map(|mo| {
                 let attr = parse_offscreen_attribute(mo.attribute.as_deref(), width, height);
-                let default_val = if attr.default_fill != 0 { 255u8 } else { 0u8 };
+                let default_val = if attr.init_do_initialize {
+                    attr.init_alpha
+                } else if attr.default_fill != 0 {
+                    255u8
+                } else {
+                    0u8
+                };
                 let mut gray = vec![default_val; (width as usize) * (height as usize)];
 
                 if let Some(&payload) = exta_chunks.get(&mo.block_data_id) {
@@ -1407,6 +1769,12 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                     collapsed: plan.collapsed,
                     parent_id: plan.parent_id,
                     solid_fill_hex: None,
+                    expression_color: None,
+                    mono_express_black: None,
+                    mono_express_white: None,
+                    layer_color_enabled: None,
+                    layer_color: None,
+                    layer_sub_color: None,
                     tiles: Vec::new(),
                     mask,
                 };
@@ -1416,6 +1784,44 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 .render_offscreen
                 .as_ref()
                 .map(|ro| parse_offscreen_attribute(ro.attribute.as_deref(), width, height));
+
+            // Read CSP expression color & black/white ink flags
+            let color_type_idx = if plan.is_frame_border_overlay {
+                get_opt_i64(plan.row, &["ComicFrameColorTypeIndex", "LayerColorTypeIndex"])
+            } else {
+                get_opt_i64(plan.row, &["LayerColorTypeIndex"])
+            };
+            let black_checked_opt = if plan.is_frame_border_overlay {
+                get_opt_i64(
+                    plan.row,
+                    &["ComicFrameColorTypeBlackChecked", "LayerColorTypeBlackChecked"],
+                )
+            } else {
+                get_opt_i64(plan.row, &["LayerColorTypeBlackChecked"])
+            };
+            let white_checked_opt = if plan.is_frame_border_overlay {
+                get_opt_i64(
+                    plan.row,
+                    &["ComicFrameColorTypeWhiteChecked", "LayerColorTypeWhiteChecked"],
+                )
+            } else {
+                get_opt_i64(plan.row, &["LayerColorTypeWhiteChecked"])
+            };
+            let express_black = black_checked_opt.map_or(true, |v| v != 0);
+            let express_white = white_checked_opt.map_or(true, |v| v != 0);
+            let is_bw_expr = matches!(color_type_idx, Some(1 | 2));
+            let single_plane_ink_white = if black_checked_opt.is_some() || white_checked_opt.is_some() {
+                express_white && !express_black
+            } else {
+                attr.as_ref().map_or(false, |a| a.default_fill == 1)
+            };
+            let decode_opts = CspTileDecodeOpts {
+                single_plane_ink_white,
+                express_black,
+                express_white,
+                apply_bw_filter: is_bw_expr
+                    && (black_checked_opt.is_some() || white_checked_opt.is_some()),
+            };
 
             let mut tile_map: HashMap<(i32, i32), Vec<u8>> = HashMap::new();
             if let (Some(ro), Some(a)) = (&plan.render_offscreen, &attr) {
@@ -1427,11 +1833,19 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                     let valid_right = doc_w_i32.min(plan.offset_x + a.bitmap_width as i32);
                     let valid_bottom = doc_h_i32.min(plan.offset_y + a.bitmap_height as i32);
 
+                    let mut populated_indices: HashSet<usize> = HashSet::new();
+                    if a.init_do_initialize && a.init_alpha > 0 {
+                        for (bidx, _) in &blocks {
+                            populated_indices.insert(*bidx);
+                        }
+                    }
+
                     // Decode tiles in parallel
                     let decoded_tiles: Vec<(usize, Vec<u8>)> = blocks
                         .into_par_iter()
                         .filter_map(|(bidx, raw)| {
-                            decode_csp_tile_to_rgba(&raw, a.default_fill).map(|rgba| (bidx, rgba))
+                            decode_csp_tile_to_rgba_with_opts(&raw, decode_opts)
+                                .map(|rgba| (bidx, rgba))
                         })
                         .collect();
 
@@ -1449,6 +1863,34 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                             valid_bottom,
                         );
                     }
+
+                    // If this layer has non-transparent InitColor and only some blocks were written,
+                    // fill the remaining untouched blocks with the layer's initialized color.
+                    if a.init_do_initialize && a.init_alpha > 0 && !populated_indices.is_empty() {
+                        let ic = a.init_color.unwrap_or([255, 255, 255, a.init_alpha]);
+                        let mut solid_tile = vec![0u8; BYTES_32BIT];
+                        for px in solid_tile.chunks_exact_mut(4) {
+                            px.copy_from_slice(&ic);
+                        }
+                        let cap_expected = expected.min(MAX_BLOCKS_PER_LAYER);
+                        for bidx in 0..cap_expected {
+                            if populated_indices.contains(&bidx) {
+                                continue;
+                            }
+                            let col = (bidx % gw) as i32;
+                            let row_i = (bidx / gw) as i32;
+                            let tile_dx = col * TILE_SIZE as i32 + plan.offset_x;
+                            let tile_dy = row_i * TILE_SIZE as i32 + plan.offset_y;
+                            blit_offset_tile_into_map(
+                                &mut tile_map,
+                                &solid_tile,
+                                tile_dx,
+                                tile_dy,
+                                valid_right,
+                                valid_bottom,
+                            );
+                        }
+                    }
                 }
             }
 
@@ -1457,7 +1899,7 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 .map(|((tx, ty), rgba)| RawTile { tx, ty, rgba })
                 .collect();
 
-            let solid_fill_hex = if tiles.is_empty() {
+            let solid_fill_hex = if tiles.is_empty() && !plan.is_frame_border_overlay {
                 extract_solid_fill_color(
                     plan.row,
                     attr.as_ref(),
@@ -1466,6 +1908,36 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 )
             } else {
                 None
+            };
+
+            let is_solid_fill = solid_fill_hex.is_some() && tiles.is_empty();
+            let expression_color = if is_solid_fill {
+                None
+            } else {
+                match color_type_idx {
+                    Some(1) => Some("gray".to_string()),
+                    Some(2) => Some("monochrome".to_string()),
+                    _ => None,
+                }
+            };
+            let (mono_express_black, mono_express_white) =
+                if expression_color.as_deref() == Some("monochrome") {
+                    (Some(express_black), Some(express_white))
+                } else {
+                    (None, None)
+                };
+
+            let draw_color_tint = !is_solid_fill
+                && !is_csp_fill_or_paper_layer(plan.row, attr.as_ref())
+                && get_i64(plan.row, &["DrawColorEnable"], 0) != 0;
+            let (layer_color_enabled, layer_color, layer_sub_color) = if draw_color_tint {
+                (
+                    Some(true),
+                    extract_draw_color_main_hex(plan.row),
+                    extract_draw_color_sub_hex(plan.row).or_else(|| Some("#ffffff".to_string())),
+                )
+            } else {
+                (None, None, None)
             };
 
             AssembledLayer {
@@ -1481,6 +1953,12 @@ pub fn parse_clip_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 collapsed: false,
                 parent_id: plan.parent_id,
                 solid_fill_hex,
+                expression_color,
+                mono_express_black,
+                mono_express_white,
+                layer_color_enabled,
+                layer_color,
+                layer_sub_color,
                 tiles,
                 mask,
             }
@@ -2288,13 +2766,44 @@ fn decode_csp_layer_to_rgba(
         if let Ok(conn) = open_readonly_mem_sqlite(sqlite_data) {
             let tables = get_table_names(&conn);
 
+            let mut canvas_unit = 0i64;
             for c in query_table(&conn, &tables, "Canvas") {
-                let cw = get_f64(&c, &["CanvasWidth"], 0.0).round() as i64;
-                let ch = get_f64(&c, &["CanvasHeight"], 0.0).round() as i64;
+                let raw_dpi = get_f64(&c, &["CanvasResolution", "CanvasDpi"], 300.0);
+                canvas_unit = get_i64(&c, &["CanvasUnit"], 0);
+                let raw_w = get_f64(&c, &["CanvasWidth"], 0.0);
+                let raw_h = get_f64(&c, &["CanvasHeight"], 0.0);
+                let cw = convert_csp_canvas_dim_to_px(raw_w, canvas_unit, raw_dpi).round() as i64;
+                let ch = convert_csp_canvas_dim_to_px(raw_h, canvas_unit, raw_dpi).round() as i64;
                 if cw > 0 && ch > 0 {
                     canvas_w_opt = Some(cw.clamp(1, MAX_MATERIAL_DIM as i64) as u32);
                     canvas_h_opt = Some(ch.clamp(1, MAX_MATERIAL_DIM as i64) as u32);
                     break;
+                }
+            }
+
+            let mut thumbnail_offscreens = HashSet::<i64>::new();
+            let mut thumb_canvas_dims: Option<(u32, u32)> = None;
+            for row in query_table(&conn, &tables, "LayerThumbnail") {
+                let toff = get_i64(&row, &["ThumbnailOffscreen"], 0);
+                if toff > 0 {
+                    thumbnail_offscreens.insert(toff);
+                }
+                if thumb_canvas_dims.is_none() {
+                    let tw = get_i64(&row, &["ThumbnailCanvasWidth"], 0);
+                    let th = get_i64(&row, &["ThumbnailCanvasHeight"], 0);
+                    if tw > 0 && th > 0 && tw <= MAX_MATERIAL_DIM as i64 && th <= MAX_MATERIAL_DIM as i64
+                    {
+                        thumb_canvas_dims = Some((tw as u32, th as u32));
+                    }
+                }
+            }
+            if let (Some((tw, th)), Some(cw), Some(ch)) = (thumb_canvas_dims, canvas_w_opt, canvas_h_opt)
+            {
+                if canvas_unit != 0
+                    && ((cw.abs_diff(tw) <= 8 && ch.abs_diff(th) <= 8) || canvas_unit > 5)
+                {
+                    canvas_w_opt = Some(tw);
+                    canvas_h_opt = Some(th);
                 }
             }
 
@@ -2321,8 +2830,10 @@ fn decode_csp_layer_to_rgba(
                     let main_id = get_i64(&row, &["MainId"], -1);
                     if main_id >= 0 {
                         let off_id = get_i64(&row, &["Offscreen"], 0);
-                        let scale = get_f64(&row, &["ThisScale"], 1.0);
-                        if off_id > 0 && (scale - 1.0).abs() < 0.001 {
+                        let scale = get_f64(&row, &["ThisScale"], 100.0);
+                        if off_id > 0
+                            && ((scale - 100.0).abs() < 0.01 || (scale - 1.0).abs() < 0.001)
+                        {
                             full_scale_offscreens.insert(off_id);
                         }
                         mipmap_info_by_id.insert(
@@ -2365,23 +2876,37 @@ fn decode_csp_layer_to_rgba(
                     return None;
                 }
                 let mut info_id = *mipmap_base_info.get(&mipmap_id)?;
-                let mut best: Option<OffscreenRecord> = None;
+                let mut best: Option<(f64, bool, OffscreenRecord)> = None;
                 let mut seen = HashSet::new();
                 while info_id > 0 && seen.insert(info_id) {
                     let Some(info) = mipmap_info_by_id.get(&info_id) else {
                         break;
                     };
                     if let Some(off) = offscreen_by_id.get(&info.offscreen_id) {
-                        if (info.this_scale - 1.0).abs() < 0.001 {
-                            return Some(off.clone());
-                        }
-                        if best.is_none() {
-                            best = Some(off.clone());
+                        let scale = if info.this_scale.is_finite() && info.this_scale > 0.0 {
+                            info.this_scale
+                        } else {
+                            0.0
+                        };
+                        let has_exta = !off.block_data_id.is_empty()
+                            && exta_chunks.contains_key(&off.block_data_id);
+                        let replace = match &best {
+                            None => true,
+                            Some((best_scale, best_has_exta, _)) => {
+                                if (scale - *best_scale).abs() < 0.001 {
+                                    has_exta && !*best_has_exta
+                                } else {
+                                    scale > *best_scale
+                                }
+                            }
+                        };
+                        if replace {
+                            best = Some((scale, has_exta, off.clone()));
                         }
                     }
                     info_id = info.next_index;
                 }
-                best
+                best.map(|(_, _, off)| off)
             };
 
             let fallback_w = canvas_w_opt.or(xml_meta.width).unwrap_or(TILE_SIZE as u32);
@@ -2414,7 +2939,8 @@ fn decode_csp_layer_to_rgba(
                         cands
                             .iter()
                             .filter(|c| {
-                                !c.block_data_id.is_empty()
+                                !thumbnail_offscreens.contains(&c.main_id)
+                                    && !c.block_data_id.is_empty()
                                     && exta_chunks.contains_key(&c.block_data_id)
                             })
                             .max_by_key(|c| {
@@ -2458,7 +2984,9 @@ fn decode_csp_layer_to_rgba(
                 if let Some(best) = all_offscreens
                     .into_iter()
                     .filter(|c| {
-                        !c.block_data_id.is_empty() && exta_chunks.contains_key(&c.block_data_id)
+                        !thumbnail_offscreens.contains(&c.main_id)
+                            && !c.block_data_id.is_empty()
+                            && exta_chunks.contains_key(&c.block_data_id)
                     })
                     .max_by_key(|c| {
                         let a = parse_offscreen_attribute(
@@ -5225,5 +5753,278 @@ mod tests {
         assert_eq!(decoded_color.source, "thumbnail");
         assert_eq!(decoded_color.expression_color.as_deref(), Some("color"));
         assert!(!decoded_color.has_sub_color);
+    }
+
+    fn build_real_csp_offscreen_attribute(
+        w: u32,
+        h: u32,
+        channel_order: u32,
+        do_init: bool,
+        init_alpha: u32,
+        init_values: &[u32],
+    ) -> Vec<u8> {
+        let gw = (w + TILE_SIZE as u32 - 1) / TILE_SIZE as u32;
+        let gh = (h + TILE_SIZE as u32 - 1) / TILE_SIZE as u32;
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&88u32.to_be_bytes());
+        blob.extend_from_slice(tag_parameter());
+        blob.extend_from_slice(&w.to_be_bytes());
+        blob.extend_from_slice(&h.to_be_bytes());
+        blob.extend_from_slice(&gw.to_be_bytes());
+        blob.extend_from_slice(&gh.to_be_bytes());
+        blob.extend_from_slice(&channel_order.to_be_bytes()); // BlockDataChannelOrder (1/17/33)
+        blob.extend_from_slice(&1u32.to_be_bytes()); // BlockDataChannelBytes = 1
+        blob.extend_from_slice(&1u32.to_be_bytes());
+        blob.extend_from_slice(&1u32.to_be_bytes());
+        blob.extend_from_slice(&8192u32.to_be_bytes());
+        blob.extend_from_slice(&[0u8; 20]);
+        blob.extend_from_slice(tag_init_color());
+        blob.extend_from_slice(&20u32.to_be_bytes()); // real CSP InitColor header bytes
+        blob.extend_from_slice(&(if do_init { 1u32 } else { 0u32 }).to_be_bytes());
+        blob.extend_from_slice(&init_alpha.to_be_bytes());
+        blob.extend_from_slice(&(init_values.len() as u32).to_be_bytes());
+        blob.extend_from_slice(&4u32.to_be_bytes());
+        for &v in init_values {
+            blob.extend_from_slice(&v.to_be_bytes());
+        }
+        blob
+    }
+
+    #[test]
+    fn test_manga_clip_physical_units_monochrome_ink_paper_and_frame_folder() {
+        // Test physical CanvasUnit = 2 (mm), 600 DPI -> 257x364 mm == 6071x8598 px,
+        // scaled down here to 21.674667 mm x 10.837333 mm @ 600 DPI == 512x256 px for fast test tiles.
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "
+            CREATE TABLE Canvas (
+                CanvasWidth REAL, CanvasHeight REAL, CanvasResolution REAL,
+                CanvasUnit INTEGER, CanvasRootFolder INTEGER
+            );
+            CREATE TABLE LayerThumbnail (
+                MainId INTEGER, ThumbnailOffscreen INTEGER,
+                ThumbnailCanvasWidth INTEGER, ThumbnailCanvasHeight INTEGER
+            );
+            CREATE TABLE Layer (
+                MainId INTEGER, LayerName TEXT, LayerFolder INTEGER, LayerFirstChildIndex INTEGER,
+                LayerNextIndex INTEGER, LayerType INTEGER, LayerComposite INTEGER,
+                LayerOpacity INTEGER, LayerVisibility INTEGER, LayerLock INTEGER,
+                LayerClip INTEGER, LayerMasking INTEGER,
+                LayerRenderMipmap INTEGER, LayerLayerMaskMipmap INTEGER, ComicFrameLineMipmap INTEGER,
+                LayerOffsetX REAL, LayerOffsetY REAL,
+                LayerColorTypeIndex INTEGER, LayerColorTypeBlackChecked INTEGER, LayerColorTypeWhiteChecked INTEGER,
+                DrawColorEnable INTEGER, DrawColorMainRed INTEGER, DrawColorMainGreen INTEGER, DrawColorMainBlue INTEGER
+            );
+            CREATE TABLE Mipmap (MainId INTEGER, BaseMipmapInfo INTEGER);
+            CREATE TABLE MipmapInfo (MainId INTEGER, Offscreen INTEGER, ThisScale REAL, NextIndex INTEGER);
+            CREATE TABLE Offscreen (MainId INTEGER, LayerId INTEGER, BlockData TEXT, Attribute BLOB);
+            ",
+        )
+        .unwrap();
+
+        // 21.674667 mm @ 600 DPI = 512 px; 10.837333 mm @ 600 DPI = 256 px
+        conn.execute(
+            "INSERT INTO Canvas VALUES (21.674667, 10.837333, 600.0, 2, 1)",
+            [],
+        )
+        .unwrap();
+        // Thumbnail offscreen 999 must be excluded from render fallbacks
+        conn.execute("INSERT INTO LayerThumbnail VALUES (1, 999, 512, 256)", [])
+            .unwrap();
+
+        // Root (1) -> Paper (2, LayerType=1584, cream DrawColor) -> FrameFolder (3, with mask + border) -> MonoInk (4, child of FrameFolder)
+        conn.execute(
+            "INSERT INTO Layer VALUES (1, '', 1, 2, 0, 256, 0, 256, 1, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Layer VALUES (2, '用紙', 0, 0, 3, 1584, 0, 256, 1, 0, 0, 0, 0, 0, 0, 0, 0, NULL, NULL, NULL, 1, 4294967295, 4042322160, 3772834016)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Layer VALUES (3, 'Frame 1', 17, 4, 0, 0, 30, 256, 3, 0, 0, 1, 0, 20, 30, 0, 0, NULL, NULL, NULL, NULL, NULL, NULL, NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Layer VALUES (4, 'MonoInk', 0, 0, 0, 1, 0, 256, 1, 0, 0, 0, 10, 0, 0, 0, 0, 2, 1, 0, NULL, NULL, NULL, NULL)",
+            [],
+        )
+        .unwrap();
+
+        // Mipmaps using real CSP percentage ThisScale = 100.0 (plus a 50.0 lower-res sibling)
+        conn.execute("INSERT INTO Mipmap VALUES (10, 100)", []).unwrap();
+        conn.execute("INSERT INTO MipmapInfo VALUES (100, 1000, 100.0, 101)", [])
+            .unwrap();
+        conn.execute("INSERT INTO MipmapInfo VALUES (101, 1001, 50.0, 0)", [])
+            .unwrap();
+
+        // Folder mask mipmap (20) & Frame border mipmap (30)
+        conn.execute("INSERT INTO Mipmap VALUES (20, 200)", []).unwrap();
+        conn.execute("INSERT INTO MipmapInfo VALUES (200, 2000, 100.0, 0)", [])
+            .unwrap();
+        conn.execute("INSERT INTO Mipmap VALUES (30, 300)", []).unwrap();
+        conn.execute("INSERT INTO MipmapInfo VALUES (300, 3000, 100.0, 0)", [])
+            .unwrap();
+
+        // Real CSP attributes:
+        // - MonoInk offscreen 1000: BlockDataChannelOrder = 1, InitColor doInitialize = 0
+        // - Mask offscreen 2000: BlockDataChannelOrder = 1, InitColor doInitialize = 0 (hidden outside panel!)
+        // - Frame border offscreen 3000: BlockDataChannelOrder = 1, InitColor doInitialize = 0
+        let mono_attr = build_real_csp_offscreen_attribute(512, 256, 1, false, 0, &[]);
+        let mask_attr = build_real_csp_offscreen_attribute(512, 256, 1, false, 0, &[]);
+        let border_attr = build_real_csp_offscreen_attribute(512, 256, 1, false, 0, &[]);
+
+        conn.execute(
+            "INSERT INTO Offscreen VALUES (1000, 4, 'ext_mono', ?1)",
+            rusqlite::params![mono_attr.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Offscreen VALUES (1001, 4, 'ext_mono_half', NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Offscreen VALUES (2000, 3, 'ext_mask', ?1)",
+            rusqlite::params![mask_attr.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Offscreen VALUES (3000, 3, 'ext_border', ?1)",
+            rusqlite::params![border_attr.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO Offscreen VALUES (999, 2, 'ext_thumb', NULL)",
+            [],
+        )
+        .unwrap();
+
+        let sqlite_bytes = conn.serialize(DatabaseName::Main).unwrap().to_vec();
+
+        // 1-plane 1-bit black ink tile (8192 bytes): pixel (0, 0) inked
+        let mut mono_tile = vec![0u8; 8192];
+        mono_tile[0] = 0x80;
+        // 1-plane 8-bit mask tile (65536 bytes): pixel (1, 1) revealed (255), pixel (2, 2) hidden (0)
+        let mut mask_tile = vec![0u8; TILE_PIXELS];
+        mask_tile[TILE_SIZE + 1] = 255;
+        // 1-plane 1-bit frame border tile (8192 bytes): pixel (4, 0) inked black
+        let mut border_tile = vec![0u8; 8192];
+        border_tile[0] = 0x08;
+
+        let mut clip = Vec::new();
+        clip.extend_from_slice(b"CSFCHUNK");
+        clip.extend_from_slice(&[0u8; 16]);
+        clip.extend_from_slice(&build_exta("ext_mono", &build_block_payload(&mono_tile)));
+        clip.extend_from_slice(&build_exta("ext_mask", &build_block_payload(&mask_tile)));
+        clip.extend_from_slice(&build_exta("ext_border", &build_block_payload(&border_tile)));
+        clip.extend_from_slice(&build_chunk(b"SQLi", &sqlite_bytes));
+        clip.extend_from_slice(&build_chunk(b"Foot", &[]));
+
+        let wire = parse_clip_to_binary(&clip).expect("parse_clip_to_binary failed");
+        let meta_len = u32::from_le_bytes(wire[8..12].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[12..12 + meta_len]).unwrap();
+        let blobs = &wire[12 + meta_len..];
+
+        assert_eq!(meta["width"], 512);
+        assert_eq!(meta["height"], 256);
+        assert_eq!(meta["dpi"], 600);
+
+        // Top-to-bottom order: Frame 1 (Border), Frame 1 (folder), MonoInk (child), 用紙 (Paper)
+        let layers = meta["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), 4);
+
+        assert_eq!(layers[0]["name"], "Frame 1 (Border)");
+        assert_eq!(layers[0]["type"], "raster");
+        let bt = &layers[0]["tiles"][0];
+        let b_off = bt["offset"].as_u64().unwrap() as usize;
+        let b_len = bt["len"].as_u64().unwrap() as usize;
+        let b_rgba = lz4_flex::block::decompress(&blobs[b_off..b_off + b_len], BYTES_32BIT).unwrap();
+        assert_eq!(&b_rgba[4 * 4..4 * 4 + 4], &[0, 0, 0, 255]);
+
+        assert_eq!(layers[1]["name"], "Frame 1");
+        assert_eq!(layers[1]["type"], "folder");
+        let folder_mask = &layers[1]["mask"];
+        assert_eq!(folder_mask["enabled"], true);
+        assert_eq!(folder_mask["defaultColor"], 0);
+        let m_off = folder_mask["offset"].as_u64().unwrap() as usize;
+        let m_len = folder_mask["len"].as_u64().unwrap() as usize;
+        let m_gray = lz4_flex::block::decompress(&blobs[m_off..m_off + m_len], 512 * 256).unwrap();
+        assert_eq!(m_gray[512 + 1], 255); // revealed inside panel
+        assert_eq!(m_gray[512 * 2 + 2], 0); // hidden outside panel
+        assert_eq!(m_gray[512 * 200 + 400], 0); // untouched block defaults to 0 (NOT 255!)
+
+        assert_eq!(layers[2]["name"], "MonoInk");
+        assert_eq!(layers[2]["parentId"], layers[1]["id"]);
+        assert_eq!(layers[2]["expressionColor"], "monochrome");
+        assert_eq!(layers[2]["monoExpressBlack"], true);
+        assert_eq!(layers[2]["monoExpressWhite"], false);
+        let mt = &layers[2]["tiles"][0];
+        let mt_off = mt["offset"].as_u64().unwrap() as usize;
+        let mt_len = mt["len"].as_u64().unwrap() as usize;
+        let m_rgba =
+            lz4_flex::block::decompress(&blobs[mt_off..mt_off + mt_len], BYTES_32BIT).unwrap();
+        // Black-only 1-plane monochrome ink MUST decode as opaque BLACK, not invisible white!
+        assert_eq!(&m_rgba[0..4], &[0, 0, 0, 255]);
+
+        // Non-English LayerType=1584 Paper with custom cream DrawColorMain*
+        assert_eq!(layers[3]["name"], "用紙");
+        assert_eq!(layers[3]["solidFillHex"], "#fff0e0");
+    }
+
+    #[test]
+    fn test_real_mori_clip_decodes_full_b4_dimensions_and_monochrome_layers() {
+        let path = std::path::Path::new(r"C:\Users\sosor\Downloads\AyuGram Desktop\mori.clip");
+        if !path.exists() {
+            return;
+        }
+        let bytes = std::fs::read(path).expect("failed to read mori.clip");
+        let wire = parse_clip_to_binary(&bytes).expect("parse_clip_to_binary failed on mori.clip");
+        assert_eq!(&wire[0..4], b"INKD");
+        let meta_len = u32::from_le_bytes(wire[8..12].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[12..12 + meta_len]).unwrap();
+        let blobs = &wire[12 + meta_len..];
+
+        // Exact B4 600 DPI dimensions (257x364 mm -> 6071x8598 px, NOT 257x364!)
+        assert_eq!(meta["width"], 6071);
+        assert_eq!(meta["height"], 8598);
+        assert_eq!(meta["dpi"], 600);
+        assert!(meta["preview"].is_object());
+
+        let layers = meta["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), 5);
+
+        // Bottom layer is Paper (#ffffff solid fill)
+        assert_eq!(layers[4]["name"], "Paper");
+        assert_eq!(layers[4]["solidFillHex"], "#ffffff");
+
+        // Top 4 layers are monochrome ink layers with tiles spanning far beyond 257x364
+        let mut max_tx = 0i64;
+        let mut max_ty = 0i64;
+        let mut black_pixels = 0usize;
+        for layer in &layers[0..4] {
+            assert_eq!(layer["expressionColor"], "monochrome");
+            let tiles = layer["tiles"].as_array().unwrap();
+            assert!(!tiles.is_empty(), "expected decoded tiles on {}", layer["name"]);
+            for t in tiles {
+                max_tx = max_tx.max(t["tx"].as_i64().unwrap());
+                max_ty = max_ty.max(t["ty"].as_i64().unwrap());
+            }
+            // Spot-check first tile contains opaque black ink pixels
+            let t0 = &tiles[0];
+            let off = t0["offset"].as_u64().unwrap() as usize;
+            let len = t0["len"].as_u64().unwrap() as usize;
+            let rgba = lz4_flex::block::decompress(&blobs[off..off + len], BYTES_32BIT).unwrap();
+            black_pixels += rgba
+                .chunks_exact(4)
+                .filter(|px| px[3] == 255 && px[0] == 0 && px[1] == 0 && px[2] == 0)
+                .count();
+        }
+        assert!(max_tx >= 20, "expected tiles across full 6071px width, max_tx={}", max_tx);
+        assert!(max_ty >= 30, "expected tiles across full 8598px height, max_ty={}", max_ty);
+        assert!(black_pixels > 1000, "expected black ink pixels in monochrome layers");
     }
 }

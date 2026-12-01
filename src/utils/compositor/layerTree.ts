@@ -103,7 +103,8 @@ export function flattenLayerTreeToUnits(
       continue;
     }
 
-    if (baseLayer.type === 'folder' && baseLayer.blendMode === 'pass-through') {
+    const hasFolderMask = Boolean(baseLayer.maskCanvas && baseLayer.maskEnabled !== false);
+    if (baseLayer.type === 'folder' && baseLayer.blendMode === 'pass-through' && !hasFolderMask) {
       const nested = flattenLayerTreeToUnits(
         group.baseNode.children,
         inheritedOpacity * baseLayer.opacity

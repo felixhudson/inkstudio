@@ -429,6 +429,45 @@ export function render2DSingleLayer(
   targetCtx.restore();
 }
 
+function applyGrayscaleMaskTo2DCanvas(
+  targetCtx: CanvasRenderingContext2D,
+  maskCanvas: HTMLCanvasElement,
+  width: number,
+  height: number
+): void {
+  if (width <= 0 || height <= 0 || typeof document === 'undefined') return;
+  try {
+    let maskCtx = maskCanvas.getContext('2d', { willReadFrequently: true });
+    let tempMask: HTMLCanvasElement | null = null;
+    if (!maskCtx || maskCanvas.width !== width || maskCanvas.height !== height) {
+      tempMask = document.createElement('canvas');
+      tempMask.width = width;
+      tempMask.height = height;
+      const tCtx = tempMask.getContext('2d', { willReadFrequently: true });
+      if (!tCtx) return;
+      tCtx.drawImage(maskCanvas, 0, 0, width, height);
+      maskCtx = tCtx;
+    }
+    const imgData = targetCtx.getImageData(0, 0, width, height);
+    const maskData = maskCtx.getImageData(0, 0, width, height).data;
+    const d = imgData.data;
+    for (let i = 0; i < d.length; i += 4) {
+      if (d[i + 3] === 0) continue;
+      const maskLum =
+        ((0.299 * maskData[i] + 0.587 * maskData[i + 1] + 0.114 * maskData[i + 2]) / 255) *
+        (maskData[i + 3] / 255);
+      d[i + 3] = Math.round(d[i + 3] * maskLum);
+    }
+    targetCtx.putImageData(imgData, 0, 0);
+    if (tempMask) {
+      tempMask.width = 0;
+      tempMask.height = 0;
+    }
+  } catch {
+    // Ignore in headless/mock 2D contexts without getImageData
+  }
+}
+
 /**
  * Recursive tree rendering for 2D fallback context supporting pass-through and isolated folders.
  */
@@ -488,6 +527,10 @@ export function render2DNodeList(
           renderFrameBorder(fCtx, frame, false);
         }
 
+        if (baseLayer.maskCanvas && baseLayer.maskEnabled !== false) {
+          applyGrayscaleMaskTo2DCanvas(fCtx, baseLayer.maskCanvas, dimensions.width, dimensions.height);
+        }
+
         targetCtx.save();
         targetCtx.globalAlpha = Math.max(0, Math.min(1, folderEffectiveOpacity));
         const blend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
@@ -499,7 +542,8 @@ export function render2DNodeList(
     }
 
     if (baseLayer.type === 'folder') {
-      const isPassThrough = baseLayer.blendMode === 'pass-through';
+      const hasFolderMask = Boolean(baseLayer.maskCanvas && baseLayer.maskEnabled !== false);
+      const isPassThrough = baseLayer.blendMode === 'pass-through' && !hasFolderMask;
       const folderEffectiveOpacity = opacityMultiplier * baseLayer.opacity;
 
       if (isPassThrough) {
@@ -534,9 +578,13 @@ export function render2DNodeList(
               1.0
             );
           }
+          if (hasFolderMask && baseLayer.maskCanvas) {
+            applyGrayscaleMaskTo2DCanvas(fCtx, baseLayer.maskCanvas, dimensions.width, dimensions.height);
+          }
           targetCtx.save();
           targetCtx.globalAlpha = Math.max(0, Math.min(1, folderEffectiveOpacity));
-          targetCtx.globalCompositeOperation = getCanvasCompositeOperation(baseLayer.blendMode);
+          const blend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
+          targetCtx.globalCompositeOperation = getCanvasCompositeOperation(blend);
           targetCtx.drawImage(folderCanvas, 0, 0);
           targetCtx.restore();
         }
@@ -663,6 +711,17 @@ export function render2DFallback(
       ctx.fillStyle = '#ffffff';
     }
     ctx.fillRect(0, 0, dimensions.width, dimensions.height);
+  }
+
+  // Clip layer tiles strictly to document bounds so padded edge/LOD tiles never bleed off-canvas
+  if (
+    typeof ctx.beginPath === 'function' &&
+    typeof ctx.rect === 'function' &&
+    typeof ctx.clip === 'function'
+  ) {
+    ctx.beginPath();
+    ctx.rect(0, 0, dimensions.width, dimensions.height);
+    ctx.clip();
   }
 
   if (!state.fallbackTileCanvas && typeof document !== 'undefined') {

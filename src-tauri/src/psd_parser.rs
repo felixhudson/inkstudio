@@ -375,8 +375,8 @@ fn assemble_rgba_from_channels(
     let ch_a = find_ch(-1);
 
     match color_mode {
-        1 => {
-            // Grayscale
+        0 | 1 => {
+            // Bitmap (1-bit) & Grayscale
             let ch_g = find_ch(0);
             for i in 0..pixels {
                 let g = ch_g.and_then(|c| c.get(i).copied()).unwrap_or(0);
@@ -819,7 +819,7 @@ fn decode_merged_composite(
     let mut tagged: Vec<(i16, Vec<u8>)> = Vec::with_capacity(max_channels);
     for (idx, plane) in raw_planes.into_iter().enumerate() {
         let ch_id = match color_mode {
-            1 => {
+            0 | 1 => {
                 if idx == 0 {
                     0
                 } else {
@@ -896,7 +896,11 @@ pub fn parse_psd_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
     // 5. Image Data (composite fallback)
     let image_data_bytes = &bytes[cur.pos..];
 
-    let ink_color_mode = if color_mode == 1 { "grayscale" } else { "color" };
+    let ink_color_mode = if color_mode == 0 || color_mode == 1 {
+        "grayscale"
+    } else {
+        "color"
+    };
 
     // Build top-to-bottom Ink Studio layer hierarchy from PSD bottom-to-top records.
     // In PSD, records are bottom-to-top:
@@ -1032,6 +1036,12 @@ pub fn parse_psd_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                     collapsed: plan.collapsed,
                     parent_id: plan.parent_id,
                     solid_fill_hex: None,
+                    expression_color: None,
+                    mono_express_black: None,
+                    mono_express_white: None,
+                    layer_color_enabled: None,
+                    layer_color: None,
+                    layer_sub_color: None,
                     tiles: Vec::new(),
                     mask,
                 });
@@ -1068,6 +1078,12 @@ pub fn parse_psd_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 collapsed: false,
                 parent_id: plan.parent_id,
                 solid_fill_hex: None,
+                expression_color: None,
+                mono_express_black: None,
+                mono_express_white: None,
+                layer_color_enabled: None,
+                layer_color: None,
+                layer_sub_color: None,
                 tiles,
                 mask,
             })
@@ -1107,6 +1123,12 @@ pub fn parse_psd_to_binary(bytes: &[u8]) -> Result<Vec<u8>, String> {
                 collapsed: false,
                 parent_id: None,
                 solid_fill_hex: None,
+                expression_color: None,
+                mono_express_black: None,
+                mono_express_white: None,
+                layer_color_enabled: None,
+                layer_color: None,
+                layer_sub_color: None,
                 tiles,
                 mask: None,
             });
@@ -1246,5 +1268,54 @@ mod tests {
         let decoded = lz4_flex::block::decompress(&wire[b_start..b_start + b_len], BYTES_32BIT).unwrap();
         let px_off = (1 * 256 + 1) * 4;
         assert_eq!(&decoded[px_off..px_off + 4], &[250, 10, 20, 255]);
+    }
+
+    #[test]
+    fn test_parse_1bit_bitmap_manga_psd_decodes_grayscale_not_red() {
+        // Minimal 8x2 1-bit Bitmap PSD (color_mode = 0, depth = 1, 1 channel, raw merged image data)
+        // PSD 1-bit bitmap convention: bit 1 = black ink, bit 0 = white paper
+        let mut psd = Vec::new();
+        psd.extend_from_slice(b"8BPS");
+        psd.extend_from_slice(&1u16.to_be_bytes()); // v1
+        psd.extend_from_slice(&[0u8; 6]);
+        psd.extend_from_slice(&1u16.to_be_bytes()); // 1 channel
+        psd.extend_from_slice(&2u32.to_be_bytes()); // height = 2
+        psd.extend_from_slice(&8u32.to_be_bytes()); // width = 8
+        psd.extend_from_slice(&1u16.to_be_bytes()); // depth = 1-bit
+        psd.extend_from_slice(&0u16.to_be_bytes()); // color_mode = 0 (Bitmap)
+        psd.extend_from_slice(&0u32.to_be_bytes()); // Color Mode Data
+        psd.extend_from_slice(&0u32.to_be_bytes()); // Image Resources
+        psd.extend_from_slice(&0u32.to_be_bytes()); // Layer and Mask Info (empty -> merged fallback)
+        // Image Data: raw compression (0), 2 rows of 1 byte each:
+        // Row 0: 0b1000_0000 -> pixel (0,0) black, pixel (1,0) white
+        // Row 1: 0b0100_0000 -> pixel (0,1) white, pixel (1,1) black
+        psd.extend_from_slice(&0u16.to_be_bytes());
+        psd.push(0b1000_0000);
+        psd.push(0b0100_0000);
+
+        let wire = parse_psd_to_binary(&psd).expect("parse_psd_to_binary failed on 1-bit bitmap");
+        let meta_len = u32::from_le_bytes(wire[8..12].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(&wire[12..12 + meta_len]).unwrap();
+        assert_eq!(meta["width"], 8);
+        assert_eq!(meta["height"], 2);
+        assert_eq!(meta["colorMode"], "grayscale");
+
+        let layers = meta["layers"].as_array().unwrap();
+        assert_eq!(layers.len(), 1);
+        let t0 = &layers[0]["tiles"][0];
+        let b_start = 12 + meta_len + t0["offset"].as_u64().unwrap() as usize;
+        let b_len = t0["len"].as_u64().unwrap() as usize;
+        let decoded = lz4_flex::block::decompress(&wire[b_start..b_start + b_len], BYTES_32BIT).unwrap();
+
+        // (0,0) = opaque black (0, 0, 0, 255)
+        assert_eq!(&decoded[0..4], &[0, 0, 0, 255]);
+        // (1,0) = opaque white (255, 255, 255, 255) — NOT red!
+        assert_eq!(&decoded[4..8], &[255, 255, 255, 255]);
+        // (0,1) = opaque white
+        let p01 = (1 * 256) * 4;
+        assert_eq!(&decoded[p01..p01 + 4], &[255, 255, 255, 255]);
+        // (1,1) = opaque black
+        let p11 = (1 * 256 + 1) * 4;
+        assert_eq!(&decoded[p11..p11 + 4], &[0, 0, 0, 255]);
     }
 }

@@ -336,7 +336,7 @@ export function useAppMenuSections(params: UseAppMenuSectionsParams): MenuSectio
               },
               {
                 id: 'file-timelapse-export',
-                label: 'Export Time-lapse...',
+                label: 'Preview & Export Time-lapse...',
                 onClick: () => uiStoreActions.setTimelapseExportModalOpen(true),
               },
             ],

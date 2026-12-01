@@ -6,6 +6,7 @@ import { computeTipStampDimensions } from '../../engine/BrushEngine';
 import { preloadTipImage } from '../../utils/brushStorage';
 import { shouldSuppressDomPointerEvent, subscribeNativeTablet } from '../../utils/nativeTabletInput';
 import { isNaturalPaintBrush } from '../../engine/NaturalPaintRenderer';
+import { useUiStore } from '../../stores';
 import {
   computeEffectiveCursorAngleDeg,
   computeNextDynamicCursorAngleDeg,
@@ -266,7 +267,10 @@ export function useCanvasEffects({
     brushSettings.preset,
   ]);
 
+  const isResizeCanvasModalOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
+
   const shouldHideCursorRing =
+    isResizeCanvasModalOpen ||
     isSpaceDown ||
     isPanning ||
     isRotating ||

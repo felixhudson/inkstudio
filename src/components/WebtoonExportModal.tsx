@@ -4,7 +4,7 @@ import { uiStoreActions } from '../stores';
 import {
   exportWebtoonChapterZip,
   exportWebtoonChapterZipFromRenderer,
-  downloadWebtoonZip,
+  saveWebtoonZipWithDialog,
   WebtoonRegionRenderer,
 } from '../utils/webtoonExporter';
 
@@ -93,9 +93,12 @@ export const WebtoonExportModal: React.FC<WebtoonExportModalProps> = ({
       }
 
       const zipName = `${documentTitle.replace(/\s+/g, '_')}_slices.zip`;
-      downloadWebtoonZip(zipBytes, zipName);
+      const saveRes = await saveWebtoonZipWithDialog(zipBytes, zipName);
       setIsExporting(false);
       setProgress(null);
+      if (saveRes.canceled) {
+        return;
+      }
       onClose();
     } catch (err) {
       console.error('Webtoon export error:', err);

@@ -471,7 +471,7 @@ describe('Navigator & Sub View Dock Integration and Presets', () => {
     expect(ALL_DOCK_PANEL_IDS).toContain('navigator');
     expect(ALL_DOCK_PANEL_IDS).toContain('sub-view');
     expect(DOCK_PANEL_META.navigator.title).toBe('Navigator');
-    expect(DOCK_PANEL_META['sub-view'].title).toBe('Sub View');
+    expect(DOCK_PANEL_META['sub-view'].title).toBe('References');
 
     for (const preset of ['default-illustration', 'manga-studio', 'minimalist-tablet'] as const) {
       const layout = getPresetLayout(preset);
@@ -766,6 +766,13 @@ describe('SubViewPanel Reference Management, Transforms & CORS-Safe Eyedropper',
         root.render(<SubViewPanel colorMode="color" themePreset="modern" />);
       });
 
+      // Switch to Single Focus mode to verify single-image per-item transforms & eyedropper
+      act(() => {
+        dom.container
+          .findByAttr('data-testid', 'subview-mode-single')!
+          .dispatchEvent(new Event('click', { bubbles: true }));
+      });
+      expect(useSubViewStore.getState().viewMode).toBe('single');
       expect(dom.container.findByAttr('data-testid', 'subview-counter')?.textContent).toBe('2/2');
 
       // Navigate to previous reference (<)

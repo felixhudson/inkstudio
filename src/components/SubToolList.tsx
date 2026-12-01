@@ -243,6 +243,7 @@ function renderGroupIcon(icon: SubToolGroupIconId | undefined, color?: string | 
 
 function shortBuiltinTabLabel(id: BrushCategory, fallback: string): string {
   if (id === 'natural-paint') return 'Natural';
+  if (id === 'texture-fx') return 'FX';
   return fallback;
 }
 
@@ -523,6 +524,7 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
         brush: [],
         blend: [],
         'natural-paint': [],
+        'texture-fx': [],
         'deco-background': [],
         'deco-clothing': [],
         'deco-effect': [],
@@ -671,7 +673,10 @@ export const SubToolList: React.FC<SubToolListProps> = React.memo(
       try {
         const liveSettings = useToolStore.getState().brushSettings;
         const brush = buildExportableBrush(presetId, customBrushes, liveSettings);
-        await exportBrushToInkbFile(brush);
+        const res = await exportBrushToInkbFile(brush);
+        if (res.exported) {
+          uiStoreActions.showToast(`Saved brush "${res.fileName}"`);
+        }
       } catch (err: unknown) {
         const msg = err instanceof Error ? err.message : 'Failed to export brush.';
         void uiStoreActions.alertDialog({

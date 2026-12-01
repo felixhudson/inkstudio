@@ -298,7 +298,10 @@ export function useExternalFileDrop({
     const handleDragOver = (e: DragEvent) => {
       if (!isExternalFileDrag(e.dataTransfer)) return;
       const targetEl = e.target instanceof Element ? e.target : null;
-      if (targetEl?.closest('[data-testid="sub-view-panel"]')) {
+      if (
+        targetEl?.closest('[data-testid="sub-view-panel"]') ||
+        targetEl?.closest('[data-testid="color-sets-panel"]')
+      ) {
         updateDropTarget(null);
         return;
       }
@@ -329,7 +332,10 @@ export function useExternalFileDrop({
     const handleDrop = (e: DragEvent) => {
       if (!isExternalFileDrag(e.dataTransfer)) return;
       const targetEl = e.target instanceof Element ? e.target : null;
-      if (targetEl?.closest('[data-testid="sub-view-panel"]')) {
+      if (
+        targetEl?.closest('[data-testid="sub-view-panel"]') ||
+        targetEl?.closest('[data-testid="color-sets-panel"]')
+      ) {
         updateDropTarget(null);
         return;
       }

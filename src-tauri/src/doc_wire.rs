@@ -59,6 +59,18 @@ pub struct ParsedLayerMeta {
     pub collapsed: bool,
     pub parent_id: Option<String>,
     pub solid_fill_hex: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expression_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mono_express_black: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mono_express_white: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer_color_enabled: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer_color: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub layer_sub_color: Option<String>,
     pub tiles: Vec<ParsedTileRef>,
     pub mask: Option<ParsedMaskRef>,
 }
@@ -106,6 +118,12 @@ pub struct AssembledLayer {
     pub collapsed: bool,
     pub parent_id: Option<String>,
     pub solid_fill_hex: Option<String>,
+    pub expression_color: Option<String>,
+    pub mono_express_black: Option<bool>,
+    pub mono_express_white: Option<bool>,
+    pub layer_color_enabled: Option<bool>,
+    pub layer_color: Option<String>,
+    pub layer_sub_color: Option<String>,
     pub tiles: Vec<RawTile>,
     pub mask: Option<RawMask>,
 }
@@ -412,6 +430,12 @@ pub fn pack_parsed_document(
             collapsed: cl.layer.collapsed,
             parent_id: cl.layer.parent_id,
             solid_fill_hex: cl.layer.solid_fill_hex,
+            expression_color: cl.layer.expression_color,
+            mono_express_black: cl.layer.mono_express_black,
+            mono_express_white: cl.layer.mono_express_white,
+            layer_color_enabled: cl.layer.layer_color_enabled,
+            layer_color: cl.layer.layer_color,
+            layer_sub_color: cl.layer.layer_sub_color,
             tiles: tile_refs,
             mask: mask_ref,
         });

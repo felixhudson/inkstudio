@@ -787,11 +787,50 @@ class RecoveryService {
   public async discardCrashedSession(sessionId: string): Promise<void> {
     if (!isTauriEnvironment()) return;
     try {
-      const { invoke } = await import('@tauri-apps/api/core');
+      const invoke = await this.getInvoke();
       await invoke('recovery_close_session', { sessionId });
     } catch (err) {
       console.warn('[RecoveryService] Failed to discard crashed session:', err);
     }
+  }
+
+  /**
+   * Discards multiple unrecovered crashed session directories.
+   * Returns which session IDs succeeded and which (if any) failed.
+   */
+  public async discardAllCrashedSessions(
+    sessionIds: readonly string[]
+  ): Promise<{ discardedIds: string[]; failedIds: string[] }> {
+    const uniqueIds = Array.from(new Set(sessionIds.filter(Boolean)));
+    if (uniqueIds.length === 0) {
+      return { discardedIds: [], failedIds: [] };
+    }
+    if (!isTauriEnvironment()) {
+      return { discardedIds: uniqueIds, failedIds: [] };
+    }
+
+    const discardedIds: string[] = [];
+    const failedIds: string[] = [];
+
+    let invoke: typeof import('@tauri-apps/api/core').invoke;
+    try {
+      invoke = await this.getInvoke();
+    } catch (err) {
+      console.warn('[RecoveryService] Failed to load Tauri invoke for discard all:', err);
+      return { discardedIds: [], failedIds: uniqueIds };
+    }
+
+    for (const sessionId of uniqueIds) {
+      try {
+        await invoke('recovery_close_session', { sessionId });
+        discardedIds.push(sessionId);
+      } catch (err) {
+        console.warn(`[RecoveryService] Failed to discard crashed session "${sessionId}":`, err);
+        failedIds.push(sessionId);
+      }
+    }
+
+    return { discardedIds, failedIds };
   }
 
   /**

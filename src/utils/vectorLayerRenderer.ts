@@ -22,12 +22,16 @@ export function renderTextLayerData(
     writingMode: textData.writingMode || 'horizontal-tb',
     bold: textData.bold,
     italic: textData.italic,
+    underline: textData.underline,
     align: textData.align,
     color: textData.color,
     outline: textData.outline,
     outlineColor: textData.outlineColor,
     outlineWidth: textData.outlineWidth,
     lineHeightRatio: textData.lineSpacing,
+    letterSpacing: textData.letterSpacing,
+    opacity: textData.opacity,
+    maxWidth: textData.maxWidth,
     anchorTopLeft: true,
   });
 }
@@ -57,15 +61,18 @@ export function getTextLayerBounds(textData: TextLayerData): {
     writingMode: textData.writingMode || 'horizontal-tb',
     bold: textData.bold,
     italic: textData.italic,
+    underline: textData.underline,
     align: textData.align,
     lineHeightRatio: textData.lineSpacing,
+    letterSpacing: textData.letterSpacing,
+    maxWidth: textData.maxWidth,
     anchorTopLeft: true,
   });
   return {
     x: textData.x,
     y: textData.y,
-    width: Math.max(24, layout.width + 16),
-    height: Math.max(24, layout.height + 16),
+    width: Math.max(24, Math.ceil(layout.width)),
+    height: Math.max(24, Math.ceil(layout.height)),
   };
 }
 

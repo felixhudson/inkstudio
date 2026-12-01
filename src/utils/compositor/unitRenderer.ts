@@ -17,6 +17,7 @@ import { renderLayerWithStyles, renderSingleLayer } from './layerRenderer';
 import { flattenLayerTreeToUnits, partitionUnitsForActiveLayer } from './layerTree';
 import { serializeUnitSignature } from './stackCache';
 import { hasActiveLayerStyles } from './shaders/effectShaders';
+import { getMaskTexture } from './tileTexturePool';
 import {
   CompositingUnit,
   CompositorState,
@@ -606,6 +607,10 @@ export function renderCompositingUnit(
     gl.bindFramebuffer(gl.FRAMEBUFFER, parentFbo);
     gl.viewport(0, 0, viewportW, viewportH);
 
+    const folderMaskTex =
+      baseLayer.maskCanvas && baseLayer.maskEnabled !== false
+        ? getMaskTexture(state, baseLayer)
+        : null;
     const folderBlend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
     blitFolderTexture(
       state,
@@ -616,7 +621,8 @@ export function renderCompositingUnit(
       viewportW,
       viewportH,
       target,
-      false
+      false,
+      folderMaskTex
     );
     return;
   }
@@ -649,16 +655,22 @@ export function renderCompositingUnit(
     gl.bindFramebuffer(gl.FRAMEBUFFER, parentFbo);
     gl.viewport(0, 0, viewportW, viewportH);
 
+    const folderMaskTex =
+      baseLayer.maskCanvas && baseLayer.maskEnabled !== false
+        ? getMaskTexture(state, baseLayer)
+        : null;
+    const folderBlend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
     blitFolderTexture(
       state,
       gl,
       folderTarget.surfaces[folderTarget.activeIndex].texture,
-      baseLayer.blendMode,
+      folderBlend,
       baseLayer.opacity * unit.inheritedOpacity,
       viewportW,
       viewportH,
       target,
-      false
+      false,
+      folderMaskTex
     );
     return;
   }

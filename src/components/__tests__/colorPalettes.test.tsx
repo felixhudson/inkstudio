@@ -1,5 +1,6 @@
 import { Profiler, act } from 'react';
 import { createRoot, Root } from 'react-dom/client';
+import { zlibSync } from 'fflate';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ColorSetsPanel } from '../ColorSetsPanel';
 import { ColorHistoryPanel } from '../ColorHistoryPanel';
@@ -845,5 +846,116 @@ describe('Color Palette Ecosystem Upgrade', () => {
 
     expect(setsRenders).toBe(1);
     expect(historyRenders).toBe(1);
+  });
+
+  it('ColorSetsPanel imports Clip Studio .cls and .png color set files via file picker and drag-and-drop', async () => {
+    act(() => {
+      root = createRoot(dom.container as unknown as Element);
+      root.render(<ColorSetsPanel colorMode="color" containerWidth={224} />);
+    });
+
+    const fileInput = dom.container.findByAttr('data-testid', 'color-sets-import-input');
+    expect(fileInput).not.toBeNull();
+    const acceptAttr = fileInput!.getAttribute('accept') ?? '';
+    expect(acceptAttr).toContain('.cls');
+    expect(acceptAttr).toContain('.png');
+    expect(acceptAttr).toContain('.json');
+
+    // Construct a minimal valid Clip Studio .cls file ("Studio Ink" with 2 swatches)
+    const nameBytes = new TextEncoder().encode('Studio Ink');
+    const headerLen = 2 + nameBytes.length + 4 + 2 + nameBytes.length;
+    const clsBytes = new Uint8Array(10 + headerLen + 12 + 24);
+    const dv = new DataView(clsBytes.buffer);
+    clsBytes.set([0x53, 0x4c, 0x43, 0x43], 0); // SLCC
+    dv.setUint16(4, 256, true);
+    dv.setUint32(6, headerLen, true);
+    let p = 10;
+    dv.setUint16(p, nameBytes.length, true);
+    p += 2;
+    clsBytes.set(nameBytes, p);
+    p += nameBytes.length + 4;
+    dv.setUint16(p, nameBytes.length, true);
+    p += 2;
+    clsBytes.set(nameBytes, p);
+    p += nameBytes.length;
+    dv.setUint32(p, 4, true);
+    dv.setUint32(p + 4, 2, true);
+    dv.setUint32(p + 8, 24, true);
+    p += 12;
+    // Swatch 1: #ff3264
+    dv.setUint32(p, 8, true);
+    clsBytes.set([0xff, 0x32, 0x64, 0xff], p + 4);
+    p += 12;
+    // Swatch 2: #37aa87
+    dv.setUint32(p, 8, true);
+    clsBytes.set([0x37, 0xaa, 0x87, 0xff], p + 4);
+
+    const clsFile = new File([clsBytes], 'Studio Ink.cls', { type: 'application/octet-stream' });
+
+    const inputProps = getReactProps(fileInput!);
+    expect(inputProps?.onChange).toBeTypeOf('function');
+    await act(async () => {
+      await inputProps!.onChange({
+        target: { files: [clsFile], value: 'Studio Ink.cls' },
+        currentTarget: { files: [clsFile], value: 'Studio Ink.cls' },
+      });
+    });
+
+    const importedClsSet = useColorSetsStore.getState().sets.find((s) => s.name === 'Studio Ink');
+    expect(importedClsSet).toBeDefined();
+    expect(importedClsSet!.swatches.map((s) => s.hex)).toEqual(['#ff3264', '#37aa87']);
+    expect(useColorSetsStore.getState().activeSetId).toBe(importedClsSet!.id);
+
+    // Construct a minimal 2x1 RGBA PNG palette ("Pastel Duo.png") and drop it onto ColorSetsPanel
+    const makeChunk = (type: string, data: Uint8Array) => {
+      const c = new Uint8Array(12 + data.length);
+      const cdv = new DataView(c.buffer);
+      cdv.setUint32(0, data.length, false);
+      for (let i = 0; i < 4; i++) c[4 + i] = type.charCodeAt(i);
+      c.set(data, 8);
+      return c;
+    };
+    const ihdr = new Uint8Array(13);
+    const idv = new DataView(ihdr.buffer);
+    idv.setUint32(0, 2, false);
+    idv.setUint32(4, 1, false);
+    ihdr[8] = 8;
+    ihdr[9] = 6;
+    const scanline = new Uint8Array([0, 0xfe, 0xd7, 0xaa, 0xff, 0xbf, 0xdb, 0xfe, 0xff]);
+    const chunks = [
+      new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+      makeChunk('IHDR', ihdr),
+      makeChunk('IDAT', zlibSync(scanline)),
+      makeChunk('IEND', new Uint8Array(0)),
+    ];
+    const pngBytes = new Uint8Array(chunks.reduce((s, c) => s + c.length, 0));
+    let off = 0;
+    for (const c of chunks) {
+      pngBytes.set(c, off);
+      off += c.length;
+    }
+
+    const pngFile = new File([pngBytes], 'Pastel Duo.png', { type: 'image/png' });
+    const panelEl = dom.container.findByAttr('data-testid', 'color-sets-panel');
+    const panelProps = getReactProps(panelEl!);
+    expect(panelProps?.onDrop).toBeTypeOf('function');
+
+    await act(async () => {
+      panelProps!.onDrop({
+        preventDefault: () => {},
+        stopPropagation: () => {},
+        dataTransfer: {
+          types: ['Files'],
+          files: [pngFile],
+        },
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const importedPngSet = useColorSetsStore.getState().sets.find((s) => s.name === 'Pastel Duo');
+    expect(importedPngSet).toBeDefined();
+    expect(importedPngSet!.swatches.map((s) => s.hex)).toEqual(['#fed7aa', '#bfdbfe']);
+    expect(useColorSetsStore.getState().activeSetId).toBe(importedPngSet!.id);
   });
 });

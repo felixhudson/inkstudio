@@ -17,14 +17,28 @@ import {
 } from './types';
 
 export function encodeNativeTileRecord(tile: TileBuffer, rawBytes: Uint8Array): Uint8Array {
-  const fmtByte = INK_TILE_FORMAT_TO_BYTE[tile.format] ?? 2;
   const out = new Uint8Array(TILE_BINARY_HEADER_BYTES + rawBytes.byteLength);
-  const view = new DataView(out.buffer, out.byteOffset, out.byteLength);
+  return encodeNativeTileRecordInto(tile, rawBytes, out);
+}
+
+/**
+ * Encodes a tile record into a reusable scratch buffer to avoid allocating a fresh 256 KB
+ * Uint8Array per tile on every `.ink` save/resave.
+ */
+export function encodeNativeTileRecordInto(
+  tile: TileBuffer,
+  rawBytes: Uint8Array,
+  scratch: Uint8Array
+): Uint8Array {
+  const required = TILE_BINARY_HEADER_BYTES + rawBytes.byteLength;
+  const target = scratch.byteLength >= required ? scratch : new Uint8Array(required);
+  const fmtByte = INK_TILE_FORMAT_TO_BYTE[tile.format] ?? 2;
+  const view = new DataView(target.buffer, target.byteOffset, required);
   view.setUint8(0, fmtByte);
   view.setUint32(1, tile.version >>> 0, true);
   view.setUint32(5, rawBytes.byteLength >>> 0, true);
-  out.set(rawBytes, TILE_BINARY_HEADER_BYTES);
-  return out;
+  target.set(rawBytes, TILE_BINARY_HEADER_BYTES);
+  return target.byteLength === required ? target : target.subarray(0, required);
 }
 
 export function decodeNativeTileRecord(

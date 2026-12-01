@@ -8,6 +8,7 @@ import { Local3DContainer } from '../Local3DContainer';
 import { GradientOverlay } from '../GradientOverlay';
 import { PenPathOverlay } from '../PenPathOverlay';
 import { QuickShapeOverlay } from '../QuickShapeOverlay';
+import { CanvasResizeOverlay } from '../CanvasResizeOverlay';
 import { RemotePeerCursorsOverlay } from './RemotePeerCursorsOverlay';
 import { CanvasAreaProps, formatArtboardTransform } from './types';
 
@@ -60,6 +61,8 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
     onMoveTextSession,
     onConfirmText,
     onCancelText,
+    onDeleteText,
+    textDragPreview = null,
     activeBalloon = null,
     onUpdateBalloon,
     onConfirmBalloon,
@@ -200,12 +203,14 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
         />
       )}
 
-      {/* Manga Text Editor Overlay */}
+      {/* Direct WYSIWYG Text Editor Overlay */}
       {textSession && (
         <TextEditorOverlay
           x={textSession.x}
           y={textSession.y}
           settings={textSession.settings}
+          editingLayerId={textSession.editingLayerId}
+          primaryColor={canvasProps.primaryColor}
           zoom={liveZoom}
           rotation={liveRotation}
           flipX={liveFlipX}
@@ -214,7 +219,28 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
           onMove={onMoveTextSession || (() => {})}
           onConfirm={onConfirmText || (() => {})}
           onCancel={onCancelText || (() => {})}
+          onDelete={onDeleteText}
         />
+      )}
+
+      {/* Click-Drag Wrapped Text Box Preview */}
+      {textDragPreview && (
+        <svg
+          data-testid="text-drag-preview-svg"
+          className="absolute inset-0 w-full h-full overflow-visible pointer-events-none z-35"
+          viewBox={`0 0 ${dimensions.width} ${dimensions.height}`}
+        >
+          <rect
+            x={Math.min(textDragPreview.start.x, textDragPreview.end.x)}
+            y={Math.min(textDragPreview.start.y, textDragPreview.end.y)}
+            width={Math.abs(textDragPreview.end.x - textDragPreview.start.x)}
+            height={Math.abs(textDragPreview.end.y - textDragPreview.start.y)}
+            fill="rgba(56, 189, 248, 0.08)"
+            stroke="#38bdf8"
+            strokeWidth={1.5 / liveZoom}
+            strokeDasharray={`${5 / liveZoom},${3 / liveZoom}`}
+          />
+        </svg>
       )}
 
       {/* Parametric Speech Balloon Overlay */}
@@ -648,6 +674,29 @@ export const CanvasArtboardOverlays: React.FC<CanvasArtboardOverlaysProps> = ({
           onUpdatePerspectiveRuler={onUpdatePerspectiveRuler}
         />
       )}
+
+      {/* Interactive Resize Canvas / Manual Crop Overlay */}
+      <CanvasResizeOverlay
+        dimensions={dimensions}
+        viewportRef={canvasProps.viewportRef}
+        navigation={canvasProps.navigation}
+        pan={livePan}
+        zoom={liveZoom}
+        rotation={liveRotation}
+        flipX={liveFlipX}
+        flipY={liveFlipY}
+        isNavigationActive={
+          canvasProps.isSpaceDown ||
+          canvasProps.isPanning ||
+          canvasProps.isRotating ||
+          Boolean(canvasProps.isZoomDragging) ||
+          canvasProps.isRotateModifier ||
+          canvasProps.heldModifierAction === 'pan' ||
+          canvasProps.heldModifierAction === 'rotate' ||
+          canvasProps.heldModifierAction === 'zoom-drag'
+        }
+        onApply={canvasProps.onApplyResizeCanvas}
+      />
     </div>
   );
 };

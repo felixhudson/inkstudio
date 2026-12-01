@@ -173,9 +173,11 @@ export function copyFboSurface(
   gl.bindTexture(gl.TEXTURE_2D, src.texture);
   gl.uniform1i(state.uBlitTextureLoc, 0);
   gl.uniform1i(state.uBlitBackdropTextureLoc, 2);
+  gl.uniform1i(state.uBlitMaskTextureLoc, 1);
   gl.uniform1i(state.uBlitHasBackdropLoc, 0);
   gl.uniform1i(state.uBlitBlendModeLoc, 0);
   gl.uniform1f(state.uBlitOpacityLoc, 1.0);
+  gl.uniform1i(state.uBlitMaskEnabledLoc, 0);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 
   unbindSceneTextureUnits(gl);

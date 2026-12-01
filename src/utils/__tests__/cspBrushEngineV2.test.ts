@@ -171,6 +171,8 @@ describe('CSP Brush Engine V2 - Mathematics, Sensors & Post-Processing', () => {
     expect(BUILTIN_BRUSHES.map((b) => b.id)).toContain('rough-pen');
     expect(BUILTIN_BRUSHES.map((b) => b.id)).toContain('blend-velvet-soft');
     expect(BUILTIN_BRUSHES.map((b) => b.id)).toContain('impasto-bristle-oil');
-    expect(BUILTIN_BRUSHES.length).toBe(35);
+    expect(BUILTIN_BRUSHES.map((b) => b.id)).toContain('sculptural-hard-square');
+    expect(BUILTIN_BRUSHES.map((b) => b.id)).toContain('ethereal-smoke-mist');
+    expect(BUILTIN_BRUSHES.length).toBe(71);
   });
 });

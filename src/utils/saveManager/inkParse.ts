@@ -383,23 +383,67 @@ export async function parseInkZipBytes(
   let parsedTimelapse: InkTimelapseMetadata | null = null;
   if (rawTimelapse) {
     const hasEmbeddedFrames = sanitizedFrameMetas.length > 0;
+    const rawRecordingId =
+      typeof rawTimelapse.recordingId === 'string' &&
+      rawTimelapse.recordingId.trim().length > 0 &&
+      rawTimelapse.recordingId.length <= 128
+        ? rawTimelapse.recordingId.trim()
+        : undefined;
+    const rawStorageMode =
+      rawTimelapse.storageMode === 'external' || rawTimelapse.storageMode === 'embedded'
+        ? rawTimelapse.storageMode
+        : undefined;
+    const rawCaptureArea =
+      rawTimelapse.captureArea === 'artwork' ||
+      rawTimelapse.captureArea === 'canvas-view' ||
+      rawTimelapse.captureArea === 'app-window'
+        ? rawTimelapse.captureArea
+        : undefined;
+    const rawCaptureResolution =
+      rawTimelapse.captureResolution === '720p' ||
+      rawTimelapse.captureResolution === '1080p' ||
+      rawTimelapse.captureResolution === '2k' ||
+      rawTimelapse.captureResolution === '4k'
+        ? rawTimelapse.captureResolution
+        : undefined;
+    const rawResolution =
+      rawTimelapse.resolution === '720p' ||
+      rawTimelapse.resolution === '1080p' ||
+      rawTimelapse.resolution === '2k' ||
+      rawTimelapse.resolution === '4k'
+        ? rawTimelapse.resolution
+        : undefined;
+    const rawAspectRatio =
+      rawTimelapse.aspectRatio === 'original' ||
+      rawTimelapse.aspectRatio === '16:9' ||
+      rawTimelapse.aspectRatio === '9:16' ||
+      rawTimelapse.aspectRatio === '1:1' ||
+      rawTimelapse.aspectRatio === '4:5'
+        ? rawTimelapse.aspectRatio
+        : undefined;
+    const rawQuality =
+      rawTimelapse.quality === 'standard' ||
+      rawTimelapse.quality === 'high' ||
+      rawTimelapse.quality === 'ultra' ||
+      rawTimelapse.quality === 'lossless'
+        ? rawTimelapse.quality
+        : undefined;
+
     const baseMeta: InkTimelapseMetadata = {
+      ...(rawRecordingId ? { recordingId: rawRecordingId } : {}),
+      ...(rawStorageMode ? { storageMode: rawStorageMode } : {}),
       enabled: Boolean(rawTimelapse.enabled),
       frameCount: hasEmbeddedFrames
         ? sanitizedFrameMetas.length
         : Math.max(0, Math.floor(Number(rawTimelapse.frameCount) || 0)),
+      ...(rawCaptureArea ? { captureArea: rawCaptureArea } : {}),
+      ...(rawCaptureResolution ? { captureResolution: rawCaptureResolution } : {}),
       ...(typeof rawTimelapse.fps === 'number' && Number.isFinite(rawTimelapse.fps)
         ? { fps: rawTimelapse.fps }
         : {}),
-      ...(rawTimelapse.resolution === '720p' || rawTimelapse.resolution === '1080p'
-        ? { resolution: rawTimelapse.resolution }
-        : {}),
-      ...(rawTimelapse.aspectRatio === 'original' ||
-      rawTimelapse.aspectRatio === '16:9' ||
-      rawTimelapse.aspectRatio === '9:16' ||
-      rawTimelapse.aspectRatio === '1:1'
-        ? { aspectRatio: rawTimelapse.aspectRatio }
-        : {}),
+      ...(rawResolution ? { resolution: rawResolution } : {}),
+      ...(rawAspectRatio ? { aspectRatio: rawAspectRatio } : {}),
+      ...(rawQuality ? { quality: rawQuality } : {}),
       ...(typeof rawTimelapse.nextIndex === 'number' &&
       Number.isSafeInteger(rawTimelapse.nextIndex) &&
       rawTimelapse.nextIndex >= 0

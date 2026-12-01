@@ -13,6 +13,7 @@ import {
 import type { LayerTreeNode } from '../compositor';
 import { SparseTileGrid, TILE_SIZE } from '../tileEngine';
 import { acquireLayerExportCanvas } from './exportGridPrep';
+import { toPsdLayerColor } from '../layerOrganization';
 
 /**
  * Maps Ink Studio BlendMode to ag-psd BlendMode format.
@@ -191,6 +192,11 @@ export function buildPsdLayerTree(
 
     if (layer.clipped) {
       psdLayer.clipping = true;
+    }
+
+    const psdColor = toPsdLayerColor(layer.colorLabel);
+    if (psdColor) {
+      psdLayer.layerColor = psdColor;
     }
 
     if (layer.alphaLocked || layer.locked) {

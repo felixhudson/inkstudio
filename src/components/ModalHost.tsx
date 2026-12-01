@@ -49,9 +49,11 @@ export interface ModalHostProps {
   isLayerEffectivelyVisible: (layer: LayerItem) => boolean;
   handleCreateNewCanvas: (options: NewCanvasOptions) => void;
   handleResizeCanvas: (options: ResizeCanvasOptions) => void;
+  selectionBounds?: { x: number; y: number; width: number; height: number } | null;
   handleUpdateSettings: (newSettings: AppSettings) => void;
   handleRestoreCrashedSession: (session: CrashedSessionInfo) => Promise<void>;
   handleDiscardCrashedSession: (session: CrashedSessionInfo) => Promise<void>;
+  handleDiscardAllCrashedSessions: (sessions: CrashedSessionInfo[]) => Promise<void>;
   handleTonalCancel: () => void;
   handleTonalApply: (type: TonalCorrectionType, params: AnyTonalParams) => void;
   handleTonalPreviewChange: (
@@ -139,9 +141,11 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
     isLayerEffectivelyVisible,
     handleCreateNewCanvas,
     handleResizeCanvas,
+    selectionBounds = null,
     handleUpdateSettings,
     handleRestoreCrashedSession,
     handleDiscardCrashedSession,
+    handleDiscardAllCrashedSessions,
     handleTonalCancel,
     handleTonalApply,
     handleTonalPreviewChange,
@@ -249,6 +253,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
           sessions={crashedSessions}
           onRestore={handleRestoreCrashedSession}
           onDiscard={handleDiscardCrashedSession}
+          onDiscardAll={handleDiscardAllCrashedSessions}
           onClose={() => uiStoreActions.setRecoveryModal(false)}
         />
 
@@ -268,6 +273,7 @@ export const ModalHost: React.FC<ModalHostProps> = React.memo(
           onClose={() => uiStoreActions.setResizeCanvasModalOpen(false)}
           currentDimensions={dimensions}
           onResize={handleResizeCanvas}
+          selectionBounds={selectionBounds}
         />
 
         <SettingsModal

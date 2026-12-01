@@ -44,6 +44,7 @@ import {
   Point2D,
 } from '../../utils/frameEngine';
 import { hitTestEditableVectorLayer } from '../../utils/vectorLayerRenderer';
+import { extractPersistableTextStyle, normalizeTextSettings } from '../../utils/textSettings';
 import { useToolStore, toolStoreActions } from '../../stores';
 import { PushHistoryStepFn } from './types';
 
@@ -52,6 +53,11 @@ export interface TextPlacementSession {
   y: number;
   settings: TextSettings;
   editingLayerId?: string | null;
+}
+
+export interface TextDragPreview {
+  start: Point2D;
+  end: Point2D;
 }
 
 export interface FrameDragPreview {
@@ -106,6 +112,7 @@ export interface UseShapeAndFillToolsParams {
 export interface UseShapeAndFillToolsResult {
   textSession: TextPlacementSession | null;
   setTextSession: React.Dispatch<React.SetStateAction<TextPlacementSession | null>>;
+  textDragPreview: TextDragPreview | null;
   activeBalloon: SpeechBalloon | null;
   setActiveBalloon: React.Dispatch<React.SetStateAction<SpeechBalloon | null>>;
   frameDragPreview: FrameDragPreview | null;
@@ -116,6 +123,7 @@ export interface UseShapeAndFillToolsResult {
   handleSampleColor: (pt: { x: number; y: number }, commit?: boolean) => void;
   handleConfirmText: () => void;
   handleCancelText: () => void;
+  handleDeleteText: () => void;
   handleConfirmBalloon: () => void;
   handleDeleteBalloon: () => void;
   handleShapeFillPointerDown: (
@@ -180,11 +188,18 @@ export function useShapeAndFillTools({
   showToast,
 }: UseShapeAndFillToolsParams): UseShapeAndFillToolsResult {
   const [textSession, setTextSession] = useState<TextPlacementSession | null>(null);
+  const [textDragPreview, setTextDragPreview] = useState<TextDragPreview | null>(null);
   const [activeBalloon, setActiveBalloon] = useState<SpeechBalloon | null>(null);
   const [editingBalloonLayerId, setEditingBalloonLayerId] = useState<string | null>(null);
   const [frameDragPreview, setFrameDragPreview] = useState<FrameDragPreview | null>(null);
   const [shapeDragPreview, setShapeDragPreview] = useState<ShapeDragPreview | null>(null);
   const [lassoFillPreview, setLassoFillPreview] = useState<LassoFillPreview | null>(null);
+
+  const textSessionRef = useRef<TextPlacementSession | null>(null);
+  textSessionRef.current = textSession;
+  const upsertTextLayerRef = useRef(upsertTextLayer);
+  upsertTextLayerRef.current = upsertTextLayer;
+  const textDragRef = useRef<{ start: { x: number; y: number }; end: { x: number; y: number } } | null>(null);
 
   const isPipetteSamplingRef = useRef<boolean>(false);
   const liquifyPersistentRef = useRef<PersistentLiquifyWarpSession | null>(null);
@@ -310,24 +325,13 @@ export function useShapeAndFillTools({
         setActiveBalloon(null);
         setEditingBalloonLayerId(null);
         const td = layer.textData;
+        const normalized = normalizeTextSettings(td);
+        toolStoreActions.updateTextSettings(extractPersistableTextStyle(normalized));
         setTextSession({
           x: td.x,
           y: td.y,
           editingLayerId: layer.id,
-          settings: {
-            text: td.text,
-            fontFamily: td.fontFamily,
-            fontSize: td.fontSize,
-            lineSpacing: td.lineSpacing ?? 1.25,
-            bold: td.bold,
-            italic: td.italic,
-            align: td.align,
-            outline: td.outline,
-            outlineColor: td.outlineColor,
-            outlineWidth: td.outlineWidth,
-            color: td.color,
-            writingMode: td.writingMode || 'horizontal-tb',
-          },
+          settings: normalized,
         });
         return true;
       }
@@ -353,6 +357,22 @@ export function useShapeAndFillTools({
   } | null>(null);
   const liquifySelectionMaskRef = useRef<Uint8Array | null>(null);
 
+  const commitTextSession = useCallback((session: TextPlacementSession | null) => {
+    if (!session) return;
+    const persistable = extractPersistableTextStyle(session.settings);
+    toolStoreActions.updateTextSettings(persistable);
+    if (!session.settings.text.trim()) {
+      return;
+    }
+    const normalized = normalizeTextSettings(session.settings);
+    const textData: TextLayerData = {
+      ...normalized,
+      x: Math.round(session.x),
+      y: Math.round(session.y),
+    };
+    upsertTextLayerRef.current(textData, session.editingLayerId);
+  }, []);
+
   useEffect(() => {
     const clearPersistent = () => {
       if (liquifyPersistentRef.current) {
@@ -362,18 +382,57 @@ export function useShapeAndFillTools({
       }
     };
     let prevTool = useToolStore.getState().tool;
+    let prevTextSettings = useToolStore.getState().textSettings;
     const unsub = useToolStore.subscribe(() => {
-      const curTool = useToolStore.getState().tool;
+      const state = useToolStore.getState();
+      const curTool = state.tool;
       if (prevTool === 'liquify' && curTool !== 'liquify') {
         clearPersistent();
       }
+      if (prevTool !== curTool && curTool !== 'text' && curTool !== 'object') {
+        if (textDragRef.current) {
+          textDragRef.current = null;
+          setTextDragPreview(null);
+        }
+        if (textSessionRef.current) {
+          commitTextSession(textSessionRef.current);
+          setTextSession(null);
+        }
+      }
       prevTool = curTool;
+
+      // Live-sync Tool Options Bar / Property Inspector changes into an open textSession
+      if (state.textSettings !== prevTextSettings) {
+        prevTextSettings = state.textSettings;
+        if (textSessionRef.current) {
+          const syncedStyle = extractPersistableTextStyle(state.textSettings);
+          setTextSession((prev) => {
+            if (!prev) return null;
+            const cur = prev.settings;
+            let changed = false;
+            for (const key of Object.keys(syncedStyle) as Array<keyof TextSettings>) {
+              if (cur[key] !== syncedStyle[key]) {
+                changed = true;
+                break;
+              }
+            }
+            if (!changed) return prev;
+            return {
+              ...prev,
+              settings: {
+                ...cur,
+                ...syncedStyle,
+              },
+            };
+          });
+        }
+      }
     });
     return () => {
       unsub();
       clearPersistent();
     };
-  }, []);
+  }, [commitTextSession]);
 
   const handleSampleColor = useCallback(
     (pt: { x: number; y: number }, commit = true) => {
@@ -404,23 +463,21 @@ export function useShapeAndFillTools({
   );
 
   const handleConfirmText = useCallback(() => {
-    if (!textSession || !textSession.settings.text.trim()) {
-      setTextSession(null);
-      return;
-    }
-    const textData: TextLayerData = {
-      ...textSession.settings,
-      lineSpacing: textSession.settings.lineSpacing ?? 1.25,
-      x: textSession.x,
-      y: textSession.y,
-    };
-    upsertTextLayer(textData, textSession.editingLayerId);
+    commitTextSession(textSessionRef.current);
     setTextSession(null);
-  }, [textSession, upsertTextLayer]);
+  }, [commitTextSession]);
 
   const handleCancelText = useCallback(() => {
     setTextSession(null);
   }, []);
+
+  const handleDeleteText = useCallback(() => {
+    const editingId = textSessionRef.current?.editingLayerId;
+    if (editingId && deleteLayer) {
+      deleteLayer(editingId);
+    }
+    setTextSession(null);
+  }, [deleteLayer]);
 
   const handleConfirmBalloon = useCallback(() => {
     if (!activeBalloon) return;
@@ -497,7 +554,6 @@ export function useShapeAndFillTools({
         tool,
         primaryColor,
         fillSettings,
-        textSettings,
         balloonSettings,
         liquifySettings,
         shapeSettings,
@@ -842,18 +898,33 @@ export function useShapeAndFillTools({
 
       if (tool === 'text') {
         e.preventDefault();
+        const existingSession = textSessionRef.current;
         const hitText = hitTestEditableVectorLayer(layers, pt, isLayerEffectivelyVisible, 'text');
-        if (hitText && openLayerForEditing(hitText)) {
+
+        if (existingSession) {
+          const hadText = Boolean(existingSession.settings.text.trim());
+          commitTextSession(existingSession);
+          setTextSession(null);
+          if (hitText && hitText.id !== existingSession.editingLayerId && openLayerForEditing(hitText)) {
+            return true;
+          }
+          // Clicking outside commits non-empty text cleanly; if it was empty, allow placing at new point
+          if (hadText) {
+            return true;
+          }
+        } else if (hitText && openLayerForEditing(hitText)) {
           return true;
         }
+
         setActiveBalloon(null);
         setEditingBalloonLayerId(null);
-        setTextSession({
-          x: Math.round(pt.x),
-          y: Math.round(pt.y),
-          editingLayerId: null,
-          settings: { ...textSettings, color: primaryColor || textSettings.color },
-        });
+        try {
+          (e.currentTarget as HTMLElement)?.setPointerCapture?.(e.pointerId);
+        } catch {
+          // Ignore capture errors in synthetic events
+        }
+        textDragRef.current = { start: pt, end: pt };
+        setTextDragPreview(null);
         return true;
       }
 
@@ -903,6 +974,7 @@ export function useShapeAndFillTools({
       updateLayerThumbnail,
       pushHistoryStep,
       openLayerForEditing,
+      commitTextSession,
       showToast,
     ]
   );
@@ -1009,6 +1081,16 @@ export function useShapeAndFillTools({
       if (tool === 'frame' && frameStartRef.current) {
         const mode = useToolStore.getState().frameSettings.mode ?? 'create';
         setFrameDragPreview({ mode, start: frameStartRef.current, end: getCanvasCoords(e) });
+        return true;
+      }
+
+      if (tool === 'text' && textDragRef.current) {
+        const pt = getCanvasCoords(e);
+        textDragRef.current.end = pt;
+        const dist = Math.hypot(pt.x - textDragRef.current.start.x, pt.y - textDragRef.current.start.y);
+        if (dist >= 12) {
+          setTextDragPreview({ start: { ...textDragRef.current.start }, end: { ...pt } });
+        }
         return true;
       }
 
@@ -1448,6 +1530,39 @@ export function useShapeAndFillTools({
         return true;
       }
 
+      if (tool === 'text' && textDragRef.current) {
+        try {
+          if ((e.currentTarget as HTMLElement)?.hasPointerCapture?.(e.pointerId)) {
+            (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+          }
+        } catch {
+          // Ignore release errors
+        }
+        const drag = textDragRef.current;
+        textDragRef.current = null;
+        setTextDragPreview(null);
+
+        const latestTextSettings = useToolStore.getState().textSettings;
+        const dragW = Math.abs(pt.x - drag.start.x);
+        const dragH = Math.abs(pt.y - drag.start.y);
+        const isBoxDrag = dragW >= 36 && Math.hypot(dragW, dragH) >= 36;
+        const originX = isBoxDrag ? Math.min(drag.start.x, pt.x) : drag.start.x;
+        const originY = isBoxDrag ? Math.min(drag.start.y, pt.y) : drag.start.y;
+        const maxWidth = isBoxDrag ? Math.round(dragW) : null;
+
+        setTextSession({
+          x: Math.round(originX),
+          y: Math.round(originY),
+          editingLayerId: null,
+          settings: normalizeTextSettings({
+            ...latestTextSettings,
+            text: '',
+            maxWidth,
+          }),
+        });
+        return true;
+      }
+
       return false;
     },
     [
@@ -1471,6 +1586,7 @@ export function useShapeAndFillTools({
   return {
     textSession,
     setTextSession,
+    textDragPreview,
     activeBalloon,
     setActiveBalloon,
     frameDragPreview,
@@ -1481,6 +1597,7 @@ export function useShapeAndFillTools({
     handleSampleColor,
     handleConfirmText,
     handleCancelText,
+    handleDeleteText,
     handleConfirmBalloon,
     handleDeleteBalloon,
     handleShapeFillPointerDown,

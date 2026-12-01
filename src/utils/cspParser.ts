@@ -262,6 +262,8 @@ interface ParsedOffscreenAttribute {
   firstPackingChannels: number;
   secondPackingChannels: number;
   bitDepthFlag: number;
+  initDoInitialize?: boolean;
+  initAlpha?: number;
   initColor: [number, number, number, number] | null; // RGBA 0..255
 }
 
@@ -282,6 +284,8 @@ export function parseOffscreenAttribute(
     firstPackingChannels: 1,
     secondPackingChannels: 4,
     bitDepthFlag: 8,
+    initDoInitialize: false,
+    initAlpha: 0,
     initColor: null,
   };
 
@@ -319,10 +323,21 @@ export function parseOffscreenAttribute(
       def.blockGridWidth = view.getUint32(base + 8, false);
       def.blockGridHeight = view.getUint32(base + 12, false);
 
-      if (base + 20 <= blob.byteLength) {
-        def.defaultFill = view.getUint32(base + 16, false);
+      if (base + 24 <= blob.byteLength) {
+        // Real CSP Parameter layout stores BlockDataChannelOrder (1/17/33) at +16 and
+        // BlockDataChannelBytes (>= 1) at +20; legacy synthetic blobs leave +20 as 0 and put defaultFill at +16.
+        const v16 = view.getUint32(base + 16, false);
+        const v20 = view.getUint32(base + 20, false);
+        if (v20 === 0 && v16 <= 1) {
+          def.defaultFill = v16;
+        }
+      } else if (base + 20 <= blob.byteLength) {
+        const v16 = view.getUint32(base + 16, false);
+        if (v16 <= 1) {
+          def.defaultFill = v16;
+        }
       }
-      // Packing parameters follow defaultFill (up to 11 u32 values)
+      // Packing parameters follow (up to 11 u32 values)
       if (base + 32 <= blob.byteLength) {
         const ch1 = view.getUint32(base + 24, false);
         const ch2 = view.getUint32(base + 28, false);
@@ -340,26 +355,41 @@ export function parseOffscreenAttribute(
   const initIdx = indexOfBytes(blob, TAG_INIT_COLOR, 0);
   if (initIdx >= 0) {
     const p = initIdx + TAG_INIT_COLOR.length;
-    // InitColor stores either:
-    // - 4 u32 BE (flag + R/G/B or A/R/G/B in 0..255 or 0..65535 or 0..0xffffffff)
-    // - or u32 enable + 3/4 u32 color channels
-    if (p + 16 <= blob.byteLength) {
+    const norm = (v: number) =>
+      v <= 255 ? v : v <= 65535 ? (v >> 8) & 0xff : (v >>> 24) & 0xff;
+    // Real CSP InitColor layout:
+    // [0] headerBytes (= 20), [1] doInitialize (0/1), [2] alphaValue, [3] imageValueCount (0..4), [4] elemBytes (= 4), [5..] values
+    if (p + 20 <= blob.byteLength) {
       const a0 = view.getUint32(p, false);
       const a1 = view.getUint32(p + 4, false);
       const a2 = view.getUint32(p + 8, false);
       const a3 = view.getUint32(p + 12, false);
-      // Detect normalized 8-bit or 16-bit or 32-bit color values
-      if (p + 20 <= blob.byteLength) {
-        const enabled = a0;
-        const c0 = a1;
-        const c1 = a2;
-        const c2 = a3;
-        const c3 = view.getUint32(p + 16, false);
-        if (enabled === 1 && c0 <= 0xffffffff && c1 <= 0xffffffff && c2 <= 0xffffffff) {
-          const norm = (v: number) =>
-            v <= 255 ? v : v <= 65535 ? (v >> 8) & 0xff : (v >>> 24) & 0xff;
-          def.initColor = [norm(c0), norm(c1), norm(c2), c3 > 0 ? norm(c3) : 255];
+      const a4 = view.getUint32(p + 16, false);
+      if (a0 === 20 && a1 <= 1 && a3 <= 4 && (a4 === 4 || a4 === 0)) {
+        def.initDoInitialize = a1 === 1;
+        def.initAlpha = norm(a2);
+        if (def.initDoInitialize) {
+          def.defaultFill = def.initAlpha > 0 ? 1 : 0;
+          if (a3 >= 3 && p + 20 + a3 * 4 <= blob.byteLength) {
+            const c0 = norm(view.getUint32(p + 20, false));
+            const c1 = norm(view.getUint32(p + 24, false));
+            const c2 = norm(view.getUint32(p + 28, false));
+            // Real CSP stores RGB channels or BGRA depending on count; standard Color uses R,G,B
+            def.initColor = [c0, c1, c2, def.initAlpha > 0 ? def.initAlpha : 255];
+          } else if (a3 === 1 && p + 24 <= blob.byteLength) {
+            const g = norm(view.getUint32(p + 20, false));
+            def.initColor = [g, g, g, def.initAlpha > 0 ? def.initAlpha : 255];
+          } else {
+            def.initColor = [255, 255, 255, def.initAlpha > 0 ? def.initAlpha : 255];
+          }
+        } else {
+          def.defaultFill = 0;
         }
+      } else if (a0 === 1 && a1 <= 0xffffffff && a2 <= 0xffffffff && a3 <= 0xffffffff) {
+        // Legacy synthetic layout: [enabled=1, R, G, B, A]
+        def.initDoInitialize = true;
+        def.initAlpha = a4 > 0 ? norm(a4) : 255;
+        def.initColor = [norm(a1), norm(a2), norm(a3), def.initAlpha];
       }
     }
   }

@@ -1271,7 +1271,10 @@ export function useCanvasNavigation({
       ) {
         return;
       }
-      if (document.querySelector('[role="dialog"]') || useUiStore.getState().isSettingsModalOpen) {
+      if (
+        document.querySelector('[role="dialog"]:not([data-allow-canvas-nav="true"])') ||
+        useUiStore.getState().isSettingsModalOpen
+      ) {
         return;
       }
 

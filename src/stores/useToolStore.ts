@@ -30,6 +30,12 @@ import {
 } from '../utils/gradientEngine';
 import { DEFAULT_RETOUCH_SETTINGS } from '../utils/retouchEngine';
 import {
+  DEFAULT_TEXT_SETTINGS,
+  extractPersistableTextStyle,
+  loadInitialTextSettings,
+  saveTextSettings,
+} from '../utils/textSettings';
+import {
   saveBrushSettingsDebounced,
   getEffectiveBrushSettings,
   getActivePresetId,
@@ -307,19 +313,7 @@ const createInitialToolState = (): ToolStoreState => {
       smartAreaScale: 1,
       brushSize: 24,
     },
-    textSettings: {
-      text: '',
-      fontFamily: "'Neucha', 'Anime Ace', 'Comic Sans MS', sans-serif",
-      fontSize: 28,
-      lineSpacing: 1.25,
-      bold: false,
-      italic: false,
-      align: 'center',
-      outline: true,
-      outlineColor: '#ffffff',
-      outlineWidth: 3,
-      color: '#000000',
-    },
+    textSettings: loadInitialTextSettings(),
     frameSettings: {
       mode: 'create',
       divideMode: 'same-folder',
@@ -886,9 +880,22 @@ export const toolStoreActions = {
   },
 
   updateTextSettings(patch: Partial<TextSettings>): void {
-    useToolStore.setState((prev) => ({
-      textSettings: { ...prev.textSettings, ...patch },
-    }));
+    useToolStore.setState((prev) => {
+      const sanitizedStyle = extractPersistableTextStyle(patch);
+      const next: TextSettings = {
+        ...prev.textSettings,
+        ...sanitizedStyle,
+        text: patch.text !== undefined ? patch.text : prev.textSettings.text,
+      };
+      saveTextSettings(next);
+      return { textSettings: next };
+    });
+  },
+
+  resetTextSettings(): void {
+    const next: TextSettings = { ...DEFAULT_TEXT_SETTINGS };
+    saveTextSettings(next);
+    useToolStore.setState({ textSettings: next });
   },
 
   updateFrameSettings(patch: Partial<FrameSettings>): void {

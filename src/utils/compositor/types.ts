@@ -81,6 +81,8 @@ export interface CompositorOptions {
   colorMode?: CanvasColorMode;
   showCheckerboard?: boolean;
   transparentBackground?: boolean;
+  /** Suppress the 1px viewport artboard border & drop shadow (used for offscreen export/render). */
+  hideArtboardChrome?: boolean;
   bypassStackCache?: boolean;
   devicePixelRatio?: number;
   onionSkinFrames?: OnionSkinCompositorFrame[];
@@ -138,6 +140,7 @@ export interface LayerStackCacheInput {
   transform: ViewportTransform;
   showCheckerboard?: boolean;
   transparentBackground?: boolean;
+  hideArtboardChrome?: boolean;
   colorMode?: CanvasColorMode;
   onionSkinFrames?: OnionSkinCompositorFrame[];
   getLayerContentVersion: (layerId: string) => number;
@@ -398,9 +401,18 @@ export interface CompositorState {
   blitProgram: WebGLProgram | null;
   uBlitTextureLoc: WebGLUniformLocation | null;
   uBlitBackdropTextureLoc: WebGLUniformLocation | null;
+  uBlitMaskTextureLoc: WebGLUniformLocation | null;
   uBlitHasBackdropLoc: WebGLUniformLocation | null;
   uBlitBlendModeLoc: WebGLUniformLocation | null;
   uBlitOpacityLoc: WebGLUniformLocation | null;
+  uBlitMaskEnabledLoc: WebGLUniformLocation | null;
+  uBlitDocDimensionsLoc: WebGLUniformLocation | null;
+  uBlitViewportSizeLoc: WebGLUniformLocation | null;
+  uBlitPanLoc: WebGLUniformLocation | null;
+  uBlitZoomLoc: WebGLUniformLocation | null;
+  uBlitRotationRadLoc: WebGLUniformLocation | null;
+  uBlitFlipLoc: WebGLUniformLocation | null;
+  uBlitDprLoc: WebGLUniformLocation | null;
 
   // Frame Border Folder polygon program & dynamic vertex buffer
   framePolyProgram: WebGLProgram | null;

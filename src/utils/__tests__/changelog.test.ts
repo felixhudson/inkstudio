@@ -8,12 +8,36 @@ import {
 } from '../changelog';
 
 describe('changelog parser', () => {
-  it('parses bundled CHANGELOG.md including v1.2.0, v1.1.0, v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
+  it('parses bundled CHANGELOG.md including v1.2.1, v1.2.0, v1.1.0, v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
     const entries = getChangelogEntries();
-    expect(entries.length).toBeGreaterThanOrEqual(6);
+    expect(entries.length).toBeGreaterThanOrEqual(7);
 
     const latest = getChangelogForVersion();
-    expect(latest?.version).toBe('1.2.0');
+    expect(latest?.version).toBe('1.2.1');
+
+    const v121 = getChangelogForVersion('1.2.1');
+    expect(v121).toBeDefined();
+    expect(v121?.version).toBe('1.2.1');
+    expect(v121?.sections.map((s) => s.title)).toEqual([
+      'New',
+      'Improvements',
+      'Bug Fixes',
+    ]);
+    expect(v121?.sections[0].items).toContain(
+      'Added 36 new built-in artist brushes across every category'
+    );
+    expect(v121?.sections[0].items).toContain(
+      'Added an upgraded Time-lapse Studio with a live in-app preview player so you can watch your time-lapse at `15s`, `30s`, `60s`, `2m`, `Full`, or a custom length right inside the app before exporting'
+    );
+    expect(v121?.sections[0].items).toContain(
+      'Renamed the `Sub View` panel to `References` and upgraded it with a PureRef-style Board mode so you can place, view, zoom, pan, rotate, and flip multiple reference images in one space'
+    );
+    expect(v121?.sections[1].items).toContain(
+      'Time-lapse recordings are no longer stored inside `.ink` project files'
+    );
+    expect(v121?.sections[2].items).toContain(
+      'Fixed 1-bit black-and-white manga `.psd` files opening tinted red instead of black and white'
+    );
 
     const v120 = getChangelogForVersion('1.2.0');
     expect(v120).toBeDefined();

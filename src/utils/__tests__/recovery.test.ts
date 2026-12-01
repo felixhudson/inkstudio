@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
   computeCrc32,
   formatWalFrame,
@@ -471,6 +471,69 @@ describe('Crash Recovery & WAL Architecture Engine', () => {
       const emptySnapDecoded = decodeRecoveryReplayData(emptySnapEncoded);
       expect(emptySnapDecoded.base_snapshot).toBeNull();
       expect(emptySnapDecoded.wal_entries).toEqual([]);
+    });
+  });
+
+  describe('discardAllCrashedSessions', () => {
+    const prevWindow = (globalThis as Record<string, unknown>).window;
+
+    afterEach(() => {
+      (globalThis as Record<string, unknown>).window = prevWindow;
+      vi.restoreAllMocks();
+    });
+
+    it('deduplicates and discards all sessions in non-Tauri environments', async () => {
+      (globalThis as Record<string, unknown>).window = {};
+      const result = await recoveryService.discardAllCrashedSessions([
+        'sess-a',
+        'sess-b',
+        'sess-a',
+        '',
+      ]);
+      expect(result).toEqual({
+        discardedIds: ['sess-a', 'sess-b'],
+        failedIds: [],
+      });
+    });
+
+    it('invokes recovery_close_session for every unique session and reports partial failures cleanly', async () => {
+      (globalThis as Record<string, unknown>).window = { __TAURI_INTERNALS__: {} };
+      const mockInvoke = vi.fn(async (_cmd: string, args?: { sessionId?: string }) => {
+        if (args?.sessionId === 'sess-fail') {
+          throw new Error('disk locked');
+        }
+      });
+      const serviceAny = recoveryService as unknown as {
+        invokePromise: Promise<typeof mockInvoke> | null;
+      };
+      const prevInvokePromise = serviceAny.invokePromise;
+      serviceAny.invokePromise = Promise.resolve(mockInvoke);
+
+      try {
+        const result = await recoveryService.discardAllCrashedSessions([
+          'sess-1',
+          'sess-fail',
+          'sess-2',
+          'sess-1',
+        ]);
+
+        expect(mockInvoke).toHaveBeenCalledTimes(3);
+        expect(mockInvoke).toHaveBeenNthCalledWith(1, 'recovery_close_session', {
+          sessionId: 'sess-1',
+        });
+        expect(mockInvoke).toHaveBeenNthCalledWith(2, 'recovery_close_session', {
+          sessionId: 'sess-fail',
+        });
+        expect(mockInvoke).toHaveBeenNthCalledWith(3, 'recovery_close_session', {
+          sessionId: 'sess-2',
+        });
+        expect(result).toEqual({
+          discardedIds: ['sess-1', 'sess-2'],
+          failedIds: ['sess-fail'],
+        });
+      } finally {
+        serviceAny.invokePromise = prevInvokePromise;
+      }
     });
   });
 });

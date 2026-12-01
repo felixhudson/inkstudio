@@ -27,6 +27,7 @@ import {
   workspaceStoreActions,
 } from '../stores';
 import { IconButton, ToggleSwitch } from './ui';
+import { saveFileWithDialog } from '../utils/fileSaveDialog';
 
 export interface WorkspaceAndBarsTabProps {
   onNotify: (message: string) => void;
@@ -60,21 +61,16 @@ function slugifyWorkspaceName(name: string): string {
   return slug || 'ink-studio-workspace';
 }
 
-function triggerJsonFileDownload(fileName: string, json: string): boolean {
-  try {
-    const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = fileName;
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    return true;
-  } catch {
-    return false;
-  }
+async function saveWorkspaceBundleFile(fileName: string, json: string) {
+  return saveFileWithDialog({
+    data: json,
+    suggestedName: fileName,
+    mimeType: 'application/json',
+    description: 'Ink Studio Workspace',
+    extensions: ['.inkworkspace', '.json'],
+    category: 'workspace',
+    title: 'Save Workspace As',
+  });
 }
 
 export const WorkspaceAndBarsTab: React.FC<WorkspaceAndBarsTabProps> = React.memo(
@@ -128,7 +124,7 @@ export const WorkspaceAndBarsTab: React.FC<WorkspaceAndBarsTabProps> = React.mem
     );
 
     const handleExportCurrentBundle = useCallback(
-      (profileId?: string, profileName?: string) => {
+      async (profileId?: string, profileName?: string) => {
         const activeSaved = activeSavedWorkspaceId
           ? savedWorkspaces.find((ws) => ws.id === activeSavedWorkspaceId)
           : undefined;
@@ -145,9 +141,15 @@ export const WorkspaceAndBarsTab: React.FC<WorkspaceAndBarsTabProps> = React.mem
           author: userName?.trim() || undefined,
         });
         const fileName = `${slugifyWorkspaceName(resolvedName)}.inkworkspace`;
-        if (triggerJsonFileDownload(fileName, json)) {
-          onNotify(`Exported ${fileName}`);
-        } else {
+        try {
+          const res = await saveWorkspaceBundleFile(fileName, json);
+          if (res.canceled) return;
+          if (res.saved) {
+            onNotify(`Exported ${res.fileName}`);
+          } else {
+            onNotify('Unable to export .inkworkspace file');
+          }
+        } catch {
           onNotify('Unable to export .inkworkspace file');
         }
       },

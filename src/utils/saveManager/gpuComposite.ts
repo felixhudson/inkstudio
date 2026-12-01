@@ -81,6 +81,7 @@ function tryCompositeCanvasGpuSync(
         colorMode: options?.colorMode,
         showCheckerboard: false,
         transparentBackground: !fillWhiteBackground,
+        hideArtboardChrome: true,
         bypassStackCache: true,
         devicePixelRatio: 1,
       });
@@ -186,6 +187,7 @@ export async function compositeCanvasAsync(
               colorMode: options?.colorMode,
               showCheckerboard: false,
               transparentBackground: !fillWhiteBackground,
+              hideArtboardChrome: true,
               bypassStackCache: true,
               devicePixelRatio: 1,
             });
@@ -353,6 +355,7 @@ export function createDocumentRegionRenderer(
             colorMode: options?.colorMode,
             showCheckerboard: false,
             transparentBackground: !fillWhiteBackground,
+            hideArtboardChrome: true,
             bypassStackCache: true,
             devicePixelRatio: 1,
           });

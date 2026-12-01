@@ -132,7 +132,7 @@ export class LayerStackCacheTracker implements LayerStackCacheTrackerLike {
     const belowUnitSigs = partition.belowUnits.map((u) =>
       serializeUnitSignature(u, input.getLayerContentVersion, input.getMaskInvalidationEpoch)
     );
-    const belowSignature = `${viewportSig}|cm:${modeTag}|cb:${input.showCheckerboard ? 1 : 0}|tb:${input.transparentBackground ? 1 : 0}|os:${onionSig}|below:[${belowUnitSigs.join('||')}]`;
+    const belowSignature = `${viewportSig}|cm:${modeTag}|cb:${input.showCheckerboard ? 1 : 0}|tb:${input.transparentBackground ? 1 : 0}|hc:${input.hideArtboardChrome ? 1 : 0}|os:${onionSig}|below:[${belowUnitSigs.join('||')}]`;
 
     let aboveSignature = '';
     if (partition.aboveCachedUnits.length > 0) {

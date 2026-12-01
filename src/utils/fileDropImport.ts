@@ -299,7 +299,12 @@ export function resolveDropZoneFromElement(
   clientY: number
 ): ExternalFileDropTarget | null {
   if (!element) return null;
-  if (element.closest('[data-testid="sub-view-panel"]')) return null;
+  if (
+    element.closest('[data-testid="sub-view-panel"]') ||
+    element.closest('[data-testid="color-sets-panel"]')
+  ) {
+    return null;
+  }
 
   const zoneEl = element.closest('[data-drop-zone]') as HTMLElement | null;
   if (!zoneEl) return null;
@@ -343,7 +348,7 @@ export function isSameDropTarget(
   );
 }
 
-async function readTauriFileBytes(path: string): Promise<Uint8Array> {
+export async function readTauriFileBytes(path: string): Promise<Uint8Array> {
   const { invoke } = await import('@tauri-apps/api/core');
   try {
     const buf = await invoke<ArrayBuffer>('read_file_binary', { path });

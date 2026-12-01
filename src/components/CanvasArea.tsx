@@ -1,7 +1,8 @@
 import React, { useState, useRef } from 'react';
 import { globalTileGrid } from '../utils/tileEngine';
-import { useWorkspaceStore } from '../stores';
+import { useUiStore, useWorkspaceStore } from '../stores';
 import { FloatingBrushPill } from './FloatingBrushPill';
+import { CanvasResizeMarqueeBackdrop } from './CanvasResizeOverlay';
 import {
   CanvasAreaProps,
   extractCoalescedEvents,
@@ -70,6 +71,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
   const effectiveDraftCanvasRef = draftCanvasRef || strokeCanvasRef;
   const localPredictedCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const effectivePredictedCanvasRef = predictedCanvasRef || localPredictedCanvasRef;
+  const isResizeCanvasOpen = useUiStore((s) => s.isResizeCanvasModalOpen);
 
   const activeLayer = layers.find((l) => l.id === activeLayerId);
   const isMonochromeActive = colorMode === 'monochrome' || activeLayer?.expressionColor === 'monochrome' || brushSettings.antiAlias === 0;
@@ -220,6 +222,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
     isRotateModifier,
     isPanning,
     isSpaceDown,
+    isResizeCanvasOpen,
     tool,
     fillMethod: fillSettings?.method,
   };
@@ -247,6 +250,7 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
 
   const showFloatingPill =
     !palettesHidden &&
+    !isResizeCanvasOpen &&
     (tool === 'brush' ||
       tool === 'decoration' ||
       tool === 'eraser' ||
@@ -316,6 +320,29 @@ export const CanvasArea: React.FC<CanvasAreaProps> = React.memo((props) => {
         style={{
           ...canvasCursorStyle,
         }}
+      />
+
+      {/* Full-Viewport Outside-Frame Crop Marquee Capture (active only during Resize Canvas in Bounds mode) */}
+      <CanvasResizeMarqueeBackdrop
+        dimensions={dimensions}
+        viewportRef={viewportRef}
+        navigation={navigation}
+        pan={livePan}
+        zoom={liveZoom}
+        rotation={liveRotation}
+        flipX={liveFlipX}
+        flipY={liveFlipY}
+        isSpaceDown={isSpaceDown}
+        isNavigationActive={
+          isSpaceDown ||
+          isPanning ||
+          isRotating ||
+          isZoomDragging ||
+          isRotateModifier ||
+          heldModifierAction === 'pan' ||
+          heldModifierAction === 'rotate' ||
+          heldModifierAction === 'zoom-drag'
+        }
       />
 
       {/* Artboard Container with 2D Affine Transformation (Pan, Zoom, Rotation, and Non-Destructive View Flip) */}

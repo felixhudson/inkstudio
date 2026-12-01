@@ -17,7 +17,7 @@ import {
   importAutoActionSetsJson,
 } from '../utils/autoActionEngine';
 import { autoActionStoreActions, useAutoActionStore } from '../stores';
-import { downloadFile } from '../utils/saveManager';
+import { saveFileWithDialog } from '../utils/fileSaveDialog';
 
 export interface AutoActionPanelProps {
   hasOpenDocument: boolean;
@@ -68,10 +68,23 @@ export const AutoActionPanel: React.FC<AutoActionPanelProps> = React.memo(
       }
     };
 
-    const handleExportJson = () => {
-      const json = exportAutoActionSetsJson(sets);
-      downloadFile(new Blob([json], { type: 'application/json' }), 'inkstudio-auto-actions.json', 'application/json');
-      showToast?.('Exported Auto Action sets');
+    const handleExportJson = async () => {
+      try {
+        const json = exportAutoActionSetsJson(sets);
+        const res = await saveFileWithDialog({
+          data: json,
+          suggestedName: 'inkstudio-auto-actions.json',
+          mimeType: 'application/json',
+          description: 'Ink Studio Auto Actions',
+          extensions: ['.json'],
+          category: 'auto-action',
+          title: 'Save Auto Actions As',
+        });
+        if (res.canceled) return;
+        showToast?.(`Exported ${res.fileName}`);
+      } catch {
+        showToast?.('Failed to export Auto Action sets');
+      }
     };
 
     const handleImportJson = () => {

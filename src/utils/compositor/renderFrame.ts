@@ -158,6 +158,8 @@ export function renderFrame(
     }
   }
 
+  const drawArtboardShadow = !_options.hideArtboardChrome;
+
   if ((bypassStackCache || isCameraMoving) && scenePP) {
     restoreStandardProgram(state, gl);
     syncFrameUniforms(state, gl, state.stdLocs);
@@ -169,11 +171,18 @@ export function renderFrame(
     gl.bindFramebuffer(gl.FRAMEBUFFER, surf.fbo);
     gl.viewport(0, 0, viewportW, viewportH);
     gl.disable(gl.STENCIL_TEST);
+    gl.disable(gl.SCISSOR_TEST);
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
     if (!_options.transparentBackground) {
-      renderArtboardBackground(state, gl, dimensions, Boolean(_options.showCheckerboard), false);
+      renderArtboardBackground(
+        state,
+        gl,
+        dimensions,
+        Boolean(_options.showCheckerboard),
+        drawArtboardShadow
+      );
     }
     renderOnionSkins(state, gl, layers, _options.onionSkinFrames, dimensions, grid, frustum, scenePP);
 
@@ -221,6 +230,7 @@ export function renderFrame(
       transform,
       showCheckerboard: Boolean(_options.showCheckerboard),
       transparentBackground: Boolean(_options.transparentBackground),
+      hideArtboardChrome: Boolean(_options.hideArtboardChrome),
       colorMode: _options.colorMode,
       onionSkinFrames: _options.onionSkinFrames,
       getLayerContentVersion: (id) =>
@@ -243,6 +253,7 @@ export function renderFrame(
       gl.bindFramebuffer(gl.FRAMEBUFFER, surf.fbo);
       gl.viewport(0, 0, viewportW, viewportH);
       gl.disable(gl.STENCIL_TEST);
+      gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(0.0, 0.0, 0.0, 0.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
@@ -284,11 +295,18 @@ export function renderFrame(
       gl.bindFramebuffer(gl.FRAMEBUFFER, surf.fbo);
       gl.viewport(0, 0, viewportW, viewportH);
       gl.disable(gl.STENCIL_TEST);
+      gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(0.0, 0.0, 0.0, 0.0);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
       if (!_options.transparentBackground) {
-        renderArtboardBackground(state, gl, dimensions, Boolean(_options.showCheckerboard));
+        renderArtboardBackground(
+          state,
+          gl,
+          dimensions,
+          Boolean(_options.showCheckerboard),
+          drawArtboardShadow
+        );
       }
       renderOnionSkins(state, gl, layers, _options.onionSkinFrames, dimensions, grid, frustum, scenePP);
 
@@ -412,11 +430,19 @@ export function renderFrame(
     // Safe fallback when offscreen FBOs are unsupported in a minimal WebGL context
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
     gl.viewport(0, 0, viewportW, viewportH);
+    gl.disable(gl.STENCIL_TEST);
+    gl.disable(gl.SCISSOR_TEST);
     gl.clearColor(0.0, 0.0, 0.0, 0.0);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.STENCIL_BUFFER_BIT);
 
     if (!_options.transparentBackground) {
-      renderArtboardBackground(state, gl, dimensions, Boolean(_options.showCheckerboard), false);
+      renderArtboardBackground(
+        state,
+        gl,
+        dimensions,
+        Boolean(_options.showCheckerboard),
+        drawArtboardShadow
+      );
     }
     renderOnionSkins(state, gl, layers, _options.onionSkinFrames, dimensions, grid, frustum, null);
 

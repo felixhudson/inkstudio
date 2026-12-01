@@ -4,18 +4,42 @@ import {
   safeLocalStorageGetItem,
   safeLocalStorageSetItem,
 } from '../utils/safeStorage';
+import {
+  BoardPoint,
+  DEFAULT_SUB_VIEW_STUDY_FILTER,
+  DEFAULT_SUB_VIEW_TRANSFORM,
+  SUB_VIEW_MAX_ZOOM,
+  SUB_VIEW_MIN_ZOOM,
+  SubViewBoardLayoutMode,
+  SubViewBoardTool,
+  SubViewGridMode,
+  SubViewMode,
+  SubViewStudyFilter,
+  SubViewTransform,
+  SubViewValueSteps,
+  clampBoardCardScale,
+  clampSubViewZoom,
+  computeBoardAutoLayout,
+  computeNormalizedBoardScale,
+  computePlacementForNewBoardItems,
+  sanitizeStudyFilter,
+} from '../utils/subViewEngine';
+
+export { SUB_VIEW_MIN_ZOOM, SUB_VIEW_MAX_ZOOM };
+export type {
+  SubViewTransform,
+  SubViewMode,
+  SubViewBoardTool,
+  SubViewStudyFilter,
+  SubViewValueSteps,
+  SubViewGridMode,
+  SubViewBoardLayoutMode,
+};
 
 export const SUB_VIEW_STORAGE_KEY = 'ink_studio_subview_v1';
 const SUB_VIEW_DB_NAME = 'InkStudioSubViewDB';
 const SUB_VIEW_DB_VERSION = 1;
 const SUB_VIEW_IMAGE_STORE = 'subview_images';
-
-export interface SubViewTransform {
-  zoom: number;
-  pan: { x: number; y: number };
-  rotation: number; // degrees
-  flipX: boolean;
-}
 
 export interface SubViewImageItem {
   id: string;
@@ -23,38 +47,76 @@ export interface SubViewImageItem {
   src: string; // data: URL stored in IndexedDB (empty until hydrated or if evicted)
   width: number;
   height: number;
+  // Single-mode per-image transform
   zoom: number;
   pan: { x: number; y: number };
   rotation: number;
   flipX: boolean;
-  /** True until first fit-to-container calculation is performed for this item */
+  /** True until first fit-to-container calculation is performed for this item (Single mode) */
   needsInitialFit?: boolean;
+  // PureRef Board-mode per-card transform & study properties
+  boardX: number;
+  boardY: number;
+  boardScale: number;
+  boardRotation: number;
+  boardFlipX: boolean;
+  boardFlipY: boolean;
+  zIndex: number;
+  opacity: number; // 0.1..1.0
+  locked: boolean;
+  grayscale: boolean; // Per-card B/W override
 }
 
 export interface SubViewStoreState {
   items: SubViewImageItem[];
   activeId: string | null;
+  viewMode: SubViewMode;
+  boardTool: SubViewBoardTool;
+  boardTransform: SubViewTransform;
+  boardNeedsInitialFit: boolean;
+  studyFilter: SubViewStudyFilter;
+  sampleDisplayTone: boolean;
   autoEyedropper: boolean;
   manualEyedropper: boolean;
   showList: boolean;
+  showPalette: boolean;
+}
+
+interface PersistedSubViewItem {
+  id: string;
+  name: string;
+  width: number;
+  height: number;
+  zoom?: number;
+  pan?: { x: number; y: number };
+  rotation?: number;
+  flipX?: boolean;
+  needsInitialFit?: boolean;
+  boardX?: number;
+  boardY?: number;
+  boardScale?: number;
+  boardRotation?: number;
+  boardFlipX?: boolean;
+  boardFlipY?: boolean;
+  zIndex?: number;
+  opacity?: number;
+  locked?: boolean;
+  grayscale?: boolean;
 }
 
 interface PersistedSubViewPayload {
-  version: 1;
+  version: 2;
   activeId: string | null;
-  autoEyedropper: boolean;
-  showList: boolean;
-  items: Array<{
-    id: string;
-    name: string;
-    width: number;
-    height: number;
-    zoom: number;
-    pan: { x: number; y: number };
-    rotation: number;
-    flipX: boolean;
-    needsInitialFit?: boolean;
-  }>;
+  viewMode?: SubViewMode;
+  boardTool?: SubViewBoardTool;
+  boardTransform?: SubViewTransform;
+  boardNeedsInitialFit?: boolean;
+  studyFilter?: Partial<SubViewStudyFilter>;
+  sampleDisplayTone?: boolean;
+  autoEyedropper?: boolean;
+  showList?: boolean;
+  showPalette?: boolean;
+  items: PersistedSubViewItem[];
 }
 
 interface SubViewImageRecord {
@@ -62,12 +124,9 @@ interface SubViewImageRecord {
   src: string;
 }
 
-export const SUB_VIEW_MIN_ZOOM = 0.05;
-export const SUB_VIEW_MAX_ZOOM = 16.0;
-
-function clampZoom(z: number): number {
-  if (!Number.isFinite(z)) return 1;
-  return Math.max(SUB_VIEW_MIN_ZOOM, Math.min(SUB_VIEW_MAX_ZOOM, z));
+function clampOpacity(val: number): number {
+  if (!Number.isFinite(val)) return 1;
+  return Math.max(0.1, Math.min(1, val));
 }
 
 function isSafeImageSrc(src: unknown): src is string {
@@ -113,7 +172,7 @@ export async function saveSubViewImageToIdb(id: string, src: string): Promise<vo
       tx.onerror = () => reject(tx.error);
     });
   } catch (err) {
-    handleIndexedDbError(err, 'Sub View reference image');
+    handleIndexedDbError(err, 'References image');
   }
 }
 
@@ -167,14 +226,41 @@ export async function loadSubViewImagesFromIdb(): Promise<Map<string, string>> {
   return map;
 }
 
-export function loadSubViewState(): SubViewStoreState {
-  const fallback: SubViewStoreState = {
+function createFallbackState(): SubViewStoreState {
+  return {
     items: [],
     activeId: null,
+    viewMode: 'board',
+    boardTool: 'select',
+    boardTransform: { ...DEFAULT_SUB_VIEW_TRANSFORM, pan: { x: 0, y: 0 } },
+    boardNeedsInitialFit: true,
+    studyFilter: { ...DEFAULT_SUB_VIEW_STUDY_FILTER },
+    sampleDisplayTone: false,
     autoEyedropper: true,
     manualEyedropper: false,
     showList: false,
+    showPalette: false,
   };
+}
+
+function sanitizeTransform(raw: unknown): SubViewTransform {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_SUB_VIEW_TRANSFORM, pan: { x: 0, y: 0 } };
+  }
+  const r = raw as Record<string, unknown>;
+  const panRec = r.pan && typeof r.pan === 'object' ? (r.pan as Record<string, unknown>) : null;
+  const panX = panRec && typeof panRec.x === 'number' && Number.isFinite(panRec.x) ? panRec.x : 0;
+  const panY = panRec && typeof panRec.y === 'number' && Number.isFinite(panRec.y) ? panRec.y : 0;
+  return {
+    zoom: clampSubViewZoom(typeof r.zoom === 'number' ? r.zoom : 1),
+    pan: { x: panX, y: panY },
+    rotation: typeof r.rotation === 'number' && Number.isFinite(r.rotation) ? r.rotation : 0,
+    flipX: Boolean(r.flipX),
+  };
+}
+
+export function loadSubViewState(): SubViewStoreState {
+  const fallback = createFallbackState();
 
   try {
     const raw = safeLocalStorageGetItem(SUB_VIEW_STORAGE_KEY);
@@ -186,8 +272,10 @@ export function loadSubViewState(): SubViewStoreState {
     const items: SubViewImageItem[] = [];
     const legacyInlineImages: Array<{ id: string; src: string }> = [];
     const seen = new Set<string>();
+    let hasAnyBoardCoords = false;
 
-    for (const entry of rawItems) {
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const entry = rawItems[idx];
       if (!entry || typeof entry !== 'object') continue;
       const r = entry as Record<string, unknown>;
       const id = typeof r.id === 'string' && r.id.trim() ? r.id : '';
@@ -199,14 +287,32 @@ export function loadSubViewState(): SubViewStoreState {
       if (legacySrc) {
         legacyInlineImages.push({ id, src: legacySrc });
       }
-      const width = typeof r.width === 'number' && Number.isFinite(r.width) && r.width > 0 ? Math.round(r.width) : 0;
-      const height = typeof r.height === 'number' && Number.isFinite(r.height) && r.height > 0 ? Math.round(r.height) : 0;
-      const zoom = clampZoom(typeof r.zoom === 'number' ? r.zoom : 1);
+      const width =
+        typeof r.width === 'number' && Number.isFinite(r.width) && r.width > 0
+          ? Math.round(r.width)
+          : 0;
+      const height =
+        typeof r.height === 'number' && Number.isFinite(r.height) && r.height > 0
+          ? Math.round(r.height)
+          : 0;
+      const zoom = clampSubViewZoom(typeof r.zoom === 'number' ? r.zoom : 1);
       const panRec = r.pan && typeof r.pan === 'object' ? (r.pan as Record<string, unknown>) : null;
       const panX = panRec && typeof panRec.x === 'number' && Number.isFinite(panRec.x) ? panRec.x : 0;
       const panY = panRec && typeof panRec.y === 'number' && Number.isFinite(panRec.y) ? panRec.y : 0;
       const rotation = typeof r.rotation === 'number' && Number.isFinite(r.rotation) ? r.rotation : 0;
       const flipX = Boolean(r.flipX);
+
+      const hasBoardPos =
+        typeof r.boardX === 'number' &&
+        Number.isFinite(r.boardX) &&
+        typeof r.boardY === 'number' &&
+        Number.isFinite(r.boardY);
+      if (hasBoardPos) hasAnyBoardCoords = true;
+
+      const boardScale =
+        typeof r.boardScale === 'number' && Number.isFinite(r.boardScale)
+          ? clampBoardCardScale(r.boardScale)
+          : computeNormalizedBoardScale(width || 100, height || 100);
 
       items.push({
         id,
@@ -218,8 +324,40 @@ export function loadSubViewState(): SubViewStoreState {
         pan: { x: panX, y: panY },
         rotation,
         flipX,
-        needsInitialFit: typeof r.needsInitialFit === 'boolean' ? r.needsInitialFit : !panX && !panY && zoom === 1,
+        needsInitialFit:
+          typeof r.needsInitialFit === 'boolean' ? r.needsInitialFit : !panX && !panY && zoom === 1,
+        boardX: hasBoardPos ? (r.boardX as number) : 0,
+        boardY: hasBoardPos ? (r.boardY as number) : 0,
+        boardScale,
+        boardRotation:
+          typeof r.boardRotation === 'number' && Number.isFinite(r.boardRotation)
+            ? r.boardRotation
+            : 0,
+        boardFlipX: Boolean(r.boardFlipX),
+        boardFlipY: Boolean(r.boardFlipY),
+        zIndex:
+          typeof r.zIndex === 'number' && Number.isFinite(r.zIndex) ? Math.round(r.zIndex) : idx + 1,
+        opacity: clampOpacity(typeof r.opacity === 'number' ? r.opacity : 1),
+        locked: Boolean(r.locked),
+        grayscale: Boolean(r.grayscale),
       });
+    }
+
+    // If migrating v1 items that had no PureRef board coordinates, auto-pack them neatly
+    const isV2 = parsed.version === 2;
+    if (!isV2 && items.length > 0 && !hasAnyBoardCoords) {
+      const autoLayout = computeBoardAutoLayout(
+        items.map((it) => ({ id: it.id, width: it.width || 100, height: it.height || 100 })),
+        'grid'
+      );
+      for (const it of items) {
+        const p = autoLayout.get(it.id);
+        if (p) {
+          it.boardX = p.boardX;
+          it.boardY = p.boardY;
+          it.boardScale = p.boardScale;
+        }
+      }
     }
 
     const activeId =
@@ -227,12 +365,31 @@ export function loadSubViewState(): SubViewStoreState {
         ? parsed.activeId
         : items[0]?.id ?? null;
 
+    const viewMode: SubViewMode =
+      parsed.viewMode === 'single' || parsed.viewMode === 'board' ? parsed.viewMode : 'board';
+    const boardTool: SubViewBoardTool =
+      parsed.boardTool === 'eyedrop' || parsed.boardTool === 'select' || parsed.boardTool === 'pan'
+        ? parsed.boardTool
+        : 'select';
+
     const state: SubViewStoreState = {
       items,
       activeId,
+      viewMode,
+      boardTool,
+      boardTransform: sanitizeTransform(parsed.boardTransform),
+      boardNeedsInitialFit:
+        typeof parsed.boardNeedsInitialFit === 'boolean'
+          ? parsed.boardNeedsInitialFit
+          : isV2
+            ? true
+            : !hasAnyBoardCoords,
+      studyFilter: sanitizeStudyFilter(parsed.studyFilter as Partial<SubViewStudyFilter>),
+      sampleDisplayTone: Boolean(parsed.sampleDisplayTone),
       autoEyedropper: typeof parsed.autoEyedropper === 'boolean' ? parsed.autoEyedropper : true,
       manualEyedropper: false,
       showList: typeof parsed.showList === 'boolean' ? parsed.showList : false,
+      showPalette: Boolean(parsed.showPalette),
     };
 
     // Migrate any legacy inline data URLs out of localStorage into IndexedDB immediately
@@ -250,29 +407,71 @@ export function loadSubViewState(): SubViewStoreState {
 }
 
 /**
- * Persists only lightweight Sub View metadata and IDs to localStorage.
+ * Persists only lightweight Sub View metadata and IDs to localStorage,
+ * omitting default fields to keep storage footprint tiny.
  * Image data URLs live exclusively in IndexedDB.
  */
 export function saveSubViewState(state: SubViewStoreState): void {
+  const sf = state.studyFilter;
+  const compactFilter: Partial<SubViewStudyFilter> = {};
+  if (sf.grayscale) compactFilter.grayscale = true;
+  if (sf.valueSteps !== 0) compactFilter.valueSteps = sf.valueSteps;
+  if (sf.notanThreshold !== 128) compactFilter.notanThreshold = sf.notanThreshold;
+  if (sf.squintBlur) compactFilter.squintBlur = true;
+  if (sf.brightness !== 0) compactFilter.brightness = sf.brightness;
+  if (sf.contrast !== 0) compactFilter.contrast = sf.contrast;
+  if (sf.gridMode !== 'none') compactFilter.gridMode = sf.gridMode;
+  if (sf.splitBw) compactFilter.splitBw = true;
+  if (sf.splitRatio !== 0.5) compactFilter.splitRatio = sf.splitRatio;
+
+  const bt = state.boardTransform;
+  const hasCustomBoardTransform =
+    bt.zoom !== 1 || bt.pan.x !== 0 || bt.pan.y !== 0 || bt.rotation !== 0 || bt.flipX;
+
   const payload: PersistedSubViewPayload = {
-    version: 1,
+    version: 2,
     activeId: state.activeId,
-    autoEyedropper: state.autoEyedropper,
-    showList: state.showList,
-    items: state.items.map((item) => ({
-      id: item.id,
-      name: item.name,
-      width: item.width,
-      height: item.height,
-      zoom: item.zoom,
-      pan: item.pan,
-      rotation: item.rotation,
-      flipX: item.flipX,
-      needsInitialFit: item.needsInitialFit,
-    })),
+    ...(state.viewMode !== 'board' ? { viewMode: state.viewMode } : {}),
+    ...(state.boardTool !== 'select' ? { boardTool: state.boardTool } : {}),
+    ...(hasCustomBoardTransform ? { boardTransform: bt } : {}),
+    ...(state.boardNeedsInitialFit === false ? { boardNeedsInitialFit: false } : {}),
+    ...(Object.keys(compactFilter).length > 0 ? { studyFilter: compactFilter } : {}),
+    ...(state.sampleDisplayTone ? { sampleDisplayTone: true } : {}),
+    ...(state.autoEyedropper === false ? { autoEyedropper: false } : {}),
+    ...(state.showList ? { showList: true } : {}),
+    ...(state.showPalette ? { showPalette: true } : {}),
+    items: state.items.map((item) => {
+      const entry: PersistedSubViewItem = {
+        id: item.id,
+        name: item.name,
+        width: item.width,
+        height: item.height,
+      };
+      if (item.zoom !== 1) entry.zoom = item.zoom;
+      if (item.pan.x !== 0 || item.pan.y !== 0) entry.pan = item.pan;
+      if (item.rotation !== 0) entry.rotation = item.rotation;
+      if (item.flipX) entry.flipX = true;
+      if (item.needsInitialFit === false) entry.needsInitialFit = false;
+      if (item.boardX !== 0 || item.boardY !== 0) {
+        entry.boardX = Math.round(item.boardX * 100) / 100;
+        entry.boardY = Math.round(item.boardY * 100) / 100;
+      }
+      const defaultScale = computeNormalizedBoardScale(item.width || 100, item.height || 100);
+      if (Math.abs(item.boardScale - defaultScale) > 1e-4) {
+        entry.boardScale = Math.round(item.boardScale * 10000) / 10000;
+      }
+      if (item.boardRotation !== 0) entry.boardRotation = item.boardRotation;
+      if (item.boardFlipX) entry.boardFlipX = true;
+      if (item.boardFlipY) entry.boardFlipY = true;
+      if (item.zIndex !== 1) entry.zIndex = item.zIndex;
+      if (item.opacity !== 1) entry.opacity = item.opacity;
+      if (item.locked) entry.locked = true;
+      if (item.grayscale) entry.grayscale = true;
+      return entry;
+    }),
   };
 
-  safeLocalStorageSetItem(SUB_VIEW_STORAGE_KEY, JSON.stringify(payload), 'Sub View layout');
+  safeLocalStorageSetItem(SUB_VIEW_STORAGE_KEY, JSON.stringify(payload), 'References layout');
 }
 
 export const useSubViewStore = createStore<SubViewStoreState>(loadSubViewState);
@@ -310,25 +509,68 @@ function persist(): void {
   saveSubViewState(useSubViewStore.getState());
 }
 
+function getNextZIndex(items: readonly SubViewImageItem[]): number {
+  let maxZ = 0;
+  for (const it of items) {
+    if (it.zIndex > maxZ) maxZ = it.zIndex;
+  }
+  return maxZ + 1;
+}
+
 export const subViewStoreActions = {
-  addImages(newItems: Array<{ name: string; src: string; width: number; height: number; id?: string }>): void {
+  addImages(
+    newItems: Array<{ name: string; src: string; width: number; height: number; id?: string }>,
+    options?: { dropBoardPoint?: BoardPoint | null }
+  ): void {
     if (newItems.length === 0) return;
-    const prepared: SubViewImageItem[] = newItems.map((item) => ({
-      id: item.id || createSubViewItemId(),
-      name: item.name.slice(0, 120) || 'Reference',
-      src: item.src,
-      width: Math.max(1, Math.round(item.width)),
-      height: Math.max(1, Math.round(item.height)),
-      zoom: 1,
-      pan: { x: 0, y: 0 },
-      rotation: 0,
-      flipX: false,
-      needsInitialFit: true,
-    }));
+    const prevState = useSubViewStore.getState();
+    const wasEmpty = prevState.items.length === 0;
+    const placements = computePlacementForNewBoardItems(
+      prevState.items,
+      newItems.map((it) => ({
+        width: Math.max(1, Math.round(it.width)),
+        height: Math.max(1, Math.round(it.height)),
+      })),
+      options?.dropBoardPoint ?? null
+    );
+    let nextZ = getNextZIndex(prevState.items);
+
+    const prepared: SubViewImageItem[] = newItems.map((item, idx) => {
+      const w = Math.max(1, Math.round(item.width));
+      const h = Math.max(1, Math.round(item.height));
+      const pos = placements[idx] ?? {
+        boardX: 0,
+        boardY: 0,
+        boardScale: computeNormalizedBoardScale(w, h),
+      };
+      return {
+        id: item.id || createSubViewItemId(),
+        name: item.name.slice(0, 120) || 'Reference',
+        src: item.src,
+        width: w,
+        height: h,
+        zoom: 1,
+        pan: { x: 0, y: 0 },
+        rotation: 0,
+        flipX: false,
+        needsInitialFit: true,
+        boardX: pos.boardX,
+        boardY: pos.boardY,
+        boardScale: pos.boardScale,
+        boardRotation: 0,
+        boardFlipX: false,
+        boardFlipY: false,
+        zIndex: nextZ++,
+        opacity: 1,
+        locked: false,
+        grayscale: false,
+      };
+    });
 
     useSubViewStore.setState((prev) => ({
       items: [...prev.items, ...prepared],
       activeId: prepared[prepared.length - 1].id,
+      boardNeedsInitialFit: wasEmpty || (!options?.dropBoardPoint && prev.boardNeedsInitialFit),
     }));
     persist();
     for (const item of prepared) {
@@ -346,14 +588,23 @@ export const subViewStoreActions = {
         const fallbackIdx = Math.min(idx, nextItems.length - 1);
         nextActive = fallbackIdx >= 0 ? nextItems[fallbackIdx].id : null;
       }
-      return { items: nextItems, activeId: nextActive };
+      return {
+        items: nextItems,
+        activeId: nextActive,
+        boardNeedsInitialFit: nextItems.length === 0 ? true : prev.boardNeedsInitialFit,
+      };
     });
     persist();
     void deleteSubViewImageFromIdb(id);
   },
 
   clearAll(): void {
-    useSubViewStore.setState({ items: [], activeId: null });
+    useSubViewStore.setState({
+      items: [],
+      activeId: null,
+      boardTransform: { ...DEFAULT_SUB_VIEW_TRANSFORM, pan: { x: 0, y: 0 } },
+      boardNeedsInitialFit: true,
+    });
     persist();
     void clearSubViewImagesFromIdb();
   },
@@ -377,6 +628,50 @@ export const subViewStoreActions = {
     persist();
   },
 
+  setViewMode(viewMode: SubViewMode): void {
+    useSubViewStore.setState((prev) => {
+      if (prev.viewMode === viewMode) return prev;
+      return { viewMode };
+    });
+    persist();
+  },
+
+  toggleViewMode(): void {
+    useSubViewStore.setState((prev) => ({
+      viewMode: prev.viewMode === 'board' ? 'single' : 'board',
+    }));
+    persist();
+  },
+
+  setBoardTool(boardTool: SubViewBoardTool): void {
+    useSubViewStore.setState({
+      boardTool,
+      autoEyedropper: boardTool === 'eyedrop',
+      manualEyedropper: boardTool === 'eyedrop',
+    });
+    persist();
+  },
+
+  updateBoardTransform(
+    patch: Partial<SubViewTransform> & { needsInitialFit?: boolean },
+    shouldPersist = true
+  ): void {
+    useSubViewStore.setState((prev) => ({
+      boardTransform: {
+        zoom: patch.zoom !== undefined ? clampSubViewZoom(patch.zoom) : prev.boardTransform.zoom,
+        pan: patch.pan !== undefined ? { x: patch.pan.x, y: patch.pan.y } : prev.boardTransform.pan,
+        rotation:
+          patch.rotation !== undefined && Number.isFinite(patch.rotation)
+            ? patch.rotation
+            : prev.boardTransform.rotation,
+        flipX: patch.flipX !== undefined ? patch.flipX : prev.boardTransform.flipX,
+      },
+      boardNeedsInitialFit:
+        patch.needsInitialFit !== undefined ? patch.needsInitialFit : prev.boardNeedsInitialFit,
+    }));
+    if (shouldPersist) persist();
+  },
+
   updateImageTransform(
     id: string,
     patch: Partial<SubViewTransform> & { needsInitialFit?: boolean },
@@ -387,15 +682,151 @@ export const subViewStoreActions = {
         if (item.id !== id) return item;
         return {
           ...item,
-          zoom: patch.zoom !== undefined ? clampZoom(patch.zoom) : item.zoom,
+          zoom: patch.zoom !== undefined ? clampSubViewZoom(patch.zoom) : item.zoom,
           pan: patch.pan !== undefined ? { x: patch.pan.x, y: patch.pan.y } : item.pan,
-          rotation: patch.rotation !== undefined && Number.isFinite(patch.rotation) ? patch.rotation : item.rotation,
+          rotation:
+            patch.rotation !== undefined && Number.isFinite(patch.rotation)
+              ? patch.rotation
+              : item.rotation,
           flipX: patch.flipX !== undefined ? patch.flipX : item.flipX,
-          needsInitialFit: patch.needsInitialFit !== undefined ? patch.needsInitialFit : item.needsInitialFit,
+          needsInitialFit:
+            patch.needsInitialFit !== undefined ? patch.needsInitialFit : item.needsInitialFit,
         };
       }),
     }));
     if (shouldPersist) persist();
+  },
+
+  updateCardBoardProps(
+    id: string,
+    patch: Partial<
+      Pick<
+        SubViewImageItem,
+        | 'boardX'
+        | 'boardY'
+        | 'boardScale'
+        | 'boardRotation'
+        | 'boardFlipX'
+        | 'boardFlipY'
+        | 'zIndex'
+        | 'opacity'
+        | 'locked'
+        | 'grayscale'
+      >
+    >,
+    shouldPersist = true
+  ): void {
+    useSubViewStore.setState((prev) => ({
+      items: prev.items.map((item) => {
+        if (item.id !== id) return item;
+        return {
+          ...item,
+          boardX:
+            patch.boardX !== undefined && Number.isFinite(patch.boardX)
+              ? patch.boardX
+              : item.boardX,
+          boardY:
+            patch.boardY !== undefined && Number.isFinite(patch.boardY)
+              ? patch.boardY
+              : item.boardY,
+          boardScale:
+            patch.boardScale !== undefined
+              ? clampBoardCardScale(patch.boardScale)
+              : item.boardScale,
+          boardRotation:
+            patch.boardRotation !== undefined && Number.isFinite(patch.boardRotation)
+              ? patch.boardRotation
+              : item.boardRotation,
+          boardFlipX: patch.boardFlipX !== undefined ? patch.boardFlipX : item.boardFlipX,
+          boardFlipY: patch.boardFlipY !== undefined ? patch.boardFlipY : item.boardFlipY,
+          zIndex:
+            patch.zIndex !== undefined && Number.isFinite(patch.zIndex)
+              ? Math.round(patch.zIndex)
+              : item.zIndex,
+          opacity: patch.opacity !== undefined ? clampOpacity(patch.opacity) : item.opacity,
+          locked: patch.locked !== undefined ? patch.locked : item.locked,
+          grayscale: patch.grayscale !== undefined ? patch.grayscale : item.grayscale,
+        };
+      }),
+    }));
+    if (shouldPersist) persist();
+  },
+
+  bringCardToFront(id: string): void {
+    useSubViewStore.setState((prev) => {
+      const target = prev.items.find((i) => i.id === id);
+      if (!target) return prev;
+      const maxZ = prev.items.reduce((m, i) => Math.max(m, i.zIndex), 0);
+      if (target.zIndex === maxZ && prev.items.filter((i) => i.zIndex === maxZ).length === 1) {
+        return prev;
+      }
+      return {
+        items: prev.items.map((i) => (i.id === id ? { ...i, zIndex: maxZ + 1 } : i)),
+      };
+    });
+    persist();
+  },
+
+  sendCardToBack(id: string): void {
+    useSubViewStore.setState((prev) => {
+      const target = prev.items.find((i) => i.id === id);
+      if (!target) return prev;
+      const minZ = prev.items.reduce((m, i) => Math.min(m, i.zIndex), 1);
+      return {
+        items: prev.items.map((i) => (i.id === id ? { ...i, zIndex: minZ - 1 } : i)),
+      };
+    });
+    persist();
+  },
+
+  duplicateCard(id: string): void {
+    const state = useSubViewStore.getState();
+    const src = state.items.find((i) => i.id === id);
+    if (!src) return;
+    const cloneId = createSubViewItemId();
+    const nextZ = getNextZIndex(state.items);
+    const clone: SubViewImageItem = {
+      ...src,
+      id: cloneId,
+      name: `${src.name} copy`.slice(0, 120),
+      boardX: src.boardX + 24,
+      boardY: src.boardY + 24,
+      zIndex: nextZ,
+      locked: false,
+    };
+    useSubViewStore.setState((prev) => ({
+      items: [...prev.items, clone],
+      activeId: cloneId,
+    }));
+    persist();
+    if (clone.src) {
+      void saveSubViewImageToIdb(cloneId, clone.src);
+    }
+  },
+
+  arrangeBoard(mode: SubViewBoardLayoutMode): void {
+    useSubViewStore.setState((prev) => {
+      if (prev.items.length === 0) return prev;
+      const layout = computeBoardAutoLayout(
+        prev.items.map((i) => ({ id: i.id, width: i.width || 100, height: i.height || 100 })),
+        mode
+      );
+      return {
+        items: prev.items.map((item) => {
+          const p = layout.get(item.id);
+          if (!p) return item;
+          return {
+            ...item,
+            boardX: p.boardX,
+            boardY: p.boardY,
+            boardScale: p.boardScale,
+            boardRotation: p.boardRotation,
+          };
+        }),
+        boardNeedsInitialFit: true,
+      };
+    });
+    persist();
   },
 
   replaceImageSrc(id: string, src: string, width: number, height: number): void {
@@ -408,6 +839,7 @@ export const subViewStoreActions = {
               width: Math.max(1, Math.round(width)),
               height: Math.max(1, Math.round(height)),
               needsInitialFit: true,
+              boardScale: computeNormalizedBoardScale(width, height),
             }
           : item
       ),
@@ -416,22 +848,132 @@ export const subViewStoreActions = {
     void saveSubViewImageToIdb(id, src);
   },
 
+  updateStudyFilter(patch: Partial<SubViewStudyFilter>, shouldPersist = true): void {
+    useSubViewStore.setState((prev) => ({
+      studyFilter: sanitizeStudyFilter({ ...prev.studyFilter, ...patch }),
+    }));
+    if (shouldPersist) persist();
+  },
+
+  toggleGrayscale(): void {
+    useSubViewStore.setState((prev) => {
+      const nextGray = !prev.studyFilter.grayscale;
+      return {
+        studyFilter: {
+          ...prev.studyFilter,
+          grayscale: nextGray,
+          // Turning off B/W also exits value posterize / split-BW smoothly
+          valueSteps: nextGray ? prev.studyFilter.valueSteps : 0,
+          splitBw: nextGray ? false : prev.studyFilter.splitBw,
+        },
+      };
+    });
+    persist();
+  },
+
+  setValueSteps(steps: SubViewValueSteps): void {
+    useSubViewStore.setState((prev) => ({
+      studyFilter: {
+        ...prev.studyFilter,
+        valueSteps: steps,
+        grayscale: steps > 0 ? true : prev.studyFilter.grayscale,
+        splitBw: steps > 0 ? false : prev.studyFilter.splitBw,
+      },
+    }));
+    persist();
+  },
+
+  cycleValueSteps(): void {
+    const cur = useSubViewStore.getState().studyFilter.valueSteps;
+    const next: SubViewValueSteps = cur === 0 ? 2 : cur === 2 ? 3 : cur === 3 ? 5 : 0;
+    subViewStoreActions.setValueSteps(next);
+  },
+
+  toggleSquintBlur(): void {
+    useSubViewStore.setState((prev) => ({
+      studyFilter: {
+        ...prev.studyFilter,
+        squintBlur: !prev.studyFilter.squintBlur,
+      },
+    }));
+    persist();
+  },
+
+  toggleSplitBw(): void {
+    useSubViewStore.setState((prev) => {
+      const nextSplit = !prev.studyFilter.splitBw;
+      return {
+        studyFilter: {
+          ...prev.studyFilter,
+          splitBw: nextSplit,
+          grayscale: nextSplit ? false : prev.studyFilter.grayscale,
+          valueSteps: nextSplit ? 0 : prev.studyFilter.valueSteps,
+        },
+      };
+    });
+    persist();
+  },
+
+  cycleGridMode(): void {
+    const order: SubViewGridMode[] = ['none', 'thirds', 'grid4', 'grid8', 'golden', 'crosshair'];
+    useSubViewStore.setState((prev) => {
+      const idx = order.indexOf(prev.studyFilter.gridMode);
+      const next = order[(idx + 1) % order.length];
+      return {
+        studyFilter: {
+          ...prev.studyFilter,
+          gridMode: next,
+        },
+      };
+    });
+    persist();
+  },
+
+  resetStudyFilter(): void {
+    useSubViewStore.setState({
+      studyFilter: { ...DEFAULT_SUB_VIEW_STUDY_FILTER },
+    });
+    persist();
+  },
+
+  toggleSampleDisplayTone(): void {
+    useSubViewStore.setState((prev) => ({ sampleDisplayTone: !prev.sampleDisplayTone }));
+    persist();
+  },
+
   setAutoEyedropper(enabled: boolean): void {
-    useSubViewStore.setState({ autoEyedropper: enabled });
+    useSubViewStore.setState((prev) => ({
+      autoEyedropper: enabled,
+      boardTool: enabled ? 'eyedrop' : prev.boardTool === 'eyedrop' ? 'select' : prev.boardTool,
+    }));
     persist();
   },
 
   toggleAutoEyedropper(): void {
-    useSubViewStore.setState((prev) => ({ autoEyedropper: !prev.autoEyedropper }));
+    useSubViewStore.setState((prev) => {
+      const next = !prev.autoEyedropper;
+      return {
+        autoEyedropper: next,
+        boardTool: next ? 'eyedrop' : prev.boardTool === 'eyedrop' ? 'select' : prev.boardTool,
+      };
+    });
     persist();
   },
 
   setManualEyedropper(enabled: boolean): void {
-    useSubViewStore.setState({ manualEyedropper: enabled });
+    useSubViewStore.setState((prev) => ({
+      manualEyedropper: enabled,
+      boardTool: enabled ? 'eyedrop' : prev.boardTool === 'eyedrop' ? 'pan' : prev.boardTool,
+    }));
   },
 
   toggleShowList(): void {
     useSubViewStore.setState((prev) => ({ showList: !prev.showList }));
+    persist();
+  },
+
+  toggleShowPalette(): void {
+    useSubViewStore.setState((prev) => ({ showPalette: !prev.showPalette }));
     persist();
   },
 };

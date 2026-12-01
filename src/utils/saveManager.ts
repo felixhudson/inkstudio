@@ -50,3 +50,13 @@ export {
   saveToExistingHandle,
   promptExportPngImage,
 } from './saveManager/fileActions';
+
+export {
+  KNOWN_DOCUMENT_EXTENSIONS,
+  normalizeExtension,
+  stripDocumentExtensions,
+  sanitizeDocumentStem,
+  buildCleanFileName,
+  normalizeSavedFileName,
+  getParentDirectory,
+} from './saveManager/fileNameUtils';

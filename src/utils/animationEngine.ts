@@ -1,6 +1,7 @@
 import { zipSync } from 'fflate';
 import { AnimationTimeline, OnionSkinSettings, LayerItem } from '../types/editor';
 import { SparseTileGrid, releaseTemporaryCanvas } from './tileEngine';
+import { saveFileWithDialog, SaveFileDialogResult } from './fileSaveDialog';
 
 export interface OnionSkinFrameInfo {
   frame: number;
@@ -277,6 +278,39 @@ export function renderAnimationFrame(
   }
 
   return canvas;
+}
+
+/**
+ * Prompts the user to choose where to save an exported animation file.
+ */
+export async function saveAnimationBlob(
+  blob: Blob,
+  filename: string
+): Promise<SaveFileDialogResult> {
+  const dotIdx = filename.lastIndexOf('.');
+  const ext = dotIdx >= 0 ? filename.slice(dotIdx).toLowerCase() : '.gif';
+  const description =
+    ext === '.gif'
+      ? 'GIF Animation'
+      : ext === '.png'
+        ? 'Animated PNG (APNG)'
+        : ext === '.mp4'
+          ? 'MP4 Video'
+          : ext === '.webm'
+            ? 'WebM Video'
+            : ext === '.zip'
+              ? 'PNG Sequence Archive'
+              : 'Animation File';
+
+  return saveFileWithDialog({
+    data: blob,
+    suggestedName: filename,
+    mimeType: blob.type || 'application/octet-stream',
+    description,
+    extensions: [ext],
+    category: 'animation',
+    title: 'Save Animation As',
+  });
 }
 
 /**

@@ -10,7 +10,7 @@
 import type { BristleProfilePreset, SurfaceTextureId } from '../types/editor';
 
 const TIP_SIZE = 128;
-const HI_TIP_SIZE = 256;
+export const HI_TIP_SIZE = 256;
 const PAPER_SIZE = 256;
 export const SURFACE_TEXTURE_SIZE = 1024;
 /** High-DPI texel density multiplier: 2x oversampled texels per document pixel at scale=1.0 */
@@ -18,7 +18,7 @@ export const SURFACE_TEXELS_PER_PX = 2.0;
 
 const generatedCache = new Map<string, string>();
 
-function createPrng(seed: number): () => number {
+export function createPrng(seed: number): () => number {
   let a = (seed ^ 0x9e3779b9) | 0;
   let b = (seed * 1664525 + 1013904223) | 0;
   let c = (seed ^ 0xb7e15162) | 0;
@@ -38,7 +38,7 @@ function createPrng(seed: number): () => number {
   };
 }
 
-function makePeriodicGrid(res: number, rand: () => number): Float32Array {
+export function makePeriodicGrid(res: number, rand: () => number): Float32Array {
   const g = new Float32Array(res * res);
   for (let i = 0; i < g.length; i++) g[i] = rand();
   return g;
@@ -48,7 +48,7 @@ function makePeriodicGrid(res: number, rand: () => number): Float32Array {
  * Tileable periodic Worley / cellular dome height field.
  * Models physical 3D cotton paper fiber bumps: rounded peaks with sharp recessed crevices between domes.
  */
-function makeCellularDomeField(size: number, cells: number, rand: () => number): Float32Array {
+export function makeCellularDomeField(size: number, cells: number, rand: () => number): Float32Array {
   const ptsX = new Float32Array(cells * cells);
   const ptsY = new Float32Array(cells * cells);
   const ptsH = new Float32Array(cells * cells);
@@ -111,7 +111,7 @@ function makeCellularDomeField(size: number, cells: number, rand: () => number):
   return out;
 }
 
-function samplePeriodic(grid: Float32Array, res: number, fx: number, fy: number): number {
+export function samplePeriodic(grid: Float32Array, res: number, fx: number, fy: number): number {
   const mask = res - 1;
   const x0 = Math.floor(fx);
   const y0 = Math.floor(fy);
@@ -132,11 +132,11 @@ function samplePeriodic(grid: Float32Array, res: number, fx: number, fy: number)
   return top + (bot - top) * sy;
 }
 
-function clamp01(v: number): number {
+export function clamp01(v: number): number {
   return v <= 0 ? 0 : v >= 1 ? 1 : v;
 }
 
-function smoothstep(edge0: number, edge1: number, x: number): number {
+export function smoothstep(edge0: number, edge1: number, x: number): number {
   const t = clamp01((x - edge0) / Math.max(1e-5, edge1 - edge0));
   return t * t * (3 - 2 * t);
 }
@@ -144,7 +144,7 @@ function smoothstep(edge0: number, edge1: number, x: number): number {
 /**
  * Helper: allocates an offscreen rectangular canvas, fills RGBA via callback, and returns a cached PNG data URL.
  */
-function buildCachedRectPng(
+export function buildCachedRectPng(
   key: string,
   width: number,
   height: number,
@@ -155,6 +155,7 @@ function buildCachedRectPng(
 
   if (typeof document === 'undefined') return '';
   const canvas = document.createElement('canvas');
+  if (typeof canvas.getContext !== 'function') return '';
   canvas.width = width;
   canvas.height = height;
   const ctx = canvas.getContext('2d');
@@ -174,7 +175,7 @@ function buildCachedRectPng(
 /**
  * Helper: allocates an offscreen square canvas, fills RGBA via callback, and returns a cached PNG data URL.
  */
-function buildCachedPng(
+export function buildCachedPng(
   key: string,
   size: number,
   fill: (data: Uint8ClampedArray, size: number) => void
@@ -182,7 +183,7 @@ function buildCachedPng(
   return buildCachedRectPng(key, size, size, (data, w) => fill(data, w));
 }
 
-function sampleFieldBilinear(field: Float32Array, fSize: number, u: number, v: number): number {
+export function sampleFieldBilinear(field: Float32Array, fSize: number, u: number, v: number): number {
   const mask = fSize - 1;
   const fx = u * fSize;
   const fy = v * fSize;
@@ -201,7 +202,7 @@ function sampleFieldBilinear(field: Float32Array, fSize: number, u: number, v: n
   return top + (bot - top) * ty;
 }
 
-function writeAlphaPixel(data: Uint8ClampedArray, idx: number, alpha: number): void {
+export function writeAlphaPixel(data: Uint8ClampedArray, idx: number, alpha: number): void {
   const a = Math.round(clamp01(alpha) * 255);
   if (a <= 0) return;
   data[idx] = 255;

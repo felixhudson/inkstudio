@@ -1,10 +1,13 @@
 /**
- * Time-lapse Recording & Export Engine
+ * Time-lapse Recording, Persistent Storage, Preview & Export Engine
  *
- * Captures lightweight throttled WebP/JPEG keyframes after stroke/action commits using
- * SparseTileGrid LOD mipmaps (zero GPU readPixels stall), offloads to Tauri scratch disk
- * when available or enforces bounded RAM thinning in browser, and exports 15s / 30s / 60s / Full
- * videos via MediaRecorder or native FFmpeg (when installed in Tauri).
+ * - Persists keyframes in external local storage (Tauri `%LOCALAPPDATA%/inkstudio_timelapse` or
+ *   browser IndexedDB) rather than bloating `.ink` project files — `.ink` only stores a tiny
+ *   `recordingId` reference so recordings survive restarts and resume seamlessly.
+ * - Supports three optimized capture areas (`artwork`, `canvas-view`, `app-window`) up to 4K with
+ *   idle/trailing coalescing, active-stroke deferral, frustum culling, and change deduplication.
+ * - Shares WYSIWYG composition, duration/FPS timeline sampling, and watermark rendering across
+ *   the in-app preview player, full-screen viewer, MediaRecorder, and native FFmpeg exports.
  */
 
 import {
@@ -13,14 +16,62 @@ import {
   InkTimelapseFrameMetadata,
   InkTimelapseMetadata,
   LayerItem,
+  TimelapseCaptureArea,
+  TimelapseCaptureResolution,
+  TimelapseExportAspectRatio,
+  TimelapseExportResolution,
+  TimelapseQualityPreset,
 } from '../types/editor';
 import { ViewportCompositor } from './compositor';
 import { SparseTileGrid } from './tileEngine';
 import { canvasToBlob, TimelapsePersistenceProvider } from './saveManager';
+import {
+  captureNativeAppWindowToCanvas,
+  computeCanvasViewDimensions,
+  renderCanvasViewToCanvas,
+  TimelapseLiveCaptureContext,
+} from './timelapseCanvasView';
+import {
+  deletePersistedRecording,
+  generateRecordingId,
+  invokeTauri,
+  invokeTauriRaw,
+  isIndexedDbAvailable,
+  isTauriRuntime,
+  listPersistedRecordings,
+  loadPersistedSession,
+  lookupLinkedRecordingId,
+  PersistentFrameRecord,
+  PersistentTimelapseMeta,
+  persistSessionMeta,
+  persistSingleFrame,
+  readPersistedFrame,
+  saveDocumentRecordingLink,
+  StoredRecordingSummary,
+  toArrayBuffer,
+} from './timelapseStorage';
+import {
+  loadWatermarkImageElement,
+  renderTimelapseOutputFrame,
+  renderWatermarkOverlayPng,
+  TimelapseBackgroundMode,
+  TimelapseWatermarkConfig,
+} from './timelapseWatermark';
 
-export type TimelapseDurationPreset = '15s' | '30s' | '60s' | 'full';
-export type TimelapseAspectRatio = 'original' | '16:9' | '9:16' | '1:1';
-export type TimelapseResolution = '720p' | '1080p';
+export type {
+  TimelapseCaptureArea,
+  TimelapseCaptureResolution,
+  TimelapseQualityPreset,
+  TimelapseLiveCaptureContext,
+  StoredRecordingSummary,
+  TimelapseBackgroundMode,
+  TimelapseWatermarkConfig,
+};
+
+export type TimelapseDurationPreset = '15s' | '30s' | '60s' | '120s' | 'full' | 'custom';
+export type TimelapseAspectRatio = TimelapseExportAspectRatio;
+export type TimelapseResolution = TimelapseExportResolution;
+export type TimelapseFps = 24 | 30 | 60;
 
 export interface TimelapseFrameEntry {
   id: string;
@@ -31,23 +82,33 @@ export interface TimelapseFrameEntry {
   mimeType: 'image/webp' | 'image/jpeg';
   bytes: number;
   offloadedToDisk: boolean;
+  captureArea?: TimelapseCaptureArea;
   blob?: Blob;
 }
 
 export interface TimelapseSessionStats {
   documentId: string;
+  recordingId: string | null;
   enabled: boolean;
   frameCount: number;
   memoryBytes: number;
   diskFrames: number;
+  storageBytes: number;
+  captureArea: TimelapseCaptureArea;
+  captureResolution: TimelapseCaptureResolution;
+  storageBackend: 'disk' | 'indexeddb' | 'memory';
 }
 
 export interface TimelapseExportOptions {
   duration: TimelapseDurationPreset;
+  customDurationSec?: number;
   aspectRatio: TimelapseAspectRatio;
   resolution: TimelapseResolution;
   fps?: number;
+  quality?: TimelapseQualityPreset;
+  backgroundMode?: TimelapseBackgroundMode;
   backgroundColor?: string;
+  watermark?: TimelapseWatermarkConfig | null;
   preferFfmpeg?: boolean;
 }
 
@@ -59,28 +120,41 @@ export interface TimelapseExportResult {
   durationSec: number;
 }
 
+export interface AttachOrRestoreOptions {
+  documentName?: string;
+  metadata?: InkTimelapseMetadata | null;
+  legacyFrames?: InkTimelapseFrameData[] | null;
+  linkedDocId?: string | null;
+  sourcePath?: string | null;
+  fallbackRecordingId?: string | null;
+  fallbackDims?: CanvasDimensions;
+  onProgress?: (done: number, total: number) => void;
+}
+
 const DEFAULT_MIN_INTERVAL_MS = 350;
-const DEFAULT_MAX_CAPTURE_DIM = 1080;
-const DEFAULT_MAX_RAM_BYTES = 48 * 1024 * 1024; // 48 MB RAM cap per document
+const DEFAULT_MAX_RAM_BYTES = 48 * 1024 * 1024; // 48 MB RAM cap only when no persistent storage exists
 const TAURI_BATCH_MAX_FRAMES = 128;
 const TAURI_BATCH_MAX_BYTES = 16 * 1024 * 1024; // 16 MB per IPC batch
 
-function isTauriRuntime(): boolean {
-  return typeof window !== 'undefined' && Boolean((window as unknown as Record<string, unknown>).__TAURI_INTERNALS__);
+export function captureResolutionToMaxDim(res: TimelapseCaptureResolution): number {
+  switch (res) {
+    case '720p':
+      return 1280;
+    case '2k':
+      return 2560;
+    case '4k':
+      return 3840;
+    default:
+      return 1920; // '1080p'
+  }
 }
 
-async function invokeTauri<T>(cmd: string, args: Record<string, unknown>): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, args);
-}
-
-async function invokeTauriRaw<T>(
-  cmd: string,
-  body: Uint8Array | ArrayBuffer | undefined,
-  headers: Record<string, string>
-): Promise<T> {
-  const { invoke } = await import('@tauri-apps/api/core');
-  return invoke<T>(cmd, body, { headers });
+export function formatTimelapseBytes(bytes: number): string {
+  const safe = Math.max(0, Number(bytes) || 0);
+  if (safe < 1024) return `${safe} B`;
+  if (safe < 1024 * 1024) return `${(safe / 1024).toFixed(1)} KB`;
+  if (safe < 1024 * 1024 * 1024) return `${(safe / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(safe / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
 
 function packFrameIndices(indices: number[]): Uint8Array {
@@ -118,17 +192,6 @@ export function packTimelapseFrameBatch(
   return out;
 }
 
-function toArrayBuffer(raw: ArrayBuffer | Uint8Array | number[]): ArrayBuffer {
-  if (raw instanceof ArrayBuffer) return raw;
-  if (raw instanceof Uint8Array) {
-    if (raw.buffer instanceof ArrayBuffer && raw.byteOffset === 0 && raw.byteLength === raw.buffer.byteLength) {
-      return raw.buffer;
-    }
-    return raw.slice().buffer;
-  }
-  return new Uint8Array(raw).buffer;
-}
-
 async function blobToUint8Array(blob: Blob): Promise<Uint8Array> {
   const buf = await blob.arrayBuffer();
   return new Uint8Array(buf);
@@ -143,7 +206,14 @@ export function computeTimelapseDimensions(
   aspectRatio: TimelapseAspectRatio,
   resolution: TimelapseResolution
 ): { width: number; height: number } {
-  const targetShort = resolution === '1080p' ? 1080 : 720;
+  const targetShort =
+    resolution === '4k'
+      ? 2160
+      : resolution === '2k'
+        ? 1440
+        : resolution === '1080p'
+          ? 1080
+          : 720;
   const toEven = (n: number) => Math.max(2, Math.round(n / 2) * 2);
 
   if (aspectRatio === '16:9') {
@@ -160,11 +230,23 @@ export function computeTimelapseDimensions(
     const s = toEven(targetShort);
     return { width: s, height: s };
   }
+  if (aspectRatio === '4:5') {
+    const w = toEven(targetShort);
+    const h = toEven((w * 5) / 4);
+    return { width: w, height: h };
+  }
 
-  // Original aspect ratio fitted inside targetShort on the shorter/bounded side
+  // Original aspect ratio fitted cleanly within longest-edge budget
   const safeW = Math.max(1, srcWidth);
   const safeH = Math.max(1, srcHeight);
-  const maxDim = resolution === '1080p' ? 1920 : 1280;
+  const maxDim =
+    resolution === '4k'
+      ? 3840
+      : resolution === '2k'
+        ? 2560
+        : resolution === '1080p'
+          ? 1920
+          : 1280;
   const scale = Math.min(1, maxDim / Math.max(safeW, safeH));
   return {
     width: toEven(safeW * scale),
@@ -173,19 +255,44 @@ export function computeTimelapseDimensions(
 }
 
 /**
- * Maps captured frames onto output timeline frame indices for the selected duration preset.
+ * Computes target output video duration in seconds for a duration preset.
+ */
+export function resolveTimelapseTargetSeconds(
+  totalCapturedFrames: number,
+  duration: TimelapseDurationPreset,
+  fps = 30,
+  customDurationSec = 30
+): number {
+  if (totalCapturedFrames <= 0) return 0;
+  const safeFps = Math.max(1, Math.min(60, fps));
+  if (duration === 'full') {
+    const repeat = totalCapturedFrames < safeFps * 5 ? 2 : 1;
+    return (totalCapturedFrames * repeat) / safeFps;
+  }
+  if (duration === 'custom') {
+    return Math.max(2, Math.min(600, Number(customDurationSec) || 30));
+  }
+  if (duration === '15s') return 15;
+  if (duration === '30s') return 30;
+  if (duration === '60s') return 60;
+  if (duration === '120s') return 120;
+  return 30;
+}
+
+/**
+ * Maps captured frames onto output timeline frame indices for the selected duration preset and FPS.
  */
 export function sampleTimelapseFrameIndices(
   totalCapturedFrames: number,
   duration: TimelapseDurationPreset,
-  fps = 30
+  fps = 30,
+  customDurationSec = 30
 ): number[] {
   if (totalCapturedFrames <= 0) return [];
   if (totalCapturedFrames === 1) return [0];
 
   const safeFps = Math.max(1, Math.min(60, fps));
   if (duration === 'full') {
-    // Play each captured frame smoothly (at ~10-15 steps/sec -> 2 video frames per capture if short)
     const out: number[] = [];
     const repeat = totalCapturedFrames < safeFps * 5 ? 2 : 1;
     for (let i = 0; i < totalCapturedFrames; i++) {
@@ -194,7 +301,12 @@ export function sampleTimelapseFrameIndices(
     return out;
   }
 
-  const seconds = duration === '15s' ? 15 : duration === '30s' ? 30 : 60;
+  const seconds = resolveTimelapseTargetSeconds(
+    totalCapturedFrames,
+    duration,
+    safeFps,
+    customDurationSec
+  );
   const targetOutFrames = Math.max(1, Math.round(seconds * safeFps));
   const indices: number[] = [];
   for (let i = 0; i < targetOutFrames; i++) {
@@ -208,15 +320,103 @@ export function sampleTimelapseFrameIndices(
   return indices;
 }
 
+/**
+ * Computes recommended MediaRecorder video bitrate from resolution, FPS, and quality preset.
+ */
+export function computeMediaRecorderBitrate(
+  resolution: TimelapseResolution,
+  fps: number,
+  quality: TimelapseQualityPreset = 'high'
+): number {
+  const baseByRes =
+    resolution === '4k'
+      ? 18_000_000
+      : resolution === '2k'
+        ? 10_000_000
+        : resolution === '1080p'
+          ? 6_000_000
+          : 3_500_000;
+  const fpsFactor = fps >= 50 ? 1.45 : fps <= 24 ? 0.85 : 1.0;
+  const qualityFactor =
+    quality === 'standard'
+      ? 0.6
+      : quality === 'ultra'
+        ? 1.65
+        : quality === 'lossless'
+          ? 2.4
+          : 1.0;
+  return Math.round(baseByRes * fpsFactor * qualityFactor);
+}
+
+function buildVisualSignature(
+  captureArea: TimelapseCaptureArea,
+  layers: LayerItem[],
+  dimensions: CanvasDimensions,
+  tileGrid: SparseTileGrid,
+  liveCtx?: TimelapseLiveCaptureContext
+): string {
+  const contentVer =
+    typeof tileGrid.getContentVersion === 'function' ? tileGrid.getContentVersion() : 0;
+  const gridEpoch = typeof tileGrid.getGridEpoch === 'function' ? tileGrid.getGridEpoch() : 0;
+  let layerSig = '';
+  for (let i = 0; i < layers.length; i++) {
+    const l = layers[i];
+    layerSig += `${l.id}:${l.visible ? 1 : 0}:${l.opacity}:${l.blendMode}:${l.clipped ? 1 : 0}:${l.parentId ?? ''}:${l.maskVersion ?? 0};`;
+  }
+  let viewSig = '';
+  if (captureArea === 'canvas-view' && liveCtx?.camera) {
+    const c = liveCtx.camera;
+    const vw = liveCtx.viewportElement?.clientWidth ?? 0;
+    const vh = liveCtx.viewportElement?.clientHeight ?? 0;
+    viewSig = `|cv:${vw}x${vh}:${Math.round(c.pan.x)},${Math.round(c.pan.y)},${c.zoom.toFixed(3)},${Math.round(c.rotation)},${c.flipX ? 1 : 0},${c.flipY ? 1 : 0}:${liveCtx.valueCheckEnabled ? 1 : 0}`;
+  } else if (captureArea === 'app-window') {
+    const ww = typeof window !== 'undefined' ? window.innerWidth : 0;
+    const wh = typeof window !== 'undefined' ? window.innerHeight : 0;
+    viewSig = `|aw:${ww}x${wh}:${Date.now() >> 8}`;
+  }
+  return `${captureArea}|${dimensions.width}x${dimensions.height}|${gridEpoch}:${contentVer}|${layerSig}${viewSig}`;
+}
+
+function scheduleIdleYield(timeoutMs = 180): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const g = globalThis as unknown as {
+      requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
+    };
+    if (typeof g.requestIdleCallback === 'function') {
+      g.requestIdleCallback(() => resolve(), { timeout: timeoutMs });
+    } else {
+      setTimeout(resolve, 0);
+    }
+  });
+}
+
+interface TrailingCaptureArgs {
+  layers: LayerItem[];
+  dimensions: CanvasDimensions;
+  tileGrid: SparseTileGrid;
+  liveCtx?: TimelapseLiveCaptureContext;
+}
+
 interface InternalSession {
   documentId: string;
+  recordingId: string;
+  documentName: string;
   enabled: boolean;
+  captureArea: TimelapseCaptureArea;
+  captureResolution: TimelapseCaptureResolution;
   frames: TimelapseFrameEntry[];
   nextIndex: number;
   lastCaptureAt: number;
+  lastCaptureSig: string | null;
   pendingCapture: boolean;
   pendingCapturePromise: Promise<boolean> | null;
+  trailingTimer: ReturnType<typeof setTimeout> | null;
+  pendingTrailingArgs: TrailingCaptureArgs | null;
+  writeQueue: Promise<void>;
   memoryBytes: number;
+  storageBytes: number;
+  createdAt: number;
+  updatedAt: number;
   generation: number;
 }
 
@@ -225,36 +425,84 @@ export class TimelapseRecorderManager {
   private captureCanvas: HTMLCanvasElement | null = null;
   private listeners = new Set<() => void>();
   private minIntervalMs: number;
-  private maxCaptureDim: number;
+  private defaultCaptureResolution: TimelapseCaptureResolution;
   private maxRamBytes: number;
 
   constructor(options?: {
     minIntervalMs?: number;
     maxCaptureDim?: number;
+    captureResolution?: TimelapseCaptureResolution;
     maxRamBytes?: number;
   }) {
     this.minIntervalMs = options?.minIntervalMs ?? DEFAULT_MIN_INTERVAL_MS;
-    this.maxCaptureDim = options?.maxCaptureDim ?? DEFAULT_MAX_CAPTURE_DIM;
     this.maxRamBytes = options?.maxRamBytes ?? DEFAULT_MAX_RAM_BYTES;
+    if (options?.captureResolution) {
+      this.defaultCaptureResolution = options.captureResolution;
+    } else if (options?.maxCaptureDim) {
+      this.defaultCaptureResolution =
+        options.maxCaptureDim >= 3200
+          ? '4k'
+          : options.maxCaptureDim >= 2200
+            ? '2k'
+            : options.maxCaptureDim <= 1280
+              ? '720p'
+              : '1080p';
+    } else {
+      this.defaultCaptureResolution = '1080p';
+    }
   }
 
-  private getOrCreate(documentId: string): InternalSession {
+  private getOrCreate(documentId: string, recordingIdOverride?: string): InternalSession {
     let sess = this.sessions.get(documentId);
     if (!sess) {
+      const now = Date.now();
       sess = {
         documentId,
+        recordingId: recordingIdOverride || generateRecordingId(),
+        documentName: 'Untitled',
         enabled: false,
+        captureArea: 'artwork',
+        captureResolution: this.defaultCaptureResolution,
         frames: [],
         nextIndex: 0,
         lastCaptureAt: 0,
+        lastCaptureSig: null,
         pendingCapture: false,
         pendingCapturePromise: null,
+        trailingTimer: null,
+        pendingTrailingArgs: null,
+        writeQueue: Promise.resolve(),
         memoryBytes: 0,
+        storageBytes: 0,
+        createdAt: now,
+        updatedAt: now,
         generation: 0,
       };
       this.sessions.set(documentId, sess);
     }
     return sess;
+  }
+
+  private buildPersistentMeta(sess: InternalSession): PersistentTimelapseMeta {
+    return {
+      recordingId: sess.recordingId,
+      documentName: sess.documentName || 'Untitled',
+      enabled: sess.enabled,
+      captureArea: sess.captureArea,
+      captureResolution: sess.captureResolution,
+      nextIndex: sess.nextIndex,
+      createdAt: sess.createdAt,
+      updatedAt: sess.updatedAt,
+    };
+  }
+
+  private enqueueMetaPersist(sess: InternalSession): void {
+    if (!sess.enabled && sess.frames.length === 0) return;
+    const meta = this.buildPersistentMeta(sess);
+    sess.writeQueue = sess.writeQueue
+      .then(() => persistSessionMeta(meta))
+      .then(() => {})
+      .catch(() => {});
   }
 
   public subscribe(listener: () => void): () => void {
@@ -271,47 +519,140 @@ export class TimelapseRecorderManager {
     return this.sessions.get(documentId)?.enabled ?? false;
   }
 
-  public setRecording(documentId: string, enabled: boolean): void {
+  public getRecordingId(documentId: string | null): string | null {
+    if (!documentId) return null;
+    const sess = this.sessions.get(documentId);
+    if (!sess || (!sess.enabled && sess.frames.length === 0)) return null;
+    return sess.recordingId;
+  }
+
+  public setDocumentName(documentId: string, name: string): void {
+    const sess = this.sessions.get(documentId);
+    if (!sess) return;
+    const clean = (name || 'Untitled').replace(/\*+$/, '').trim() || 'Untitled';
+    if (sess.documentName === clean) return;
+    sess.documentName = clean;
+    sess.updatedAt = Date.now();
+    this.enqueueMetaPersist(sess);
+  }
+
+  public linkDocumentSave(
+    documentId: string | null,
+    opts: { documentName?: string; sourcePath?: string | null }
+  ): void {
+    if (!documentId) return;
+    const sess = this.sessions.get(documentId);
+    if (!sess || (!sess.enabled && sess.frames.length === 0)) return;
+    if (opts.documentName) {
+      sess.documentName = opts.documentName.replace(/\*+$/, '').trim() || sess.documentName;
+      sess.updatedAt = Date.now();
+      this.enqueueMetaPersist(sess);
+    }
+    saveDocumentRecordingLink({
+      recordingId: sess.recordingId,
+      docId: documentId,
+      sourcePath: opts.sourcePath,
+    });
+  }
+
+  public setRecording(documentId: string, enabled: boolean, documentName?: string): void {
     const sess = this.getOrCreate(documentId);
+    if (documentName) {
+      sess.documentName = documentName.replace(/\*+$/, '').trim() || sess.documentName;
+    }
     if (sess.enabled === enabled) return;
     sess.enabled = enabled;
+    sess.updatedAt = Date.now();
+    if (!enabled && sess.trailingTimer !== null) {
+      clearTimeout(sess.trailingTimer);
+      sess.trailingTimer = null;
+      sess.pendingTrailingArgs = null;
+    }
+    if (enabled || sess.frames.length > 0) {
+      saveDocumentRecordingLink({ recordingId: sess.recordingId, docId: documentId });
+      this.enqueueMetaPersist(sess);
+    }
     this.notify();
   }
 
-  public toggleRecording(documentId: string): boolean {
+  public toggleRecording(documentId: string, documentName?: string): boolean {
     const sess = this.getOrCreate(documentId);
-    sess.enabled = !sess.enabled;
+    const next = !sess.enabled;
+    this.setRecording(documentId, next, documentName);
+    return next;
+  }
+
+  public setCaptureArea(documentId: string, captureArea: TimelapseCaptureArea): void {
+    const sess = this.getOrCreate(documentId);
+    if (sess.captureArea === captureArea) return;
+    sess.captureArea = captureArea;
+    sess.lastCaptureSig = null;
+    sess.updatedAt = Date.now();
+    this.enqueueMetaPersist(sess);
     this.notify();
-    return sess.enabled;
+  }
+
+  public setCaptureResolution(
+    documentId: string,
+    captureResolution: TimelapseCaptureResolution
+  ): void {
+    const sess = this.getOrCreate(documentId);
+    if (sess.captureResolution === captureResolution) return;
+    sess.captureResolution = captureResolution;
+    sess.lastCaptureSig = null;
+    sess.updatedAt = Date.now();
+    this.enqueueMetaPersist(sess);
+    this.notify();
   }
 
   public getStats(documentId: string | null): TimelapseSessionStats {
+    const backend: 'disk' | 'indexeddb' | 'memory' = isTauriRuntime()
+      ? 'disk'
+      : isIndexedDbAvailable()
+        ? 'indexeddb'
+        : 'memory';
+
     if (!documentId) {
       return {
         documentId: '',
+        recordingId: null,
         enabled: false,
         frameCount: 0,
         memoryBytes: 0,
         diskFrames: 0,
+        storageBytes: 0,
+        captureArea: 'artwork',
+        captureResolution: this.defaultCaptureResolution,
+        storageBackend: backend,
       };
     }
     const sess = this.sessions.get(documentId);
     if (!sess) {
       return {
         documentId,
+        recordingId: null,
         enabled: false,
         frameCount: 0,
         memoryBytes: 0,
         diskFrames: 0,
+        storageBytes: 0,
+        captureArea: 'artwork',
+        captureResolution: this.defaultCaptureResolution,
+        storageBackend: backend,
       };
     }
     const diskFrames = sess.frames.filter((f) => f.offloadedToDisk).length;
     return {
       documentId,
+      recordingId: sess.enabled || sess.frames.length > 0 ? sess.recordingId : null,
       enabled: sess.enabled,
       frameCount: sess.frames.length,
       memoryBytes: sess.memoryBytes,
       diskFrames,
+      storageBytes: sess.storageBytes,
+      captureArea: sess.captureArea,
+      captureResolution: sess.captureResolution,
+      storageBackend: backend,
     };
   }
 
@@ -321,54 +662,466 @@ export class TimelapseRecorderManager {
 
   public async waitForPendingCapture(documentId: string): Promise<void> {
     const sess = this.sessions.get(documentId);
-    if (sess?.pendingCapturePromise) {
+    if (!sess) return;
+    if (sess.trailingTimer !== null) {
+      clearTimeout(sess.trailingTimer);
+      sess.trailingTimer = null;
+      sess.pendingTrailingArgs = null;
+    }
+    if (sess.pendingCapturePromise) {
       await sess.pendingCapturePromise.catch(() => {});
     }
+    await sess.writeQueue.catch(() => {});
   }
 
+  /**
+   * Explicitly deletes all recorded frames for this document from memory AND persistent storage.
+   */
   public async clearSession(documentId: string): Promise<void> {
     const sess = this.sessions.get(documentId);
+    const recordingId = sess?.recordingId;
     if (sess) {
       sess.generation++;
+      if (sess.trailingTimer !== null) {
+        clearTimeout(sess.trailingTimer);
+        sess.trailingTimer = null;
+        sess.pendingTrailingArgs = null;
+      }
       const inFlight = sess.pendingCapturePromise;
       if (inFlight) {
         await inFlight.catch(() => {});
       }
+      await sess.writeQueue.catch(() => {});
       sess.frames = [];
       sess.nextIndex = 0;
       sess.memoryBytes = 0;
+      sess.storageBytes = 0;
       sess.lastCaptureAt = 0;
+      sess.lastCaptureSig = null;
+      sess.updatedAt = Date.now();
     }
-    if (isTauriRuntime()) {
-      await invokeTauri('timelapse_clear', { sessionId: documentId }).catch(() => {});
+    if (recordingId) {
+      await deletePersistedRecording(recordingId);
+    }
+    if (sess && sess.enabled) {
+      // Keep fresh metadata if recording remains armed
+      this.enqueueMetaPersist(sess);
     }
     this.notify();
   }
 
   /**
-   * Completely removes a document's time-lapse session from memory and scratch disk
-   * (called when closing a document tab or exiting the application).
+   * Detaches a document's time-lapse session from RAM on tab close or app exit while
+   * PRESERVING all recorded keyframes and metadata in external persistent storage so
+   * recording seamlessly continues after app restart or document reopen.
+   */
+  public async detachSession(documentId: string): Promise<void> {
+    const sess = this.sessions.get(documentId);
+    if (!sess) return;
+    if (sess.trailingTimer !== null) {
+      clearTimeout(sess.trailingTimer);
+      sess.trailingTimer = null;
+      sess.pendingTrailingArgs = null;
+    }
+    const inFlight = sess.pendingCapturePromise;
+    if (inFlight) {
+      await inFlight.catch(() => {});
+    }
+    if (sess.enabled || sess.frames.length > 0) {
+      this.enqueueMetaPersist(sess);
+      await sess.writeQueue.catch(() => {});
+    }
+    sess.generation++;
+    this.sessions.delete(documentId);
+    this.notify();
+  }
+
+  /**
+   * Permanently removes a session from memory AND deletes its persistent recording from storage
+   * (used when explicitly discarding a crashed unsaved session or wiping data).
    */
   public async removeSession(documentId: string): Promise<void> {
     const sess = this.sessions.get(documentId);
+    const recordingId = sess?.recordingId ?? documentId;
     if (sess) {
       sess.generation++;
+      if (sess.trailingTimer !== null) {
+        clearTimeout(sess.trailingTimer);
+        sess.trailingTimer = null;
+        sess.pendingTrailingArgs = null;
+      }
       const inFlight = sess.pendingCapturePromise;
       this.sessions.delete(documentId);
       if (inFlight) {
         await inFlight.catch(() => {});
       }
+      await sess.writeQueue.catch(() => {});
     }
-    if (isTauriRuntime()) {
-      await invokeTauri('timelapse_clear', { sessionId: documentId }).catch(() => {});
-    }
+    await deletePersistedRecording(recordingId);
     this.notify();
   }
 
   /**
-   * Restores a time-lapse session from a `.ink` archive's metadata and embedded keyframes.
-   * Offloads frames to Tauri scratch disk in binary batches when available, or holds Blobs in RAM
-   * in browser mode, and automatically resumes recording if `metadata.enabled` was true.
+   * Lists all time-lapse recordings stored persistently in local app storage / IndexedDB.
+   */
+  public async listStoredRecordings(): Promise<StoredRecordingSummary[]> {
+    return listPersistedRecordings();
+  }
+
+  /**
+   * Deletes an arbitrary stored recording by `recordingId` (detaching if currently active).
+   */
+  public async deleteStoredRecording(recordingId: string): Promise<void> {
+    for (const [docId, sess] of this.sessions.entries()) {
+      if (sess.recordingId === recordingId) {
+        await this.clearSession(docId);
+        return;
+      }
+    }
+    await deletePersistedRecording(recordingId);
+    this.notify();
+  }
+
+  /**
+   * Attaches an existing persisted local recording (e.g. from the Local Recordings drawer)
+   * onto `documentId` so the artist can preview, export, or continue recording on it.
+   */
+  public async attachExistingRecording(
+    documentId: string,
+    recordingId: string,
+    documentName?: string
+  ): Promise<{ enabled: boolean; frameCount: number }> {
+    return this.attachOrRestoreSession(documentId, {
+      documentName,
+      fallbackRecordingId: recordingId,
+    });
+  }
+
+  /**
+   * Restores or reconnects a document's time-lapse session from external persistent storage
+   * (by `.ink` `recordingId`, saved path/recent-doc link, or crash-recovery ID), migrating
+   * any legacy embedded `.ink` frames automatically into external storage.
+   */
+  public async attachOrRestoreSession(
+    documentId: string,
+    options: AttachOrRestoreOptions
+  ): Promise<{ enabled: boolean; frameCount: number }> {
+    const existing = this.sessions.get(documentId);
+    const nextGen = (existing?.generation ?? 0) + 1;
+    if (existing) {
+      existing.generation = nextGen;
+      if (existing.trailingTimer !== null) {
+        clearTimeout(existing.trailingTimer);
+        existing.trailingTimer = null;
+        existing.pendingTrailingArgs = null;
+      }
+      if (existing.pendingCapturePromise) {
+        await existing.pendingCapturePromise.catch(() => {});
+      }
+      await existing.writeQueue.catch(() => {});
+    }
+
+    const meta = options.metadata ?? null;
+    const validLegacyFrames = Array.isArray(options.legacyFrames)
+      ? options.legacyFrames
+          .filter((f) => f && f.bytes && f.bytes.byteLength > 0)
+          .slice()
+          .sort((a, b) => a.index - b.index)
+      : [];
+
+    const linkedId = lookupLinkedRecordingId({
+      docId: options.linkedDocId ?? documentId,
+      sourcePath: options.sourcePath,
+    });
+
+    const candidateRecordingId =
+      meta?.recordingId ||
+      options.fallbackRecordingId ||
+      linkedId ||
+      null;
+
+    // 1. Try loading from external persistent storage (Tauri disk / Browser IndexedDB)
+    let persisted = candidateRecordingId
+      ? await loadPersistedSession(candidateRecordingId)
+      : null;
+
+    // Also try fallbackRecordingId if different from meta.recordingId and primary was empty
+    if (
+      (!persisted || (!persisted.meta && persisted.frames.length === 0)) &&
+      options.fallbackRecordingId &&
+      options.fallbackRecordingId !== candidateRecordingId
+    ) {
+      const alt = await loadPersistedSession(options.fallbackRecordingId);
+      if (alt && (alt.meta || alt.frames.length > 0)) {
+        persisted = alt;
+      }
+    }
+
+    const hasPersisted = Boolean(persisted && (persisted.meta || persisted.frames.length > 0));
+    const hasLegacy = validLegacyFrames.length > 0;
+    const desiredEnabled = Boolean(meta?.enabled ?? persisted?.meta?.enabled ?? false);
+
+    if (!hasPersisted && !hasLegacy && !desiredEnabled) {
+      this.sessions.delete(documentId);
+      this.notify();
+      return { enabled: false, frameCount: 0 };
+    }
+
+    const resolvedRecordingId =
+      persisted?.meta?.recordingId ||
+      candidateRecordingId ||
+      generateRecordingId();
+
+    const now = Date.now();
+    const cleanDocName =
+      (options.documentName || persisted?.meta?.documentName || 'Untitled')
+        .replace(/\*+$/, '')
+        .trim() || 'Untitled';
+
+    const captureArea: TimelapseCaptureArea =
+      meta?.captureArea ?? persisted?.meta?.captureArea ?? 'artwork';
+    const captureResolution: TimelapseCaptureResolution =
+      meta?.captureResolution ?? persisted?.meta?.captureResolution ?? this.defaultCaptureResolution;
+
+    const sess: InternalSession = {
+      documentId,
+      recordingId: resolvedRecordingId,
+      documentName: cleanDocName,
+      enabled: desiredEnabled,
+      captureArea,
+      captureResolution,
+      frames: [],
+      nextIndex: 0,
+      lastCaptureAt: 0,
+      lastCaptureSig: null,
+      pendingCapture: false,
+      pendingCapturePromise: null,
+      trailingTimer: null,
+      pendingTrailingArgs: null,
+      writeQueue: Promise.resolve(),
+      memoryBytes: 0,
+      storageBytes: 0,
+      createdAt: persisted?.meta?.createdAt || now,
+      updatedAt: now,
+      generation: nextGen,
+    };
+    this.sessions.set(documentId, sess);
+
+    const fallbackW = Math.max(2, Math.round(options.fallbackDims?.width || 1080));
+    const fallbackH = Math.max(2, Math.round(options.fallbackDims?.height || 1080));
+
+    // 2. Populate frame index from external persistent storage (0 RAM used for image bytes!)
+    if (persisted && persisted.frames.length > 0) {
+      const metaFramesByIndex = new Map<number, InkTimelapseFrameMetadata>();
+      if (Array.isArray(meta?.frames)) {
+        for (const fm of meta.frames) {
+          if (fm && Number.isSafeInteger(fm.index) && fm.index >= 0) {
+            metaFramesByIndex.set(fm.index, fm);
+          }
+        }
+      }
+      let maxIdx = -1;
+      let totalBytes = 0;
+      for (const pf of persisted.frames) {
+        const fallbackFm = metaFramesByIndex.get(pf.index);
+        const bytes = pf.bytes || fallbackFm?.bytes || 0;
+        totalBytes += bytes;
+        sess.frames.push({
+          id: `tl-${resolvedRecordingId}-${pf.index}`,
+          index: pf.index,
+          timestamp: pf.timestamp || fallbackFm?.timestamp || 0,
+          width: pf.width || fallbackFm?.width || fallbackW,
+          height: pf.height || fallbackFm?.height || fallbackH,
+          mimeType: pf.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/webp',
+          bytes,
+          offloadedToDisk: true,
+          captureArea: pf.captureArea,
+        });
+        if (pf.index > maxIdx) maxIdx = pf.index;
+      }
+      sess.storageBytes = persisted.totalBytes || totalBytes;
+      sess.nextIndex = Math.max(
+        maxIdx + 1,
+        persisted.meta?.nextIndex ?? 0,
+        meta?.nextIndex ?? 0
+      );
+      options.onProgress?.(sess.frames.length, sess.frames.length);
+    } else if (hasLegacy) {
+      // 3. Migrate legacy embedded `.ink` frames into external persistent storage seamlessly
+      await this.migrateFramesIntoPersistentStorage(
+        sess,
+        nextGen,
+        validLegacyFrames,
+        options.onProgress
+      );
+      if (this.sessions.get(documentId) !== sess || sess.generation !== nextGen) {
+        return { enabled: false, frameCount: 0 };
+      }
+    } else {
+      sess.nextIndex = Math.max(persisted?.meta?.nextIndex ?? 0, meta?.nextIndex ?? 0);
+    }
+
+    saveDocumentRecordingLink({
+      recordingId: resolvedRecordingId,
+      docId: documentId,
+      sourcePath: options.sourcePath,
+    });
+    if (options.linkedDocId && options.linkedDocId !== documentId) {
+      saveDocumentRecordingLink({
+        recordingId: resolvedRecordingId,
+        docId: options.linkedDocId,
+      });
+    }
+    this.enqueueMetaPersist(sess);
+
+    this.notify();
+    return { enabled: sess.enabled, frameCount: sess.frames.length };
+  }
+
+  private async migrateFramesIntoPersistentStorage(
+    sess: InternalSession,
+    expectedGen: number,
+    validFrames: InkTimelapseFrameData[],
+    onProgress?: (done: number, total: number) => void
+  ): Promise<void> {
+    const total = validFrames.length;
+    const normalized = validFrames.map((f, seqIdx) => {
+      const mimeType: 'image/webp' | 'image/jpeg' =
+        f.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+      const ext: 'webp' | 'jpg' = mimeType === 'image/jpeg' ? 'jpg' : 'webp';
+      return {
+        index: seqIdx,
+        timestamp: Number.isFinite(f.timestamp) ? f.timestamp : 0,
+        width: Math.max(2, Math.round(f.width) || 2),
+        height: Math.max(2, Math.round(f.height) || 2),
+        mimeType,
+        ext,
+        bytes: f.bytes,
+        captureArea: f.captureArea,
+      };
+    });
+
+    if (isTauriRuntime()) {
+      let cursor = 0;
+      while (cursor < total) {
+        if (this.sessions.get(sess.documentId) !== sess || sess.generation !== expectedGen) {
+          return;
+        }
+        const batch: typeof normalized = [];
+        let batchBytes = 0;
+        while (
+          cursor < total &&
+          batch.length < TAURI_BATCH_MAX_FRAMES &&
+          (batch.length === 0 ||
+            batchBytes + normalized[cursor].bytes.byteLength <= TAURI_BATCH_MAX_BYTES)
+        ) {
+          batch.push(normalized[cursor]);
+          batchBytes += normalized[cursor].bytes.byteLength;
+          cursor++;
+        }
+
+        let batchOffloaded = false;
+        try {
+          const packed = packTimelapseFrameBatch(
+            batch.map((b) => ({ index: b.index, ext: b.ext, bytes: b.bytes }))
+          );
+          await invokeTauriRaw<number>('timelapse_write_frames_batch', packed, {
+            'x-session-id': encodeURIComponent(sess.recordingId),
+          });
+          batchOffloaded = true;
+        } catch {
+          batchOffloaded = false;
+        }
+
+        if (this.sessions.get(sess.documentId) !== sess || sess.generation !== expectedGen) {
+          return;
+        }
+
+        for (const item of batch) {
+          let offloaded = batchOffloaded;
+          if (!offloaded) {
+            offloaded = await persistSingleFrame(
+              sess.recordingId,
+              {
+                index: item.index,
+                timestamp: item.timestamp,
+                width: item.width,
+                height: item.height,
+                mimeType: item.mimeType,
+                bytes: item.bytes.byteLength,
+                captureArea: item.captureArea,
+              },
+              item.bytes,
+              this.buildPersistentMeta(sess)
+            );
+          }
+          const blob = offloaded
+            ? undefined
+            : new Blob([item.bytes as BlobPart], { type: item.mimeType });
+          if (blob) sess.memoryBytes += blob.size;
+          sess.storageBytes += item.bytes.byteLength;
+          sess.frames.push({
+            id: `tl-${sess.recordingId}-${item.index}`,
+            index: item.index,
+            timestamp: item.timestamp,
+            width: item.width,
+            height: item.height,
+            mimeType: item.mimeType,
+            bytes: item.bytes.byteLength,
+            offloadedToDisk: offloaded,
+            captureArea: item.captureArea,
+            blob,
+          });
+        }
+        onProgress?.(cursor, total);
+      }
+    } else {
+      for (let i = 0; i < total; i++) {
+        if (this.sessions.get(sess.documentId) !== sess || sess.generation !== expectedGen) {
+          return;
+        }
+        const item = normalized[i];
+        const record: PersistentFrameRecord = {
+          index: item.index,
+          timestamp: item.timestamp,
+          width: item.width,
+          height: item.height,
+          mimeType: item.mimeType,
+          bytes: item.bytes.byteLength,
+          captureArea: item.captureArea,
+        };
+        const persisted = await persistSingleFrame(
+          sess.recordingId,
+          record,
+          item.bytes,
+          this.buildPersistentMeta(sess)
+        );
+        const blob = persisted
+          ? undefined
+          : new Blob([item.bytes as BlobPart], { type: item.mimeType });
+        if (blob) sess.memoryBytes += blob.size;
+        sess.storageBytes += item.bytes.byteLength;
+        sess.frames.push({
+          id: `tl-${sess.recordingId}-${item.index}`,
+          index: item.index,
+          timestamp: item.timestamp,
+          width: item.width,
+          height: item.height,
+          mimeType: item.mimeType,
+          bytes: item.bytes.byteLength,
+          offloadedToDisk: persisted,
+          captureArea: item.captureArea,
+          blob,
+        });
+        onProgress?.(i + 1, total);
+      }
+    }
+
+    sess.nextIndex = sess.frames.length;
+  }
+
+  /**
+   * Backward-compatible restore alias that delegates to `attachOrRestoreSession`.
    */
   public async restoreSession(
     documentId: string,
@@ -376,164 +1129,16 @@ export class TimelapseRecorderManager {
     frames?: InkTimelapseFrameData[] | null,
     onProgress?: (done: number, total: number) => void
   ): Promise<{ enabled: boolean; frameCount: number }> {
-    const existing = this.sessions.get(documentId);
-    const nextGen = (existing?.generation ?? 0) + 1;
-    if (existing) {
-      existing.generation = nextGen;
-      if (existing.pendingCapturePromise) {
-        await existing.pendingCapturePromise.catch(() => {});
-      }
-    }
-
-    if (isTauriRuntime()) {
-      await invokeTauri('timelapse_clear', { sessionId: documentId }).catch(() => {});
-    }
-
-    const validFrames = Array.isArray(frames)
-      ? frames
-          .filter((f) => f && f.bytes && f.bytes.byteLength > 0)
-          .slice()
-          .sort((a, b) => a.index - b.index)
-      : [];
-
-    const enabled = Boolean(metadata?.enabled);
-    if (!enabled && validFrames.length === 0) {
-      this.sessions.delete(documentId);
-      this.notify();
-      return { enabled: false, frameCount: 0 };
-    }
-
-    const sess: InternalSession = {
-      documentId,
-      enabled,
-      frames: [],
-      nextIndex: 0,
-      lastCaptureAt: 0,
-      pendingCapture: false,
-      pendingCapturePromise: null,
-      memoryBytes: 0,
-      generation: nextGen,
-    };
-    this.sessions.set(documentId, sess);
-
-    const total = validFrames.length;
-    if (total > 0) {
-      const normalized = validFrames.map((f, seqIdx) => {
-        const mimeType: 'image/webp' | 'image/jpeg' =
-          f.mimeType === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
-        const ext: 'webp' | 'jpg' = mimeType === 'image/jpeg' ? 'jpg' : 'webp';
-        return {
-          index: seqIdx,
-          timestamp: Number.isFinite(f.timestamp) ? f.timestamp : 0,
-          width: Math.max(2, Math.round(f.width) || 2),
-          height: Math.max(2, Math.round(f.height) || 2),
-          mimeType,
-          ext,
-          bytes: f.bytes,
-        };
-      });
-
-      if (isTauriRuntime()) {
-        let cursor = 0;
-        while (cursor < total) {
-          if (this.sessions.get(documentId) !== sess || sess.generation !== nextGen) {
-            return { enabled: false, frameCount: 0 };
-          }
-          const batch: typeof normalized = [];
-          let batchBytes = 0;
-          while (
-            cursor < total &&
-            batch.length < TAURI_BATCH_MAX_FRAMES &&
-            (batch.length === 0 || batchBytes + normalized[cursor].bytes.byteLength <= TAURI_BATCH_MAX_BYTES)
-          ) {
-            batch.push(normalized[cursor]);
-            batchBytes += normalized[cursor].bytes.byteLength;
-            cursor++;
-          }
-
-          let batchOffloaded = false;
-          try {
-            const packed = packTimelapseFrameBatch(
-              batch.map((b) => ({ index: b.index, ext: b.ext, bytes: b.bytes }))
-            );
-            await invokeTauriRaw<number>('timelapse_write_frames_batch', packed, {
-              'x-session-id': encodeURIComponent(documentId),
-            });
-            batchOffloaded = true;
-          } catch {
-            // Fallback to individual frame writes (e.g. partial mocks or older backend)
-            batchOffloaded = false;
-          }
-
-          if (this.sessions.get(documentId) !== sess || sess.generation !== nextGen) {
-            return { enabled: false, frameCount: 0 };
-          }
-
-          for (const item of batch) {
-            let offloaded = batchOffloaded;
-            if (!offloaded) {
-              try {
-                await invokeTauriRaw('timelapse_write_frame', item.bytes, {
-                  'x-session-id': encodeURIComponent(documentId),
-                  'x-frame-index': String(item.index),
-                  'x-ext': item.ext,
-                });
-                offloaded = true;
-              } catch {
-                offloaded = false;
-              }
-            }
-            const blob = offloaded
-              ? undefined
-              : new Blob([item.bytes as BlobPart], { type: item.mimeType });
-            if (blob) {
-              sess.memoryBytes += blob.size;
-            }
-            sess.frames.push({
-              id: `tl-${documentId}-${item.index}`,
-              index: item.index,
-              timestamp: item.timestamp,
-              width: item.width,
-              height: item.height,
-              mimeType: item.mimeType,
-              bytes: item.bytes.byteLength,
-              offloadedToDisk: offloaded,
-              blob,
-            });
-          }
-
-          onProgress?.(cursor, total);
-        }
-      } else {
-        for (let i = 0; i < total; i++) {
-          const item = normalized[i];
-          const blob = new Blob([item.bytes as BlobPart], { type: item.mimeType });
-          sess.memoryBytes += blob.size;
-          sess.frames.push({
-            id: `tl-${documentId}-${item.index}`,
-            index: item.index,
-            timestamp: item.timestamp,
-            width: item.width,
-            height: item.height,
-            mimeType: item.mimeType,
-            bytes: blob.size,
-            offloadedToDisk: false,
-            blob,
-          });
-        }
-        onProgress?.(total, total);
-      }
-
-      sess.nextIndex = sess.frames.length;
-    }
-
-    this.notify();
-    return { enabled: sess.enabled, frameCount: sess.frames.length };
+    return this.attachOrRestoreSession(documentId, {
+      metadata,
+      legacyFrames: frames,
+      onProgress,
+    });
   }
 
   /**
    * Restores a time-lapse session after an unexpected crash using the WAL recovery manifest
-   * and any keyframes still present on the Tauri scratch disk for that session ID.
+   * and persisted keyframes in local storage.
    */
   public async restoreFromScratchDisk(
     documentId: string,
@@ -543,114 +1148,35 @@ export class TimelapseRecorderManager {
     if (!metadata) {
       return { enabled: false, frameCount: 0 };
     }
-    const existing = this.sessions.get(documentId);
-    const nextGen = (existing?.generation ?? 0) + 1;
-    if (existing) {
-      existing.generation = nextGen;
-      if (existing.pendingCapturePromise) {
-        await existing.pendingCapturePromise.catch(() => {});
-      }
-    }
-
-    const enabled = Boolean(metadata.enabled);
-    const sess: InternalSession = {
-      documentId,
-      enabled,
-      frames: [],
-      nextIndex: 0,
-      lastCaptureAt: 0,
-      pendingCapture: false,
-      pendingCapturePromise: null,
-      memoryBytes: 0,
-      generation: nextGen,
-    };
-    this.sessions.set(documentId, sess);
-
-    const metaByIndex = new Map<number, InkTimelapseFrameMetadata>();
-    if (Array.isArray(metadata.frames)) {
-      for (const fm of metadata.frames) {
-        if (fm && Number.isSafeInteger(fm.index) && fm.index >= 0) {
-          metaByIndex.set(fm.index, fm);
-        }
-      }
-    }
-
-    const fallbackW = Math.max(2, Math.round(fallbackDims?.width || 1080));
-    const fallbackH = Math.max(2, Math.round(fallbackDims?.height || 1080));
-
-    if (isTauriRuntime()) {
-      try {
-        const diskList = await invokeTauri<Array<[number, string]>>('timelapse_list_frames', {
-          sessionId: documentId,
-        });
-        if (this.sessions.get(documentId) !== sess || sess.generation !== nextGen) {
-          return { enabled: false, frameCount: 0 };
-        }
-        let maxIdx = -1;
-        for (const [idx, ext] of diskList || []) {
-          const fm = metaByIndex.get(idx);
-          const mimeType: 'image/webp' | 'image/jpeg' =
-            ext === 'jpg' || ext === 'jpeg' || fm?.mimeType === 'image/jpeg'
-              ? 'image/jpeg'
-              : 'image/webp';
-          sess.frames.push({
-            id: `tl-${documentId}-${idx}`,
-            index: idx,
-            timestamp: fm?.timestamp ?? 0,
-            width: fm?.width ?? fallbackW,
-            height: fm?.height ?? fallbackH,
-            mimeType,
-            bytes: fm?.bytes ?? 0,
-            offloadedToDisk: true,
-          });
-          if (idx > maxIdx) maxIdx = idx;
-        }
-        sess.nextIndex = Math.max(maxIdx + 1, metadata.nextIndex ?? 0);
-      } catch {
-        sess.nextIndex = metadata.nextIndex ?? 0;
-      }
-    }
-
-    if (!sess.enabled && sess.frames.length === 0) {
-      this.sessions.delete(documentId);
-    }
-
-    this.notify();
-    return { enabled: sess.enabled, frameCount: sess.frames.length };
+    return this.attachOrRestoreSession(documentId, {
+      metadata,
+      fallbackRecordingId: metadata.recordingId || documentId,
+      fallbackDims,
+    });
   }
 
   /**
-   * Returns lightweight JSON metadata for crash-recovery WAL manifests (no binary frame data).
+   * Returns lightweight JSON metadata for `.ink` manifests and crash-recovery WAL manifests
+   * (zero binary frame payloads).
    */
   public getRecoveryMetadata(documentId: string | null): InkTimelapseMetadata | null {
     if (!documentId) return null;
     const sess = this.sessions.get(documentId);
     if (!sess || (!sess.enabled && sess.frames.length === 0)) return null;
     return {
+      recordingId: sess.recordingId,
+      storageMode: 'external',
       enabled: sess.enabled,
       frameCount: sess.frames.length,
       nextIndex: sess.nextIndex,
-      ...(sess.frames.length > 0
-        ? {
-            frames: sess.frames.map((f) => ({
-              index: f.index,
-              path: `timelapse/frame_${String(f.index).padStart(6, '0')}.${
-                f.mimeType === 'image/jpeg' ? 'jpg' : 'webp'
-              }`,
-              timestamp: f.timestamp,
-              width: f.width,
-              height: f.height,
-              mimeType: f.mimeType,
-              bytes: f.bytes,
-            })),
-          }
-        : {}),
+      captureArea: sess.captureArea,
+      captureResolution: sess.captureResolution,
     };
   }
 
   /**
-   * Builds a lazy persistence provider used by `serializeInkProject` to stream
-   * keyframes into a `.ink` archive only when saving in `.ink` format.
+   * Builds a lightweight persistence provider used by `serializeInkProject` so `.ink` saves
+   * record the external `recordingId` reference without embedding frame binaries.
    */
   public createPersistenceProvider(documentId: string | null): TimelapsePersistenceProvider | null {
     if (!documentId) return null;
@@ -676,8 +1202,11 @@ export class TimelapseRecorderManager {
           };
         });
         return {
+          recordingId: sess.recordingId,
           enabled: sess.enabled,
           nextIndex: sess.nextIndex,
+          captureArea: sess.captureArea,
+          captureResolution: sess.captureResolution,
           frames,
         };
       },
@@ -691,15 +1220,42 @@ export class TimelapseRecorderManager {
     };
   }
 
+  private scheduleTrailingCapture(
+    documentId: string,
+    sess: InternalSession,
+    args: TrailingCaptureArgs,
+    delayMs: number
+  ): void {
+    sess.pendingTrailingArgs = args;
+    if (sess.trailingTimer !== null) return;
+    sess.trailingTimer = setTimeout(() => {
+      sess.trailingTimer = null;
+      const latest = sess.pendingTrailingArgs;
+      sess.pendingTrailingArgs = null;
+      if (!latest || this.sessions.get(documentId) !== sess || !sess.enabled) return;
+      void this.captureKeyframe(
+        documentId,
+        latest.layers,
+        latest.dimensions,
+        latest.tileGrid,
+        false,
+        latest.liveCtx
+      );
+    }, Math.max(24, delayMs));
+  }
+
   /**
-   * Captures a throttled low/medium-res WebP/JPEG snapshot of the composited document.
+   * Captures a throttled, deduplicated, off-frame WebP/JPEG keyframe according to the selected
+   * capture area (`artwork`, `canvas-view`, `app-window`) and capture resolution (`720p`..`4k`),
+   * offloading immediately to external persistent storage.
    */
   public async captureKeyframe(
     documentId: string,
     layers: LayerItem[],
     dimensions: CanvasDimensions,
     tileGrid: SparseTileGrid,
-    force = false
+    force = false,
+    liveCtx?: TimelapseLiveCaptureContext
   ): Promise<boolean> {
     const sess = this.sessions.get(documentId);
     if (!sess || !sess.enabled) return false;
@@ -707,8 +1263,46 @@ export class TimelapseRecorderManager {
       return false;
     }
 
+    if (liveCtx?.documentName) {
+      const cleanName = liveCtx.documentName.replace(/\*+$/, '').trim();
+      if (cleanName) sess.documentName = cleanName;
+    }
+
+    // Never compete with active stylus/pointer strokes — defer cleanly to trailing capture!
+    if (!force && liveCtx?.isDrawingActive?.()) {
+      this.scheduleTrailingCapture(
+        documentId,
+        sess,
+        { layers, dimensions, tileGrid, liveCtx },
+        Math.max(120, this.minIntervalMs)
+      );
+      return false;
+    }
+
     const now = Date.now();
-    if (!force && (sess.pendingCapture || now - sess.lastCaptureAt < this.minIntervalMs)) {
+    const elapsed = now - sess.lastCaptureAt;
+    if (!force && (sess.pendingCapture || elapsed < this.minIntervalMs)) {
+      const waitMs = sess.pendingCapture
+        ? Math.max(120, this.minIntervalMs)
+        : Math.max(32, this.minIntervalMs - elapsed + 16);
+      this.scheduleTrailingCapture(
+        documentId,
+        sess,
+        { layers, dimensions, tileGrid, liveCtx },
+        waitMs
+      );
+      return false;
+    }
+
+    // Fast duplicate check so no-op steps skip encoding and disk I/O completely
+    const visualSig = buildVisualSignature(
+      sess.captureArea,
+      layers,
+      dimensions,
+      tileGrid,
+      liveCtx
+    );
+    if (!force && sess.lastCaptureSig === visualSig) {
       return false;
     }
 
@@ -719,44 +1313,108 @@ export class TimelapseRecorderManager {
     let run: Promise<boolean> | null = null;
     run = (async (): Promise<boolean> => {
       try {
-        // Yield out of the synchronous React commit frame on large canvases so timelapse capture never hitches stroke commit
-        if (!force && dimensions.width * dimensions.height >= 12_000_000) {
-          await new Promise<void>((resolve) => setTimeout(resolve, 0));
-          if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
+        // Yield out of the synchronous stroke commit frame so drawing latency stays 0ms
+        if (!force) {
+          await scheduleIdleYield(160);
+          if (this.sessions.get(documentId) !== sess || sess.generation !== gen || !sess.enabled) {
+            return false;
+          }
+          // If the artist immediately started another stroke before idle ran, defer again
+          if (liveCtx?.isDrawingActive?.()) {
+            this.scheduleTrailingCapture(
+              documentId,
+              sess,
+              { layers, dimensions, tileGrid, liveCtx },
+              Math.max(140, this.minIntervalMs)
+            );
             return false;
           }
         }
-        const scale = Math.min(
-          1,
-          this.maxCaptureDim / Math.max(dimensions.width, dimensions.height)
-        );
-        const outW = Math.max(2, Math.round((dimensions.width * scale) / 2) * 2);
-        const outH = Math.max(2, Math.round((dimensions.height * scale) / 2) * 2);
 
         if (!this.captureCanvas) {
           this.captureCanvas = document.createElement('canvas');
         }
-        this.captureCanvas.width = outW;
-        this.captureCanvas.height = outH;
 
-        ViewportCompositor.renderLowResPreview(
-          this.captureCanvas,
-          layers,
-          dimensions,
-          tileGrid,
-          { showCheckerboard: false }
-        );
+        const maxCaptureDim = captureResolutionToMaxDim(sess.captureResolution);
+        const area = sess.captureArea;
+        let outW = 0;
+        let outH = 0;
+        let capturedAreaUsed: TimelapseCaptureArea = area;
 
+        if (area === 'app-window') {
+          const nativeRes = await captureNativeAppWindowToCanvas(
+            this.captureCanvas,
+            maxCaptureDim
+          );
+          if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
+            return false;
+          }
+          if (nativeRes) {
+            outW = nativeRes.width;
+            outH = nativeRes.height;
+            capturedAreaUsed = 'app-window';
+          }
+        }
+
+        if (outW === 0 && (area === 'canvas-view' || area === 'app-window')) {
+          const vp = liveCtx?.viewportElement;
+          const cam = liveCtx?.camera;
+          const vpW = vp?.clientWidth ?? 0;
+          const vpH = vp?.clientHeight ?? 0;
+          if (vpW >= 32 && vpH >= 32 && cam) {
+            const cvDims = computeCanvasViewDimensions(vpW, vpH, maxCaptureDim);
+            this.captureCanvas.width = cvDims.width;
+            this.captureCanvas.height = cvDims.height;
+            const rendered = renderCanvasViewToCanvas(
+              this.captureCanvas,
+              layers,
+              dimensions,
+              tileGrid,
+              vpW,
+              vpH,
+              cam,
+              {
+                showCheckerboard: liveCtx?.showCheckerboard,
+                valueCheckEnabled: liveCtx?.valueCheckEnabled,
+                matteColor: liveCtx?.matteColor,
+              }
+            );
+            if (rendered) {
+              outW = cvDims.width;
+              outH = cvDims.height;
+              capturedAreaUsed = area === 'app-window' ? 'canvas-view' : 'canvas-view';
+            }
+          }
+        }
+
+        // Default or fallback: optimized Artwork only LOD capture
+        if (outW === 0) {
+          const scale = Math.min(1, maxCaptureDim / Math.max(dimensions.width, dimensions.height));
+          outW = Math.max(2, Math.round((dimensions.width * scale) / 2) * 2);
+          outH = Math.max(2, Math.round((dimensions.height * scale) / 2) * 2);
+          this.captureCanvas.width = outW;
+          this.captureCanvas.height = outH;
+          ViewportCompositor.renderLowResPreview(
+            this.captureCanvas,
+            layers,
+            dimensions,
+            tileGrid,
+            { showCheckerboard: false }
+          );
+          capturedAreaUsed = 'artwork';
+        }
+
+        const encodeQuality = maxCaptureDim >= 2560 ? 0.80 : 0.82;
         let mimeType: 'image/webp' | 'image/jpeg' = 'image/webp';
         let blob: Blob;
         try {
-          blob = await canvasToBlob(this.captureCanvas, 'image/webp', 0.82);
+          blob = await canvasToBlob(this.captureCanvas, 'image/webp', encodeQuality);
           if (blob.type !== 'image/webp') {
             mimeType = 'image/jpeg';
           }
         } catch {
           mimeType = 'image/jpeg';
-          blob = await canvasToBlob(this.captureCanvas, 'image/jpeg', 0.82);
+          blob = await canvasToBlob(this.captureCanvas, 'image/jpeg', encodeQuality);
         }
 
         if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
@@ -764,8 +1422,11 @@ export class TimelapseRecorderManager {
         }
 
         const idx = sess.nextIndex++;
+        sess.lastCaptureSig = visualSig;
+        sess.updatedAt = now;
+
         const entry: TimelapseFrameEntry = {
-          id: `tl-${documentId}-${idx}`,
+          id: `tl-${sess.recordingId}-${idx}`,
           index: idx,
           timestamp: now,
           width: outW,
@@ -773,52 +1434,69 @@ export class TimelapseRecorderManager {
           mimeType,
           bytes: blob.size,
           offloadedToDisk: false,
+          captureArea: capturedAreaUsed,
           blob,
         };
 
-        // Offload to Tauri scratch disk when available to keep RAM usage near zero
-        if (isTauriRuntime()) {
-          try {
-            const buf = await blob.arrayBuffer();
-            if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
-              return false;
-            }
-            await invokeTauriRaw('timelapse_write_frame', buf, {
-              'x-session-id': encodeURIComponent(documentId),
-              'x-frame-index': String(idx),
-              'x-ext': mimeType === 'image/webp' ? 'webp' : 'jpg',
-            });
-            if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
-              return false;
-            }
-            entry.offloadedToDisk = true;
-            entry.blob = undefined;
-          } catch {
-            if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
-              return false;
-            }
-            sess.memoryBytes += entry.bytes;
-          }
+        const metaSnapshot = this.buildPersistentMeta(sess);
+        const frameRecord: PersistentFrameRecord = {
+          index: idx,
+          timestamp: now,
+          width: outW,
+          height: outH,
+          mimeType,
+          bytes: blob.size,
+          captureArea: capturedAreaUsed,
+        };
+
+        const frameBytes = await blobToUint8Array(blob);
+        if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
+          return false;
+        }
+
+        // Persist immediately to external storage (Tauri persistent disk or Browser IndexedDB)
+        const persisted = await persistSingleFrame(
+          sess.recordingId,
+          frameRecord,
+          frameBytes,
+          metaSnapshot
+        );
+        if (this.sessions.get(documentId) !== sess || sess.generation !== gen) {
+          return false;
+        }
+
+        if (persisted) {
+          entry.offloadedToDisk = true;
+          entry.blob = undefined; // Keep JS heap RAM usage at 0
         } else {
           sess.memoryBytes += entry.bytes;
         }
 
+        sess.storageBytes += entry.bytes;
         sess.frames.push(entry);
 
-        // Browser memory throttling: thin alternating middle frames if RAM cap exceeded
-        if (!isTauriRuntime() && sess.memoryBytes > this.maxRamBytes && sess.frames.length > 8) {
+        // Save persistent metadata on first frame or periodically so meta.json stays fresh
+        if (sess.frames.length === 1 || sess.frames.length % 10 === 0) {
+          this.enqueueMetaPersist(sess);
+        }
+
+        // Bounded RAM thinning ONLY when running without any persistent backend (e.g. headless fallback)
+        if (!persisted && sess.memoryBytes > this.maxRamBytes && sess.frames.length > 8) {
           const thinned: TimelapseFrameEntry[] = [];
-          let bytes = 0;
+          let memBytes = 0;
+          let totalBytes = 0;
           for (let i = 0; i < sess.frames.length; i++) {
             const f = sess.frames[i];
             const keep = i === 0 || i === sess.frames.length - 1 || i % 2 === 0;
             if (keep) {
               thinned.push(f);
-              bytes += f.offloadedToDisk ? 0 : f.bytes;
+              totalBytes += f.bytes;
+              memBytes += f.offloadedToDisk ? 0 : f.bytes;
             }
           }
           sess.frames = thinned;
-          sess.memoryBytes = bytes;
+          sess.memoryBytes = memBytes;
+          sess.storageBytes = totalBytes;
         }
 
         this.notify();
@@ -836,7 +1514,7 @@ export class TimelapseRecorderManager {
   }
 
   /**
-   * Resolves a frame entry into raw binary bytes (reading back from Tauri scratch disk if offloaded).
+   * Resolves a frame entry into raw binary bytes (reading back from external persistent storage if offloaded).
    */
   public async loadFrameBytes(
     documentId: string,
@@ -849,27 +1527,16 @@ export class TimelapseRecorderManager {
         return null;
       }
     }
-    if (frame.offloadedToDisk && isTauriRuntime()) {
-      try {
-        const raw = await invokeTauriRaw<ArrayBuffer | Uint8Array | number[]>(
-          'timelapse_read_frame',
-          undefined,
-          {
-            'x-session-id': encodeURIComponent(documentId),
-            'x-frame-index': String(frame.index),
-            'x-ext': frame.mimeType === 'image/webp' ? 'webp' : 'jpg',
-          }
-        );
-        return new Uint8Array(toArrayBuffer(raw));
-      } catch {
-        return null;
-      }
+    const sess = this.sessions.get(documentId);
+    const recordingId = sess?.recordingId ?? documentId;
+    if (frame.offloadedToDisk) {
+      return readPersistedFrame(recordingId, frame.index, frame.mimeType);
     }
     return null;
   }
 
   /**
-   * Resolves a frame entry into a Blob (reading back from Tauri scratch disk if offloaded).
+   * Resolves a frame entry into a Blob (reading back from external persistent storage if offloaded).
    */
   public async loadFrameBlob(
     documentId: string,
@@ -891,34 +1558,42 @@ export class TimelapseRecorderManager {
   }
 
   /**
-   * Renders captured keyframes into a downloadable WebM or MP4 video.
+   * Renders captured keyframes into a downloadable WebM or MP4 video with full FPS, quality,
+   * duration, resolution, aspect ratio, background mode, and watermark fidelity.
    */
   public async exportVideo(
     documentId: string,
     options: TimelapseExportOptions,
     onProgress?: (progress: number) => void
   ): Promise<TimelapseExportResult> {
+    await this.waitForPendingCapture(documentId);
     const sess = this.sessions.get(documentId);
     if (!sess || sess.frames.length === 0) {
       throw new Error('No time-lapse frames recorded for this document.');
     }
 
-    const fps = options.fps ?? 30;
-    const firstFrame = sess.frames[0];
+    const fps = Math.max(1, Math.min(60, Math.round(options.fps ?? 30)));
+    const quality: TimelapseQualityPreset = options.quality ?? 'high';
+    const bgMode: TimelapseBackgroundMode = options.backgroundMode ?? (options.backgroundColor === '#141414' ? 'dark' : 'white');
+    const bgColor =
+      options.backgroundColor || (bgMode === 'dark' ? '#141414' : '#ffffff');
+
+    // Use the latest frame dimensions for 'original' aspect ratio so recent capture-area choices define aspect cleanly
+    const refFrame = sess.frames[sess.frames.length - 1] ?? sess.frames[0];
     const targetDims = computeTimelapseDimensions(
-      firstFrame.width,
-      firstFrame.height,
+      refFrame.width,
+      refFrame.height,
       options.aspectRatio,
       options.resolution
     );
     const sampledIndices = sampleTimelapseFrameIndices(
       sess.frames.length,
       options.duration,
-      fps
+      fps,
+      options.customDurationSec
     );
-    const bgColor = options.backgroundColor || '#ffffff';
 
-    // Try native FFmpeg export in Tauri when requested and frames are on disk
+    // 1. Native FFmpeg hardware-friendly MP4 export in Tauri when frames are persisted on disk
     if (
       options.preferFfmpeg &&
       isTauriRuntime() &&
@@ -926,20 +1601,48 @@ export class TimelapseRecorderManager {
     ) {
       const hasFfmpeg = await this.checkFfmpegAvailable();
       if (hasFfmpeg) {
-        onProgress?.(0.2);
+        onProgress?.(0.15);
         const packedIndices = packFrameIndices(
           sampledIndices.map((idx) => sess.frames[idx].index)
         );
+
+        let wmOverlay: { bytes: Uint8Array; x: number; y: number } | null = null;
+        if (options.watermark?.enabled) {
+          wmOverlay = await renderWatermarkOverlayPng(
+            targetDims.width,
+            targetDims.height,
+            options.watermark
+          ).catch(() => null);
+        }
+
+        let body: Uint8Array;
+        const headers: Record<string, string> = {
+          'x-session-id': encodeURIComponent(sess.recordingId),
+          'x-ext': refFrame.mimeType === 'image/webp' ? 'webp' : 'jpg',
+          'x-fps': String(fps),
+          'x-width': String(targetDims.width),
+          'x-height': String(targetDims.height),
+          'x-bg-color': encodeURIComponent(bgColor),
+          'x-bg-blur': bgMode === 'blur' ? '1' : '0',
+          'x-quality': quality,
+        };
+
+        if (wmOverlay && wmOverlay.bytes.byteLength > 0) {
+          body = new Uint8Array(packedIndices.byteLength + wmOverlay.bytes.byteLength);
+          body.set(packedIndices, 0);
+          body.set(wmOverlay.bytes, packedIndices.byteLength);
+          headers['x-watermark-bytes'] = String(wmOverlay.bytes.byteLength);
+          headers['x-watermark-x'] = String(wmOverlay.x);
+          headers['x-watermark-y'] = String(wmOverlay.y);
+        } else {
+          body = packedIndices;
+        }
+
+        onProgress?.(0.3);
         const mp4Raw = await invokeTauriRaw<ArrayBuffer | Uint8Array | number[]>(
           'timelapse_export_ffmpeg',
-          packedIndices,
-          {
-            'x-session-id': encodeURIComponent(documentId),
-            'x-ext': firstFrame.mimeType === 'image/webp' ? 'webp' : 'jpg',
-            'x-fps': String(fps),
-            'x-width': String(targetDims.width),
-            'x-height': String(targetDims.height),
-          }
+          body,
+          headers
         );
         onProgress?.(1);
         return {
@@ -952,7 +1655,7 @@ export class TimelapseRecorderManager {
       }
     }
 
-    // Browser / WebView MediaRecorder video pipeline
+    // 2. Browser / WebView MediaRecorder video pipeline
     if (typeof document === 'undefined' || typeof MediaRecorder === 'undefined') {
       throw new Error('Video recording is not supported in this environment.');
     }
@@ -973,10 +1676,17 @@ export class TimelapseRecorderManager {
       candidateMimes.find((m) => MediaRecorder.isTypeSupported(m)) || 'video/webm';
     const extension = mimeType.includes('mp4') ? '.mp4' : '.webm';
 
+    const wmImg =
+      options.watermark?.enabled &&
+      options.watermark.mode === 'image' &&
+      options.watermark.imageDataUrl
+        ? await loadWatermarkImageElement(options.watermark.imageDataUrl)
+        : null;
+
     const stream = canvas.captureStream(fps);
     const recorder = new MediaRecorder(stream, {
       mimeType,
-      videoBitsPerSecond: options.resolution === '1080p' ? 6_000_000 : 3_500_000,
+      videoBitsPerSecond: computeMediaRecorderBitrate(options.resolution, fps, quality),
     });
 
     const chunks: BlobPart[] = [];
@@ -989,62 +1699,87 @@ export class TimelapseRecorderManager {
       recorder.onerror = () => reject(new Error('MediaRecorder encoding failed.'));
     });
 
-    // Cache decoded ImageBitmaps by source frame index to avoid redundant decodes on repeated frames
-    const imageCache = new Map<number, HTMLImageElement>();
-    const loadImage = async (srcIdx: number): Promise<HTMLImageElement | null> => {
-      const cached = imageCache.get(srcIdx);
+    // Bounded LRU cache of decoded frames (prefers off-main-thread ImageBitmap)
+    const decodedCache = new Map<number, ImageBitmap | HTMLImageElement>();
+    const canUseBitmap = typeof createImageBitmap === 'function';
+
+    const decodeSource = async (
+      srcIdx: number
+    ): Promise<ImageBitmap | HTMLImageElement | null> => {
+      const cached = decodedCache.get(srcIdx);
       if (cached) return cached;
       const frame = sess.frames[srcIdx];
       if (!frame) return null;
       const blob = await this.loadFrameBlob(documentId, frame);
       if (!blob) return null;
-      const url = URL.createObjectURL(blob);
-      const img = await new Promise<HTMLImageElement | null>((resolve) => {
-        const el = new Image();
-        el.onload = () => {
-          URL.revokeObjectURL(url);
-          resolve(el);
-        };
-        el.onerror = () => {
-          URL.revokeObjectURL(url);
-          resolve(null);
-        };
-        el.src = url;
-      });
-      if (img) {
-        if (imageCache.size > 12) {
-          const firstKey = imageCache.keys().next().value;
-          if (firstKey !== undefined) imageCache.delete(firstKey);
+
+      let decoded: ImageBitmap | HTMLImageElement | null = null;
+      if (canUseBitmap) {
+        try {
+          decoded = await createImageBitmap(blob);
+        } catch {
+          decoded = null;
         }
-        imageCache.set(srcIdx, img);
       }
-      return img;
+      if (!decoded) {
+        const url = URL.createObjectURL(blob);
+        decoded = await new Promise<HTMLImageElement | null>((resolve) => {
+          const el = new Image();
+          el.onload = () => {
+            URL.revokeObjectURL(url);
+            resolve(el);
+          };
+          el.onerror = () => {
+            URL.revokeObjectURL(url);
+            resolve(null);
+          };
+          el.src = url;
+        });
+      }
+      if (decoded) {
+        if (decodedCache.size >= 14) {
+          const oldestKey = decodedCache.keys().next().value;
+          if (oldestKey !== undefined) {
+            const oldest = decodedCache.get(oldestKey);
+            if (oldest && 'close' in oldest && typeof oldest.close === 'function') {
+              oldest.close();
+            }
+            decodedCache.delete(oldestKey);
+          }
+        }
+        decodedCache.set(srcIdx, decoded);
+      }
+      return decoded;
     };
 
     recorder.start();
     const frameIntervalMs = Math.max(16, Math.round(1000 / fps));
+    let lastDrawnSrcIdx = -1;
 
-    for (let i = 0; i < sampledIndices.length; i++) {
-      const srcIdx = sampledIndices[i];
-      const img = await loadImage(srcIdx);
-
-      ctx.fillStyle = bgColor;
-      ctx.fillRect(0, 0, targetDims.width, targetDims.height);
-
-      if (img) {
-        const scale = Math.min(
-          targetDims.width / Math.max(1, img.naturalWidth || img.width),
-          targetDims.height / Math.max(1, img.naturalHeight || img.height)
-        );
-        const drawW = (img.naturalWidth || img.width) * scale;
-        const drawH = (img.naturalHeight || img.height) * scale;
-        const dx = (targetDims.width - drawW) * 0.5;
-        const dy = (targetDims.height - drawH) * 0.5;
-        ctx.drawImage(img, dx, dy, drawW, drawH);
+    try {
+      for (let i = 0; i < sampledIndices.length; i++) {
+        const srcIdx = sampledIndices[i];
+        // Optimization: skip redundant canvas redraw when consecutive timeline frames share the same keyframe
+        if (srcIdx !== lastDrawnSrcIdx) {
+          const img = await decodeSource(srcIdx);
+          renderTimelapseOutputFrame(ctx, img, targetDims.width, targetDims.height, {
+            backgroundMode: bgMode,
+            backgroundColor: bgColor,
+            watermark: options.watermark,
+            watermarkImage: wmImg,
+          });
+          lastDrawnSrcIdx = srcIdx;
+        }
+        onProgress?.((i + 1) / sampledIndices.length);
+        await new Promise((r) => setTimeout(r, frameIntervalMs));
       }
-
-      onProgress?.((i + 1) / sampledIndices.length);
-      await new Promise((r) => setTimeout(r, frameIntervalMs));
+    } finally {
+      for (const item of decodedCache.values()) {
+        if ('close' in item && typeof item.close === 'function') {
+          item.close();
+        }
+      }
+      decodedCache.clear();
     }
 
     recorder.stop();

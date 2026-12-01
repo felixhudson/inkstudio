@@ -64,6 +64,7 @@ import {
 } from '../utils/interfaceScale';
 import { selectIsAnyModalOpen, uiStoreActions, useUiStore } from '../stores';
 import { acquireWorkspaceInteractionLock } from '../utils/workspacePointerGuard';
+import { saveFileWithDialog } from '../utils/fileSaveDialog';
 import {
   HairlineTabs,
   IconButton,
@@ -775,7 +776,7 @@ const AppearanceStudioPanel: React.FC<AppearanceStudioDrawerProps> = ({ showToas
     notify('Custom token overrides cleared');
   }, [commitAppearanceReplace, notify]);
 
-  const handleExportThemeFile = useCallback(() => {
+  const handleExportThemeFile = useCallback(async () => {
     const cur = latestAppearanceRef.current;
     const baseName =
       cur.lookPreset === 'custom'
@@ -788,16 +789,17 @@ const AppearanceStudioPanel: React.FC<AppearanceStudioDrawerProps> = ({ showToas
     });
     const fileName = `${slugifyThemeName(baseName)}.inktheme`;
     try {
-      const blob = new Blob([json], { type: 'application/json;charset=utf-8' });
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement('a');
-      anchor.href = url;
-      anchor.download = fileName;
-      document.body.appendChild(anchor);
-      anchor.click();
-      document.body.removeChild(anchor);
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-      notify(`Exported ${fileName}`);
+      const res = await saveFileWithDialog({
+        data: json,
+        suggestedName: fileName,
+        mimeType: 'application/json;charset=utf-8',
+        description: 'Ink Studio Theme',
+        extensions: ['.inktheme', '.json'],
+        category: 'theme',
+        title: 'Save Theme As',
+      });
+      if (res.canceled) return;
+      notify(`Exported ${res.fileName}`);
     } catch {
       notify('Unable to export .inktheme file');
     }

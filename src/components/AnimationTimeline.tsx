@@ -16,7 +16,7 @@ import {
   exportAnimationToApng,
   exportAnimationToVideo,
   exportAnimationToPngZip,
-  downloadBlob,
+  saveAnimationBlob,
 } from '../utils/animationEngine';
 
 export interface AnimationTimelineProps {
@@ -210,7 +210,10 @@ export const AnimationTimeline: React.FC<AnimationTimelineProps> = ({
         filename += '.zip';
       }
 
-      downloadBlob(blob, filename);
+      const saveRes = await saveAnimationBlob(blob, filename);
+      if (saveRes.canceled) {
+        return;
+      }
       setShowExportModal(false);
     } catch (err) {
       console.error('[Animation Export Failed]:', err);

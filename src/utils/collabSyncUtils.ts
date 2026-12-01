@@ -24,6 +24,7 @@ import { PerspectiveRuler, StraightRuler, VanishingPoint } from '../types/perspe
 import { AnchorPosition, ResizeCanvasOptions } from '../types/settings';
 import { get2DContext } from './canvasUtils';
 import { releaseTemporaryCanvas } from './tileEngine';
+import { normalizeLayerColorLabel } from './layerOrganization';
 
 export const MAX_SYNC_LAYERS = 512;
 export const MAX_SYNC_VECTOR_STROKES = 20000;
@@ -62,6 +63,7 @@ const CLEARABLE_FIELDS_SET = new Set<LayerClearableField>([
   'alphaLocked',
   'clipped',
   'isReference',
+  'colorLabel',
   'isToneLayer',
   'toneEnabled',
   'toneFrequency',
@@ -105,6 +107,7 @@ const SYNCED_LAYER_KEYS: ReadonlyArray<keyof WireLayerItem> = [
   'clipped',
   'parentId',
   'isReference',
+  'colorLabel',
   'isToneLayer',
   'toneEnabled',
   'toneFrequency',
@@ -287,6 +290,10 @@ export function sanitizeWireLayerPatch(raw: unknown): Partial<WireLayerItem> {
     out.parentId = src.parentId === null ? null : safeString(src.parentId, 256) || null;
   }
   if (typeof src.isReference === 'boolean') out.isReference = src.isReference;
+  if (typeof src.colorLabel === 'string') {
+    const normalizedLabel = normalizeLayerColorLabel(src.colorLabel);
+    if (normalizedLabel) out.colorLabel = normalizedLabel;
+  }
 
   // Screentone
   if (typeof src.isToneLayer === 'boolean') out.isToneLayer = src.isToneLayer;
@@ -570,6 +577,14 @@ export function sanitizeCanvasResize(
   const anchor: AnchorPosition = ALLOWED_ANCHORS.has(o?.anchor as AnchorPosition)
     ? (o!.anchor as AnchorPosition)
     : 'center';
+  const offsetX =
+    typeof o?.offsetX === 'number' && Number.isFinite(o.offsetX)
+      ? Math.round(clampFinite(o.offsetX, -MAX_SYNC_CANVAS_DIM, MAX_SYNC_CANVAS_DIM, 0))
+      : undefined;
+  const offsetY =
+    typeof o?.offsetY === 'number' && Number.isFinite(o.offsetY)
+      ? Math.round(clampFinite(o.offsetY, -MAX_SYNC_CANVAS_DIM, MAX_SYNC_CANVAS_DIM, 0))
+      : undefined;
 
   return {
     dimensions: { width, height, dpi },
@@ -579,6 +594,8 @@ export function sanitizeCanvasResize(
       dpi,
       scaleContent: Boolean(o?.scaleContent),
       anchor,
+      ...(offsetX !== undefined ? { offsetX } : {}),
+      ...(offsetY !== undefined ? { offsetY } : {}),
       backgroundColor: safeString(o?.backgroundColor, 64, '#ffffff'),
     },
   };

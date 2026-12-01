@@ -5,6 +5,7 @@ import {
   CanvasSelection,
   ExpressionColor,
   HistoryItemMeta,
+  LayerColorLabel,
   LayerItem,
   MenuSection,
   NewCanvasOptions,
@@ -20,14 +21,16 @@ import type { QuickShapePreviewState } from '../utils/quickShapeEngine';
 import { CollabPeer } from '../types/multiplayer';
 import { SparseTileGrid } from '../utils/tileEngine';
 import { RecentDocument } from '../utils/recentDocumentsManager';
-import { ModifierAction } from '../types/settings';
+import { ModifierAction, ResizeCanvasOptions } from '../types/settings';
 import { applyAppearanceTokens } from '../utils/themeEngine';
 import { CanvasNavigationHandle } from '../hooks/useCanvasNavigation';
 import {
   TextPlacementSession,
+  TextDragPreview,
   FrameDragPreview,
   LassoFillPreview,
 } from '../hooks/drawing/useShapeAndFillTools';
+import { extractPersistableTextStyle } from '../utils/textSettings';
 import type { GradientMeshMarqueeRect } from '../hooks/drawing/useGradientTool';
 import { AutoAction } from '../utils/autoActionEngine';
 import {
@@ -147,8 +150,10 @@ interface CanvasAreaContainerProps {
   onCancelTransform: () => void;
   textSession: TextPlacementSession | null;
   setTextSession: React.Dispatch<React.SetStateAction<TextPlacementSession | null>>;
+  textDragPreview?: TextDragPreview | null;
   onConfirmText: () => void;
   onCancelText: () => void;
+  onDeleteText?: () => void;
   onInsertRasterLayer: (layer: LayerItem, canvas: HTMLCanvasElement) => void;
   activeBalloon: SpeechBalloon | null;
   setActiveBalloon: React.Dispatch<React.SetStateAction<SpeechBalloon | null>>;
@@ -177,6 +182,7 @@ interface CanvasAreaContainerProps {
   onSelectCelLayer: (layerId: string) => void;
   isExternalFileDropActive?: boolean;
   externalFileDropKind?: ExternalFileDropPayloadKind;
+  onApplyResizeCanvas?: (options: ResizeCanvasOptions) => void;
 }
 
 /**
@@ -236,9 +242,30 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
 
   const handleUpdateTextSettings = useCallback(
     (updater: (prev: TextPlacementSession['settings']) => TextPlacementSession['settings']) => {
-      props.setTextSession((prev) => (prev ? { ...prev, settings: updater(prev.settings) } : null));
+      props.setTextSession((prev) => {
+        if (!prev) return null;
+        const nextSettings = updater(prev.settings);
+        const prevStyle = extractPersistableTextStyle(prev.settings);
+        const nextStyle = extractPersistableTextStyle(nextSettings);
+        const styleChanged = (Object.keys(nextStyle) as Array<keyof typeof nextStyle>).some(
+          (k) => prevStyle[k] !== nextStyle[k]
+        );
+        if (styleChanged) {
+          toolStoreActions.updateTextSettings(nextStyle);
+        }
+        return { ...prev, settings: nextSettings };
+      });
     },
     [props.setTextSession]
+  );
+
+  const editingTextLayerId = props.textSession?.editingLayerId ?? null;
+  const effectiveCanvasLayerVisibility = useCallback(
+    (layer: LayerItem) => {
+      if (editingTextLayerId && layer.id === editingTextLayerId) return false;
+      return props.isLayerEffectivelyVisible(layer);
+    },
+    [editingTextLayerId, props.isLayerEffectivelyVisible]
   );
 
   const handleMoveTextSession = useCallback(
@@ -294,7 +321,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       colorMode={colorMode}
       tileGrid={props.tileGrid}
       getEffectiveOpacity={props.getEffectiveOpacity}
-      isLayerEffectivelyVisible={props.isLayerEffectivelyVisible}
+      isLayerEffectivelyVisible={effectiveCanvasLayerVisibility}
       interactionRef={props.interactionRef}
       showCheckerboard={showCheckerboard}
       showCursorCoordinates={showCursorCoordinates}
@@ -342,6 +369,8 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       onMoveTextSession={handleMoveTextSession}
       onConfirmText={props.onConfirmText}
       onCancelText={props.onCancelText}
+      onDeleteText={props.onDeleteText}
+      textDragPreview={props.textDragPreview}
       perspectiveRuler={hasOpenDocument ? perspectiveRuler : null}
       onUpdatePerspectiveRuler={documentStoreActions.setPerspectiveRuler}
       straightRuler={hasOpenDocument ? straightRuler : null}
@@ -384,6 +413,7 @@ const CanvasAreaContainer: React.FC<CanvasAreaContainerProps> = React.memo((prop
       valueCheckEnabled={valueCheckEnabled}
       isExternalFileDropActive={props.isExternalFileDropActive}
       externalFileDropKind={props.externalFileDropKind}
+      onApplyResizeCanvas={props.onApplyResizeCanvas}
     />
   );
 });
@@ -501,6 +531,10 @@ export interface AppShellProps {
   duplicateLayer: (id: string) => void;
   handleDeleteLayer: (id: string) => void;
   handleToggleVisibility: (id: string) => void;
+  soloLayerId?: string | null;
+  handleSoloLayer?: (id: string) => void;
+  handleExitSoloLayer?: () => void;
+  setLayerColorLabel?: (id: string, colorLabel: LayerColorLabel) => void;
   handleSetOpacity: (id: string, opacity: number) => void;
   setBlendMode: (id: string, blendMode: BlendMode) => void;
   toggleLock: (id: string) => void;
@@ -600,6 +634,10 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
     duplicateLayer,
     handleDeleteLayer,
     handleToggleVisibility,
+    soloLayerId = null,
+    handleSoloLayer,
+    handleExitSoloLayer,
+    setLayerColorLabel,
     handleSetOpacity,
     setBlendMode,
     toggleLock,
@@ -868,6 +906,10 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         onDuplicateLayer: duplicateLayer,
         onDeleteLayer: handleDeleteLayer,
         onToggleVisibility: handleToggleVisibility,
+        soloLayerId,
+        onSoloLayer: handleSoloLayer,
+        onExitSoloLayer: handleExitSoloLayer,
+        onSetLayerColorLabel: setLayerColorLabel,
         onSetOpacity: handleSetOpacity,
         onSetBlendMode: setBlendMode,
         onToggleLock: toggleLock,
@@ -941,6 +983,10 @@ export const AppShell: React.FC<AppShellProps> = React.memo(
         duplicateLayer,
         handleDeleteLayer,
         handleToggleVisibility,
+        soloLayerId,
+        handleSoloLayer,
+        handleExitSoloLayer,
+        setLayerColorLabel,
         handleSetOpacity,
         setBlendMode,
         toggleLock,

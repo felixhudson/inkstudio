@@ -4,6 +4,11 @@ import { SparseTileGrid, globalTileGrid } from '../utils/tileEngine';
 import { documentStore } from '../utils/documentStore';
 import { recoveryService } from '../services/recoveryService';
 import { documentStoreActions } from '../stores';
+import {
+  SoloLayerState,
+  computeRestoreSolo,
+  computeSoloToggle,
+} from '../utils/layerOrganization';
 import { computeLayerSelection } from './layerManager/layerTreeOps';
 import { LayerManagerContext, UseLayerManagerProps } from './layerManager/types';
 import { useLayerCanvasRegistry } from './layerManager/useLayerCanvasRegistry';
@@ -71,6 +76,8 @@ export function useLayerManager({
   const [layers, setLayers] = useState<LayerItem[]>([]);
   const [activeLayerId, setActiveLayerIdState] = useState<string>('');
   const [selectedLayerIds, setSelectedLayerIdsState] = useState<string[]>([]);
+  const [soloLayerId, setSoloLayerId] = useState<string | null>(null);
+  const soloStatesBySessionRef = useRef<Map<string, SoloLayerState>>(new Map());
   const activeLayerIdRef = useRef<string>(activeLayerId);
   activeLayerIdRef.current = activeLayerId;
   const selectedLayerIdsRef = useRef<string[]>(selectedLayerIds);
@@ -96,7 +103,7 @@ export function useLayerManager({
       const structSig = layers
         .map(
           (l) =>
-            `${l.id}:${l.name}:${l.visible ? 1 : 0}:${l.opacity}:${l.blendMode}:${l.locked ? 1 : 0}:${l.clipped ? 1 : 0}:${l.alphaLocked ? 1 : 0}:${l.parentId || ''}:${l.expressionColor || ''}:${l.toneEnabled ? 1 : 0}:${l.maskCanvas ? 1 : 0}:${l.maskEnabled === false ? 0 : 1}:${l.maskLinked === false ? 0 : 1}`
+            `${l.id}:${l.name}:${l.visible ? 1 : 0}:${l.opacity}:${l.blendMode}:${l.locked ? 1 : 0}:${l.clipped ? 1 : 0}:${l.alphaLocked ? 1 : 0}:${l.colorLabel || ''}:${l.parentId || ''}:${l.expressionColor || ''}:${l.toneEnabled ? 1 : 0}:${l.maskCanvas ? 1 : 0}:${l.maskEnabled === false ? 0 : 1}:${l.maskLinked === false ? 0 : 1}`
         )
         .join(';');
 
@@ -225,6 +232,52 @@ export function useLayerManager({
   const clipboard = useLayerClipboard(ctx);
   const specialLayers = useLayerSpecialLayers(ctx, crud.addLayer, canvasRegistry.updateLayerThumbnail);
 
+  // Sync per-document solo indicator when switching document tabs or when the soloed layer is removed
+  useEffect(() => {
+    const key = activeSessionId || '__default__';
+    const currentSolo = soloStatesBySessionRef.current.get(key) ?? null;
+    if (currentSolo && !layers.some((l) => l.id === currentSolo.layerId)) {
+      soloStatesBySessionRef.current.delete(key);
+      setSoloLayerId(null);
+    } else {
+      setSoloLayerId(currentSolo?.layerId ?? null);
+    }
+  }, [activeSessionId, layers]);
+
+  const toggleSoloLayer = useCallback(
+    (id: string) => {
+      const key = activeSessionIdRef.current || '__default__';
+      const currentSolo = soloStatesBySessionRef.current.get(key) ?? null;
+      const result = computeSoloToggle(layersRef.current, id, currentSolo);
+      if (result.action === 'noop') return;
+
+      if (result.nextSolo) {
+        soloStatesBySessionRef.current.set(key, result.nextSolo);
+      } else {
+        soloStatesBySessionRef.current.delete(key);
+      }
+      setSoloLayerId(result.nextSolo?.layerId ?? null);
+      layersRef.current = result.nextLayers;
+      setLayers(result.nextLayers);
+      activeTileGridRef.current.notifyChange(true);
+    },
+    [activeSessionIdRef, activeTileGridRef, layersRef, setLayers]
+  );
+
+  const exitSoloLayer = useCallback(() => {
+    const key = activeSessionIdRef.current || '__default__';
+    const currentSolo = soloStatesBySessionRef.current.get(key) ?? null;
+    if (!currentSolo) return;
+    const result = computeRestoreSolo(layersRef.current, currentSolo);
+    soloStatesBySessionRef.current.delete(key);
+    setSoloLayerId(null);
+    if (result.nextLayers !== layersRef.current) {
+      layersRef.current = result.nextLayers;
+      setLayers(result.nextLayers);
+      activeTileGridRef.current.notifyChange(true);
+    }
+  }, [activeSessionIdRef, activeTileGridRef, layersRef, setLayers]);
+
   // Get active layer object
   const activeLayer = layers.find((l) => l.id === activeLayerId) || layers[0];
 
@@ -275,6 +328,10 @@ export function useLayerManager({
     pasteLayerFromFile: clipboard.pasteLayerFromFile,
     resizeCanvas: resize.resizeCanvas,
     toggleVisibility: propertiesAndMasks.toggleVisibility,
+    soloLayerId,
+    toggleSoloLayer,
+    exitSoloLayer,
+    setLayerColorLabel: propertiesAndMasks.setLayerColorLabel,
     setOpacity: propertiesAndMasks.setOpacity,
     setBlendMode: propertiesAndMasks.setBlendMode,
     toggleLock: propertiesAndMasks.toggleLock,

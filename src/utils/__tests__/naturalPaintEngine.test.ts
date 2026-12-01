@@ -603,9 +603,9 @@ describe('Natural Paint Engine — Bristles, Spatial Mixing, Surface Textures & 
     expect(parsedV1.size).toBe(10);
   });
 
-  it('provides all 9 calibrated Natural Paint presets with valid surface textures, bristle profiles, and settings', () => {
+  it('provides all 13 calibrated Natural Paint presets with valid surface textures, bristle profiles, and settings', () => {
     const naturalDefs = BUILTIN_BRUSHES.filter((b) => b.category === 'natural-paint');
-    expect(naturalDefs.length).toBe(9);
+    expect(naturalDefs.length).toBe(13);
 
     for (const def of naturalDefs) {
       const cfg = getBuiltinBrushConfig(def.id);

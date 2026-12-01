@@ -171,6 +171,7 @@ export type LayerClearableField =
   | 'alphaLocked'
   | 'clipped'
   | 'isReference'
+  | 'colorLabel'
   | 'isToneLayer'
   | 'toneEnabled'
   | 'toneFrequency'

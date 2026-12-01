@@ -10,7 +10,7 @@ import {
   AppearanceConfig,
   sanitizeAppearanceConfig,
 } from '../types/appearance';
-import { FilterType } from '../types/editor';
+import { CanvasDimensions, FilterType } from '../types/editor';
 import { CrashedSessionInfo } from '../services/recoveryService';
 import { TonalCorrectionType, ProcessingBounds, TileHistogramMap } from '../utils/tonalEngine';
 import type { TileSnapshotEntry } from '../utils/tileEngine';
@@ -18,7 +18,12 @@ import { performanceManager } from '../utils/performanceManager';
 import { applyInterfaceScale, clampInterfaceScale } from '../utils/interfaceScale';
 import { applyAppearanceToDocument } from '../utils/themeEngine';
 import { safeLocalStorageSetItem, setStorageQuotaNotifier } from '../utils/safeStorage';
+import {
+  CanvasResizeDraft,
+  createInitialCanvasResizeDraft,
+} from '../utils/canvasResizeCrop';
 import { createStore } from './createStore';
+import { useDocumentStore } from './useDocumentStore';
 import { useUpdaterStore } from './useUpdaterStore';
 
 const PIGMENT_TO_LEGACY_ACCENT: Record<AccentPigmentId, ModernAccentColor> = {
@@ -134,6 +139,8 @@ export interface UiStoreState {
   // Modals & Live Drawers
   isNewCanvasModalOpen: boolean;
   isResizeCanvasModalOpen: boolean;
+  canvasResizeDraft: CanvasResizeDraft | null;
+  isResizeInspectorCollapsed: boolean;
   isSettingsModalOpen: boolean;
   isAppearanceStudioOpen: boolean;
   isAboutModalOpen: boolean;
@@ -204,6 +211,8 @@ const createInitialUiState = (): UiStoreState => {
 
     isNewCanvasModalOpen: false,
     isResizeCanvasModalOpen: false,
+    canvasResizeDraft: null,
+    isResizeInspectorCollapsed: false,
     isSettingsModalOpen: false,
     isAppearanceStudioOpen: false,
     isAboutModalOpen: false,
@@ -377,8 +386,37 @@ export const uiStoreActions = {
     useUiStore.setState({ isNewCanvasModalOpen: open });
   },
 
-  setResizeCanvasModalOpen(open: boolean): void {
-    useUiStore.setState({ isResizeCanvasModalOpen: open });
+  setResizeCanvasModalOpen(open: boolean, initialDimensions?: CanvasDimensions): void {
+    if (open) {
+      const dims = initialDimensions ?? useDocumentStore.getState().dimensions;
+      useUiStore.setState({
+        isResizeCanvasModalOpen: true,
+        canvasResizeDraft: createInitialCanvasResizeDraft(dims),
+        isResizeInspectorCollapsed: false,
+      });
+    } else {
+      useUiStore.setState({
+        isResizeCanvasModalOpen: false,
+        canvasResizeDraft: null,
+        isResizeInspectorCollapsed: false,
+      });
+    }
+  },
+
+  updateCanvasResizeDraft(
+    updater: CanvasResizeDraft | ((prev: CanvasResizeDraft) => CanvasResizeDraft)
+  ): void {
+    useUiStore.setState((prev) => {
+      if (typeof updater === 'function') {
+        if (!prev.canvasResizeDraft) return prev;
+        return { canvasResizeDraft: updater(prev.canvasResizeDraft) };
+      }
+      return { canvasResizeDraft: updater };
+    });
+  },
+
+  setResizeInspectorCollapsed(collapsed: boolean): void {
+    useUiStore.setState({ isResizeInspectorCollapsed: collapsed });
   },
 
   setSettingsModalOpen(open: boolean): void {

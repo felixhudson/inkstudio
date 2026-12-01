@@ -141,12 +141,16 @@ export function compositeCanvasCpuFallback(
           for (const frame of frames) {
             renderFrameBorder(fCtx, frame, false);
           }
+          const maskedFolder = getMaskedLayerCanvas(baseLayer, folderCanvas);
           targetCtx.save();
           targetCtx.globalAlpha = Math.max(0, Math.min(1, folderAlpha));
           const blend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
           targetCtx.globalCompositeOperation = getCanvasCompositeOperation(blend);
-          targetCtx.drawImage(folderCanvas, 0, 0);
+          targetCtx.drawImage(maskedFolder.canvas, 0, 0);
           targetCtx.restore();
+          if (maskedFolder.isTemporary) {
+            releaseTemporaryCanvas(maskedFolder.canvas);
+          }
         }
         releaseTemporaryCanvas(folderCanvas);
         continue;
@@ -154,7 +158,8 @@ export function compositeCanvasCpuFallback(
 
       if (baseLayer.type === 'folder') {
         const folderAlpha = opacityMul * baseLayer.opacity;
-        if (baseLayer.blendMode === 'pass-through') {
+        const hasFolderMask = Boolean(baseLayer.maskCanvas && baseLayer.maskEnabled !== false);
+        if (baseLayer.blendMode === 'pass-through' && !hasFolderMask) {
           if (baseNode.children.length > 0) {
             renderTreeNodes(targetCtx, baseNode.children, folderAlpha);
           }
@@ -167,11 +172,16 @@ export function compositeCanvasCpuFallback(
             if (baseNode.children.length > 0) {
               renderTreeNodes(fCtx, baseNode.children, 1.0);
             }
+            const maskedFolder = getMaskedLayerCanvas(baseLayer, folderCanvas);
             targetCtx.save();
             targetCtx.globalAlpha = Math.max(0, Math.min(1, folderAlpha));
-            targetCtx.globalCompositeOperation = getCanvasCompositeOperation(baseLayer.blendMode);
-            targetCtx.drawImage(folderCanvas, 0, 0);
+            const blend = baseLayer.blendMode === 'pass-through' ? 'normal' : baseLayer.blendMode;
+            targetCtx.globalCompositeOperation = getCanvasCompositeOperation(blend);
+            targetCtx.drawImage(maskedFolder.canvas, 0, 0);
             targetCtx.restore();
+            if (maskedFolder.isTemporary) {
+              releaseTemporaryCanvas(maskedFolder.canvas);
+            }
           }
           releaseTemporaryCanvas(folderCanvas);
         }

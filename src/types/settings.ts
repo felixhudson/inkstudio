@@ -33,6 +33,10 @@ export interface ResizeCanvasOptions {
   dpi?: number;
   scaleContent?: boolean;
   anchor?: AnchorPosition;
+  /** Optional explicit pixel offset of the old canvas origin inside the new canvas (i.e. -cropX). Overrides `anchor` when finite. */
+  offsetX?: number;
+  /** Optional explicit pixel offset of the old canvas origin inside the new canvas (i.e. -cropY). Overrides `anchor` when finite. */
+  offsetY?: number;
   backgroundColor?: string;
 }
 

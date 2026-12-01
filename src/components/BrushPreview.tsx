@@ -1,6 +1,7 @@
 import React, { useRef, useEffect, useState } from 'react';
 import { BrushSettings, BrushPresetId, CspSubTip } from '../types/editor';
 import { renderBrushStrokePreview, BrushPreviewOptions } from '../utils/brushPreview';
+import { getBuiltinBrushConfig } from '../utils/presetBrushes';
 import { getPreloadedTipImage, preloadTipImage } from '../utils/brushStorage';
 import { DEFAULT_BRUSH_PRESET_ID } from '../utils/brushPresetManager';
 
@@ -178,18 +179,69 @@ export const BrushPreview: React.FC<BrushPreviewProps> = React.memo(({
       }
     }
 
+    // Ensure newly created procedural built-in tip/dual/paper HTMLImageElements
+    // trigger a clean preview re-render as soon as browser PNG decoding completes.
+    const pendingListeners: Array<{ img: HTMLImageElement; fn: () => void }> = [];
+    const watchPendingImage = (img?: HTMLImageElement) => {
+      if (!img) return;
+      if (img.complete && (img.naturalWidth || img.width) > 0) return;
+      const onLoaded = () => bump();
+      if (typeof img.addEventListener === 'function') {
+        img.addEventListener('load', onLoaded, { once: true });
+        pendingListeners.push({ img, fn: onLoaded });
+      }
+      if (typeof img.decode === 'function') {
+        img.decode().then(bump).catch(() => {});
+      }
+    };
+
+    watchPendingImage(customTipImage);
+    watchPendingImage(settings?.customTipImage);
+    watchPendingImage(explicitDual);
+    watchPendingImage(settings?.paperTextureImage);
+    if (settings?.subTipImages) {
+      for (const img of settings.subTipImages) watchPendingImage(img);
+    }
+
+    if (
+      isVisible &&
+      preset &&
+      !customTipImage &&
+      !settings?.customTipImage &&
+      typeof canvasRef.current?.getContext === 'function'
+    ) {
+      const builtinCfg = getBuiltinBrushConfig(preset);
+      if (builtinCfg) {
+        watchPendingImage(builtinCfg.customTipImage);
+        watchPendingImage(builtinCfg.dualTipImage ?? builtinCfg.dualBrushConfig?.tipImage);
+        watchPendingImage(builtinCfg.paperTextureImage);
+        if (builtinCfg.subTipImages) {
+          for (const img of builtinCfg.subTipImages) watchPendingImage(img);
+        }
+      }
+    }
+
     return () => {
       cancelled = true;
+      for (const entry of pendingListeners) {
+        if (typeof entry.img.removeEventListener === 'function') {
+          entry.img.removeEventListener('load', entry.fn);
+        }
+      }
     };
   }, [
+    isVisible,
+    preset,
     customTipImage,
     tipUrl,
     dualTipUrl,
     paperUrl,
+    settings?.customTipImage,
     settings?.dualTipImage,
     settings?.dualBrushConfig?.tipImage,
     settings?.paperTextureImage,
     settings?.subTips,
+    settings?.subTipImages,
     settings?.dualSubTips,
     settings?.dualBrushConfig?.subTips,
   ]);

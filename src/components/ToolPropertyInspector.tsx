@@ -15,6 +15,13 @@ import {
   Trash2,
   Crop,
   AlertTriangle,
+  Bold,
+  Italic,
+  Underline,
+  AlignLeft,
+  AlignCenter,
+  AlignRight,
+  Pipette,
 } from 'lucide-react';
 import {
   BrushSettings,
@@ -44,6 +51,11 @@ import {
   isPaintTool,
 } from '../types/editor';
 import { isOpenShape } from '../utils/shapeEngine';
+import {
+  getTextFontOptions,
+  queryInstalledSystemFonts,
+  TEXT_QUICK_COLORS,
+} from '../utils/textSettings';
 import {
   GRADIENT_PRESETS,
   getSelectedMeshNodeIndices,
@@ -2015,22 +2027,44 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
       }
 
       if (currentTool === 'text') {
+        const fontOptions = getTextFontOptions(textSettings.fontFamily);
         return (
           <div className="p-2.5 space-y-3 overflow-y-auto flex-1">
-            <div className="text-[11px] font-medium text-ui-primary">Text</div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium text-ui-primary">Text</span>
+              <button
+                type="button"
+                onClick={() => toolStoreActions.resetTextSettings()}
+                title="Reset to plain white text without outline"
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ui-xs bg-ui-input hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary cursor-pointer transition-colors"
+              >
+                <RotateCcw className="w-2.5 h-2.5" />
+                <span>Plain White</span>
+              </button>
+            </div>
+
             <select
+              aria-label="Font Family"
               value={textSettings.fontFamily}
+              onFocus={() => {
+                void queryInstalledSystemFonts();
+              }}
               onChange={(e) => toolStoreActions.updateTextSettings({ fontFamily: e.target.value })}
-              className="w-full px-2 py-1 text-[11px] bg-ui-input border border-ui-subtle text-ui-primary rounded-ui-sm"
+              className="w-full px-2 py-1 text-[11px] bg-ui-input border border-ui-subtle text-ui-primary rounded-ui-sm cursor-pointer"
+              style={{ fontFamily: textSettings.fontFamily }}
             >
-              <option value="'Neucha', 'Anime Ace', 'Comic Sans MS', sans-serif">
-                Manga / Anime
-              </option>
-              <option value="'Anime Ace', 'Comic Sans MS', sans-serif">Anime Ace</option>
-              <option value="Arial, sans-serif">Arial</option>
-              <option value="Impact, sans-serif">Impact</option>
-              <option value="Georgia, serif">Georgia</option>
+              {fontOptions.map((f) => (
+                <option
+                  key={f.value}
+                  value={f.value}
+                  className="bg-ui-elevated text-ui-primary"
+                  style={{ fontFamily: f.value }}
+                >
+                  {f.label}
+                </option>
+              ))}
             </select>
+
             <SegmentedControl
               size="xs"
               fullWidth
@@ -2038,18 +2072,204 @@ export const ToolPropertyInspector: React.FC<ToolPropertyInspectorProps> = React
               value={textSettings.writingMode === 'vertical-rl' ? 'vertical-rl' : 'horizontal-tb'}
               onChange={(mode) => toolStoreActions.updateTextSettings({ writingMode: mode })}
               options={[
-                { value: 'horizontal-tb', label: 'Horiz' },
-                { value: 'vertical-rl', label: 'Vert' },
+                { value: 'horizontal-tb', label: 'Horizontal' },
+                { value: 'vertical-rl', label: 'Vertical' },
               ]}
             />
+
+            {/* Formatting & Alignment */}
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="flex items-center gap-0.5 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
+                <button
+                  type="button"
+                  title="Bold (Ctrl+B)"
+                  onClick={() => toolStoreActions.updateTextSettings({ bold: !textSettings.bold })}
+                  className={`w-6 h-5 rounded-ui-xs flex items-center justify-center cursor-pointer transition-colors ${
+                    textSettings.bold
+                      ? 'bg-ui-control-active text-ui-accent'
+                      : 'text-ui-muted hover:text-ui-primary'
+                  }`}
+                >
+                  <Bold className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Italic (Ctrl+I)"
+                  onClick={() =>
+                    toolStoreActions.updateTextSettings({ italic: !textSettings.italic })
+                  }
+                  className={`w-6 h-5 rounded-ui-xs flex items-center justify-center cursor-pointer transition-colors ${
+                    textSettings.italic
+                      ? 'bg-ui-control-active text-ui-accent'
+                      : 'text-ui-muted hover:text-ui-primary'
+                  }`}
+                >
+                  <Italic className="w-3 h-3" />
+                </button>
+                <button
+                  type="button"
+                  title="Underline (Ctrl+U)"
+                  onClick={() =>
+                    toolStoreActions.updateTextSettings({ underline: !textSettings.underline })
+                  }
+                  className={`w-6 h-5 rounded-ui-xs flex items-center justify-center cursor-pointer transition-colors ${
+                    textSettings.underline
+                      ? 'bg-ui-control-active text-ui-accent'
+                      : 'text-ui-muted hover:text-ui-primary'
+                  }`}
+                >
+                  <Underline className="w-3 h-3" />
+                </button>
+              </div>
+
+              <div className="flex items-center gap-0.5 bg-ui-input border border-ui-subtle p-0.5 rounded-ui-sm">
+                {(
+                  [
+                    { id: 'left', icon: <AlignLeft className="w-3 h-3" /> },
+                    { id: 'center', icon: <AlignCenter className="w-3 h-3" /> },
+                    { id: 'right', icon: <AlignRight className="w-3 h-3" /> },
+                  ] as const
+                ).map((a) => (
+                  <button
+                    key={a.id}
+                    type="button"
+                    title={`Align ${a.id}`}
+                    onClick={() => toolStoreActions.updateTextSettings({ align: a.id })}
+                    className={`w-6 h-5 rounded-ui-xs flex items-center justify-center cursor-pointer transition-colors ${
+                      textSettings.align === a.id
+                        ? 'bg-ui-control-active text-ui-accent'
+                        : 'text-ui-muted hover:text-ui-primary'
+                    }`}
+                  >
+                    {a.icon}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <CompactSlider
               label="Font Size"
-              valueLabel={`${textSettings.fontSize ?? 28}px`}
-              min={12}
-              max={160}
-              value={textSettings.fontSize ?? 28}
+              valueLabel={`${textSettings.fontSize ?? 36}px`}
+              min={6}
+              max={400}
+              value={textSettings.fontSize ?? 36}
               onChange={(v) => toolStoreActions.updateTextSettings({ fontSize: v })}
             />
+            <CompactSlider
+              label="Line Height"
+              valueLabel={`${(textSettings.lineSpacing ?? 1.25).toFixed(2)}×`}
+              min={0.7}
+              max={3.0}
+              step={0.05}
+              value={textSettings.lineSpacing ?? 1.25}
+              onChange={(v) => toolStoreActions.updateTextSettings({ lineSpacing: v })}
+            />
+            <CompactSlider
+              label="Letter Spacing"
+              valueLabel={`${(textSettings.letterSpacing ?? 0).toFixed(1)}px`}
+              min={-10}
+              max={40}
+              step={0.5}
+              value={textSettings.letterSpacing ?? 0}
+              onChange={(v) => toolStoreActions.updateTextSettings({ letterSpacing: v })}
+            />
+            <CompactSlider
+              label="Opacity"
+              valueLabel={`${Math.round((textSettings.opacity ?? 1) * 100)}%`}
+              min={5}
+              max={100}
+              step={1}
+              value={Math.round((textSettings.opacity ?? 1) * 100)}
+              onChange={(v) => toolStoreActions.updateTextSettings({ opacity: v / 100 })}
+            />
+
+            {/* Text Color */}
+            <div className="space-y-1.5 pt-2 border-t border-ui-subtle">
+              <div className="flex items-center justify-between text-[10px] text-ui-muted">
+                <span>Text Color</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    toolStoreActions.updateTextSettings({
+                      color: useToolStore.getState().primaryColor || '#ffffff',
+                    })
+                  }
+                  title="Copy current brush color"
+                  className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-ui-xs bg-ui-input hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary cursor-pointer"
+                >
+                  <Pipette className="w-2.5 h-2.5" />
+                  <span>Brush</span>
+                </button>
+              </div>
+              <div className="flex items-center gap-1.5 flex-wrap">
+                {TEXT_QUICK_COLORS.map((swatch) => (
+                  <button
+                    key={swatch.hex}
+                    type="button"
+                    title={swatch.label}
+                    onClick={() => toolStoreActions.updateTextSettings({ color: swatch.hex })}
+                    className={`w-5 h-5 rounded-ui-xs border cursor-pointer ${
+                      (textSettings.color || '#ffffff').toLowerCase() === swatch.hex
+                        ? 'border-ui-accent ring-1 ring-ui-accent-border'
+                        : 'border-ui-default hover:border-ui-strong'
+                    }`}
+                    style={{ backgroundColor: swatch.hex }}
+                  />
+                ))}
+                <input
+                  type="color"
+                  aria-label="Custom Text Color"
+                  value={textSettings.color || '#ffffff'}
+                  onChange={(e) => toolStoreActions.updateTextSettings({ color: e.target.value })}
+                  className="w-6 h-5 bg-transparent cursor-pointer border border-ui-default rounded-ui-xs"
+                />
+              </div>
+            </div>
+
+            {/* Optional Outline (off by default) */}
+            <div className="space-y-2 pt-2 border-t border-ui-subtle">
+              <label className="flex items-center justify-between text-[11px] text-ui-primary cursor-pointer">
+                <span>Outline</span>
+                <input
+                  type="checkbox"
+                  checked={Boolean(textSettings.outline)}
+                  onChange={(e) =>
+                    toolStoreActions.updateTextSettings({ outline: e.target.checked })
+                  }
+                  className="cursor-pointer"
+                />
+              </label>
+              {textSettings.outline && (
+                <div className="space-y-2">
+                  <CompactSlider
+                    label="Outline Width"
+                    valueLabel={`${textSettings.outlineWidth ?? 3}px`}
+                    min={1}
+                    max={24}
+                    value={textSettings.outlineWidth ?? 3}
+                    onChange={(v) => toolStoreActions.updateTextSettings({ outlineWidth: v })}
+                  />
+                  <div className="flex items-center justify-between text-[10px] text-ui-muted">
+                    <span>Outline Color</span>
+                    <input
+                      type="color"
+                      aria-label="Outline Color"
+                      value={textSettings.outlineColor || '#000000'}
+                      onChange={(e) =>
+                        toolStoreActions.updateTextSettings({ outlineColor: e.target.value })
+                      }
+                      className="w-6 h-5 bg-transparent cursor-pointer border border-ui-default rounded-ui-xs"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
+
+            <div className="text-[10px] text-ui-muted leading-relaxed pt-2 border-t border-ui-subtle space-y-0.5">
+              <div>• Click canvas to type, or drag to create a wrapped text box</div>
+              <div>• Click existing text to re-edit non-destructively</div>
+              <div>• Latest typography settings save automatically</div>
+            </div>
           </div>
         );
       }

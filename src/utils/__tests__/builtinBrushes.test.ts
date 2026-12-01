@@ -180,13 +180,14 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
     };
   });
 
-  it('registers all 35 built-in brushes cleanly across Pen (6), Sketch (5), Brush (9), Blend (6), and Natural Paint (9)', () => {
+  it('registers all 71 built-in brushes cleanly across Pen (10), Sketch (9), Brush (19), Blend (10), Natural Paint (13), and Texture & FX (10)', () => {
     expect(BUILTIN_BRUSH_SECTIONS.map((s) => s.id)).toEqual([
       'pen',
       'sketch',
       'brush',
       'blend',
       'natural-paint',
+      'texture-fx',
     ]);
 
     const penIds = BUILTIN_BRUSHES.filter((b) => b.category === 'pen').map((b) => b.id);
@@ -194,6 +195,7 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
     const brushIds = BUILTIN_BRUSHES.filter((b) => b.category === 'brush').map((b) => b.id);
     const blendIds = BUILTIN_BRUSHES.filter((b) => b.category === 'blend').map((b) => b.id);
     const naturalIds = BUILTIN_BRUSHES.filter((b) => b.category === 'natural-paint').map((b) => b.id);
+    const textureFxIds = BUILTIN_BRUSHES.filter((b) => b.category === 'texture-fx').map((b) => b.id);
 
     expect(penIds).toEqual([
       'g-pen',
@@ -202,6 +204,10 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
       'rough-pen',
       'dot-pen',
       'calligraphy',
+      'tapered-ink-liner',
+      'sumi-fude-brush',
+      'silk-embroidery-ribbon',
+      'fine-hair-wisp',
     ]);
     expect(sketchIds).toEqual([
       'mechanical-pencil',
@@ -209,6 +215,10 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
       'pencil-6b-8b',
       'charcoal-pencil',
       'standard-chalk',
+      'vine-charcoal-wash',
+      'compressed-charcoal-block',
+      'conte-sanguine-crayon',
+      'col-erase-sketch-pencil',
     ]);
     expect(brushIds).toEqual([
       'oil-flat-alla-prima',
@@ -220,6 +230,16 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
       'soft-glaze-airbrush',
       'atmospheric-grain-shader',
       'fine-detail-filbert',
+      'sculptural-hard-square',
+      'opaque-gouache-flat',
+      'tapered-painterly-oval',
+      'silky-hair-locks',
+      'dry-hair-sheen',
+      'rough-concept-bristle',
+      'wedge-chisel-gouache',
+      'translucent-watercolor-wash',
+      'pastel-blush-airbrush',
+      'metallic-specular-glint',
     ]);
     expect(blendIds).toEqual([
       'blend-velvet-soft',
@@ -228,6 +248,10 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
       'blend-rake-hair',
       'blend-canvas-scumble',
       'blend-fingertip',
+      'blend-charcoal-stump',
+      'blend-gouache-softener',
+      'blend-smoke-wisps',
+      'blend-palette-knife-smear',
     ]);
     expect(naturalIds).toEqual([
       'impasto-bristle-oil',
@@ -239,11 +263,28 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
       'granulating-watercolor',
       'oil-bristle-blender',
       'pastel-stick-canvas',
+      'wide-hog-flat-oil',
+      'splayed-fan-foliage',
+      'sumi-ink-wash-natural',
+      'matte-casein-tempera',
     ]);
-    expect(BUILTIN_BRUSHES).toHaveLength(35);
+    expect(textureFxIds).toEqual([
+      'painterly-foliage-leaves',
+      'bokeh-foreground-leaves',
+      'skin-freckles-pores',
+      'ethereal-smoke-mist',
+      'craggy-rock-bone',
+      'ember-ash-spatter',
+      'painterly-clouds',
+      'woven-brocade-fabric',
+      'luminous-rim-glow',
+      'stipple-halftone-grain',
+    ]);
+    expect(BUILTIN_BRUSHES).toHaveLength(71);
+    expect(new Set(BUILTIN_BRUSHES.map((b) => b.id)).size).toBe(71);
   });
 
-  it('generates deterministic non-empty PNG assets for tips, sub-tips, dual tips, and paper textures across all 35 presets', () => {
+  it('generates deterministic non-empty PNG assets for tips, sub-tips, dual tips, and paper textures across all 71 presets', () => {
     prewarmBuiltinBrushAssets();
     for (const def of BUILTIN_BRUSHES) {
       const cfg = getBuiltinBrushConfig(def.id);
@@ -575,9 +616,9 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
     expect(fineDetail.amountOfPaint!).toBeGreaterThanOrEqual(0.9);
   });
 
-  it('enforces pure-smear invariants across all 6 Blend brushes (zero blank deposition, zero first-contact foreground contamination)', () => {
+  it('enforces pure-smear invariants across all 10 Blend brushes (zero blank deposition, zero first-contact foreground contamination)', () => {
     const blendDefs = BUILTIN_BRUSHES.filter((b) => b.category === 'blend');
-    expect(blendDefs).toHaveLength(6);
+    expect(blendDefs).toHaveLength(10);
 
     const blankCanvas = createMockCanvas(64, 64);
     const blankSampler = new LayerPixelSampler(blankCanvas);
@@ -661,6 +702,55 @@ describe('Pre-Installed Standard Brushes, CSP Pen Port & Pro Painting/Blending P
     expect(getBuiltinBrushConfig('blend-fingertip')!.useBlur).toBe(false);
     expect(getBuiltinBrushConfig('blend-matte-chalk')!.paperTextureMode).toBe('compare');
     expect(getBuiltinBrushConfig('blend-canvas-scumble')!.surfaceTextureId).toBe('linen-canvas');
+    expect(getBuiltinBrushConfig('blend-charcoal-stump')!.useBlur).toBe(true);
+    expect(getBuiltinBrushConfig('blend-charcoal-stump')!.paperTextureMode).toBe('compare');
+    expect(getBuiltinBrushConfig('blend-gouache-softener')!.surfaceTextureId).toBe('gesso-board');
+    expect(getBuiltinBrushConfig('blend-smoke-wisps')!.useBlur).toBe(true);
+    expect(getBuiltinBrushConfig('blend-palette-knife-smear')!.useBlur).toBe(false);
+  });
+
+  it('calibrates the 36 pro brush additions (Ribbon embroidery, Dual Brush smoke/rock/sheen, multi-tip foliage/freckles, wet-edge gouache, and Add-Glow bloom)', () => {
+    // Silk Thread Multi-Line Ribbon
+    const silk = getBuiltinBrushConfig('silk-embroidery-ribbon')!;
+    expect(silk.isRibbon).toBe(true);
+    expect(silk.subTips?.length).toBe(3);
+    expect(silk.subTips?.[0].width).toBe(64);
+    expect(silk.subTips?.[0].height).toBe(512);
+    expect(silk.taper?.useIn).toBe(true);
+    expect(silk.taper?.useOut).toBe(true);
+
+    // Dual Brush pro additions resolve cleanly with valid secondary tips
+    for (const id of ['dry-hair-sheen', 'rough-concept-bristle', 'ethereal-smoke-mist', 'craggy-rock-bone']) {
+      const cfg = getBuiltinBrushConfig(id)!;
+      expect(cfg.dualBrush, `${id} dualBrush`).toBe(true);
+      expect(cfg.dualBrushConfig?.tipDataUrl).toMatch(/^data:image\/png;base64,/);
+      expect(cfg.dualBrushConfig?.tipImage).toBeDefined();
+      expect(resolveDualBrushConfig(cfg as BrushSettings)).not.toBeNull();
+    }
+
+    // Painterly Gouache Flat & Soft Watercolor Wash feature authentic wet-edge pooling
+    expect(getBuiltinBrushConfig('opaque-gouache-flat')!.wetEdge!).toBeGreaterThan(0.15);
+    expect(getBuiltinBrushConfig('translucent-watercolor-wash')!.wetEdge!).toBeGreaterThan(0.35);
+
+    // Multi-tip organic scatter & color dynamics for foliage, freckles, clouds, embers, stipple
+    const leaves = getBuiltinBrushConfig('painterly-foliage-leaves')!;
+    expect(leaves.subTips?.length).toBe(4);
+    expect(leaves.dynamics?.colorJitterEnabled).toBe(true);
+    expect(leaves.dynamics?.scatter!).toBeGreaterThan(0.5);
+
+    const freckles = getBuiltinBrushConfig('skin-freckles-pores')!;
+    expect(freckles.subTips?.length).toBe(4);
+    expect(freckles.dynamics?.scatter!).toBeGreaterThan(0.4);
+
+    // Optical Luminous Magic & Rim Glow uses add-glow blend mode and renders cleanly on transparent & opaque surfaces
+    const glow = getBuiltinBrushConfig('luminous-rim-glow')!;
+    expect(glow.brushCombineMode).toBe('add-glow');
+    const pxOut: [number, number, number, number] = [0, 0, 0, 0];
+    compositeBrushPixelInto(0, 0, 0, 0, 200, 120, 255, 160, 'source-over', 'add-glow', pxOut);
+    expect(pxOut[3]).toBe(160);
+    compositeBrushPixelInto(40, 30, 80, 255, 180, 100, 220, 128, 'source-over', 'add-glow', pxOut);
+    expect(pxOut[0]).toBeGreaterThan(40);
+    expect(pxOut[2]).toBeGreaterThan(80);
   });
 
   it('produces measurably smoother transitions across a hard color seam in SpatialTipMixer when useBlur is enabled', () => {

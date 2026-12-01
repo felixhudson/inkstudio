@@ -28,9 +28,11 @@ import {
 import { inferLayerTileFormat } from './exportGridPrep';
 import {
   encodeMaskBinary,
-  encodeNativeTileRecord,
+  encodeNativeTileRecordInto,
   generatePreviewPng,
 } from './inkCodec';
+import { sanitizeDocumentStem } from './fileNameUtils';
+import { TILE_BINARY_HEADER_BYTES } from './types';
 
 /**
  * Serializes a document into the native binary `.ink` ZIP container:
@@ -50,7 +52,9 @@ export async function serializeInkProject(
   manifest: InkProjectManifest;
 }> {
   const onProgress = data.onProgress;
-  const tileCompressionLevel = data.compressionLevel ?? 3;
+  // Level 1 DEFLATE in fflate is ~2.5-3.5x faster than level 3 on RGBA tile buffers with
+  // nearly identical file size, making repeated Ctrl+S resaves snappy.
+  const tileCompressionLevel = data.compressionLevel ?? 1;
   const resolvedGrid =
     tileGrid ??
     data.tileGrid ??
@@ -147,18 +151,24 @@ export async function serializeInkProject(
   });
   const preview = await generatePreviewPng(data, resolvedGrid);
 
-  // Wait for any in-flight timelapse keyframe capture so the latest stroke is included in the save
+  // Time-lapse keyframes are persisted in external local storage rather than embedded inside .ink
+  // archives (keeping saves fast and project files lightweight). Legacy embedding only runs if
+  // `embedTimelapseFrames` is explicitly requested.
+  const shouldEmbedFrames = Boolean(data.embedTimelapseFrames);
   const tlProvider = data.timelapseFrameProvider ?? null;
   if (tlProvider?.waitForPendingCapture) {
     await tlProvider.waitForPendingCapture().catch(() => {});
   }
   const tlSnapshot = tlProvider ? tlProvider.getSessionSnapshot() : null;
-  const explicitTimelapseFrames = Array.isArray(data.timelapseFrames) ? data.timelapseFrames : null;
-  const timelapseFramesSourceCount = explicitTimelapseFrames
-    ? explicitTimelapseFrames.length
-    : tlSnapshot
-      ? tlSnapshot.frames.length
-      : 0;
+  const explicitTimelapseFrames =
+    shouldEmbedFrames && Array.isArray(data.timelapseFrames) ? data.timelapseFrames : null;
+  const timelapseFramesSourceCount = shouldEmbedFrames
+    ? explicitTimelapseFrames
+      ? explicitTimelapseFrames.length
+      : tlSnapshot
+        ? tlSnapshot.frames.length
+        : 0
+    : 0;
   const hasTimelapseFramesToWrite = timelapseFramesSourceCount > 0;
 
   const tilesEndPct = hasTimelapseFramesToWrite ? 70 : 85;
@@ -185,6 +195,10 @@ export async function serializeInkProject(
     }
 
     const totalTiles = pendingTiles.length;
+    // Reuse a single scratch buffer across tiles to eliminate per-tile 256 KB GC allocations
+    let tileScratch = new Uint8Array(0);
+    const zeroFallbackByFormat = new Map<TileFormat, Uint8Array>();
+
     for (let i = 0; i < totalTiles; i++) {
       const { tile, sourceGrid, path } = pendingTiles[i];
 
@@ -196,10 +210,19 @@ export async function serializeInkProject(
         }
       }
       if (!rawBytes) {
-        rawBytes = new Uint8Array(getTileByteSize(tile.format));
+        let zeros = zeroFallbackByFormat.get(tile.format);
+        if (!zeros) {
+          zeros = new Uint8Array(getTileByteSize(tile.format));
+          zeroFallbackByFormat.set(tile.format, zeros);
+        }
+        rawBytes = zeros;
       }
 
-      const record = encodeNativeTileRecord(tile, rawBytes);
+      const requiredScratch = TILE_BINARY_HEADER_BYTES + rawBytes.byteLength;
+      if (tileScratch.byteLength < requiredScratch) {
+        tileScratch = new Uint8Array(requiredScratch);
+      }
+      const record = encodeNativeTileRecordInto(tile, rawBytes, tileScratch);
       const entry = new ZipDeflate(path, { level: tileCompressionLevel });
       zip.add(entry);
       entry.push(record, true);
@@ -326,10 +349,11 @@ export async function serializeInkProject(
     }
 
     let manifestTimelapse: InkTimelapseMetadata | null;
-    if (explicitTimelapseFrames !== null || tlProvider !== null) {
+    if (shouldEmbedFrames && (explicitTimelapseFrames !== null || tlProvider !== null)) {
       const enabled = tlSnapshot
         ? Boolean(tlSnapshot.enabled)
         : Boolean(data.timelapse?.enabled);
+      const recordingId = tlSnapshot?.recordingId ?? data.timelapse?.recordingId;
       if (enabled || savedTimelapseFrames.length > 0) {
         const maxSavedNextIndex = savedTimelapseFrames.reduce(
           (max, f) => Math.max(max, f.index + 1),
@@ -341,6 +365,7 @@ export async function serializeInkProject(
           maxSavedNextIndex
         );
         manifestTimelapse = {
+          ...(recordingId ? { recordingId } : {}),
           ...(data.timelapse?.fps !== undefined ? { fps: data.timelapse.fps } : {}),
           ...(data.timelapse?.resolution !== undefined
             ? { resolution: data.timelapse.resolution }
@@ -348,16 +373,63 @@ export async function serializeInkProject(
           ...(data.timelapse?.aspectRatio !== undefined
             ? { aspectRatio: data.timelapse.aspectRatio }
             : {}),
+          ...(data.timelapse?.quality !== undefined ? { quality: data.timelapse.quality } : {}),
+          ...(tlSnapshot?.captureArea ?? data.timelapse?.captureArea
+            ? { captureArea: tlSnapshot?.captureArea ?? data.timelapse?.captureArea }
+            : {}),
+          ...(tlSnapshot?.captureResolution ?? data.timelapse?.captureResolution
+            ? {
+                captureResolution:
+                  tlSnapshot?.captureResolution ?? data.timelapse?.captureResolution,
+              }
+            : {}),
           enabled,
           frameCount: savedTimelapseFrames.length,
           nextIndex,
-          ...(savedTimelapseFrames.length > 0 ? { frames: savedTimelapseFrames } : {}),
+          ...(savedTimelapseFrames.length > 0
+            ? { storageMode: 'embedded', frames: savedTimelapseFrames }
+            : {}),
         };
       } else {
         manifestTimelapse = null;
       }
+    } else if (tlSnapshot) {
+      const enabled = Boolean(tlSnapshot.enabled);
+      const frameCount = tlSnapshot.frames.length;
+      const recordingId = tlSnapshot.recordingId ?? data.timelapse?.recordingId;
+      if (enabled || frameCount > 0) {
+        manifestTimelapse = {
+          ...(recordingId ? { recordingId, storageMode: 'external' as const } : {}),
+          enabled,
+          frameCount,
+          nextIndex: Math.max(tlSnapshot.nextIndex, data.timelapse?.nextIndex ?? 0),
+          ...(tlSnapshot.captureArea ?? data.timelapse?.captureArea
+            ? { captureArea: tlSnapshot.captureArea ?? data.timelapse?.captureArea }
+            : {}),
+          ...(tlSnapshot.captureResolution ?? data.timelapse?.captureResolution
+            ? {
+                captureResolution:
+                  tlSnapshot.captureResolution ?? data.timelapse?.captureResolution,
+              }
+            : {}),
+          ...(data.timelapse?.fps !== undefined ? { fps: data.timelapse.fps } : {}),
+          ...(data.timelapse?.resolution !== undefined
+            ? { resolution: data.timelapse.resolution }
+            : {}),
+          ...(data.timelapse?.aspectRatio !== undefined
+            ? { aspectRatio: data.timelapse.aspectRatio }
+            : {}),
+          ...(data.timelapse?.quality !== undefined ? { quality: data.timelapse.quality } : {}),
+        };
+      } else {
+        manifestTimelapse = null;
+      }
+    } else if (data.timelapse) {
+      // Strip any embedded frame descriptors when writing lightweight external reference metadata
+      const { frames: _stripFrames, ...lightweightMeta } = data.timelapse;
+      manifestTimelapse = lightweightMeta;
     } else {
-      manifestTimelapse = data.timelapse ?? null;
+      manifestTimelapse = null;
     }
 
     const manifest: InkProjectManifest = {
@@ -365,7 +437,7 @@ export async function serializeInkProject(
       app: 'Ink Studio',
       version: '2.0',
       tileSize: TILE_SIZE,
-      name: data.name,
+      name: sanitizeDocumentStem(data.name, 'Untitled'),
       dimensions: {
         width: data.dimensions.width,
         height: data.dimensions.height,

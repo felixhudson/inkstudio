@@ -1,5 +1,67 @@
 # Changelog
 
+## v1.2.1
+
+### New
+- Added 36 new built-in artist brushes across every category
+- Added a new `Texture & FX` (`FX`) brush category with 10 illustration and environment brushes
+- Added an upgraded Time-lapse Studio with a live in-app preview player so you can watch your time-lapse at `15s`, `30s`, `60s`, `2m`, `Full`, or a custom length right inside the app before exporting
+- Added full playback controls to the time-lapse preview, including timeline scrubbing, frame-by-frame stepping, loop toggle, and `0.5×` / `1×` / `2×` playback speed
+- Added Full-Screen preview mode (`F` or double-click the preview) with auto-hiding controls and quick clip-length switching (`15s`, `30s`, `60s`, `2m`, `Full`)
+- Added a Capture Area selector so you can record `Artwork only` (clean upright canvas), `Canvas view` (your live pan, zoom, rotation, and flip), or `App window` (the entire Ink Studio window and panels), along with a Maximum capture size option (`720p`, `1080p`, `2K`, `4K`)
+- Added Watermark support for time-lapses
+- Added a local Library tab in Time-lapse Studio to browse, load/continue, or delete saved time-lapse recordings to free up disk space
+- Added support for importing Clip Studio Paint color sets (`.cls`) and PNG color palettes (`.png`) in the Color Sets panel (via the menu or drag-and-drop)
+- Renamed the `Sub View` panel to `References` and upgraded it with a PureRef-style Board mode so you can place, view, zoom, pan, rotate, and flip multiple reference images in one space
+- Added full individual card controls on the References board
+- Added 1-click Auto-Arrange layouts (`Pack Grid`, `Horizontal Strip`, and `Vertical Stack`) and direct clipboard pasting (`Ctrl+V` or the Paste button) in the References panel
+- Added an automatic Color Palette Extractor (`Key`) in the References panel that pulls the main colors from your active reference into clickable swatches, plus a live value percentage readout (`V%`) when sampling colors
+- Added Search & Filter in the Layers panel so you can quickly find layers
+- Added Layer Color Labels (8 colors plus None) assignable from the layer header or right-click menu
+- Added Solo / Isolate Layer: `Alt+Click` any layer's eye icon (or pick `Solo / Isolate Layer` from the right-click menu) to temporarily hide everything except that layer
+- Added a `Discard All Sessions` button to the crash recovery modal
+- Added interactive on-canvas cropping and resizing directly inside Resize Canvas (`Edit` -> `Resize Canvas...`) so you can drag corner and edge handles right on your artwork to crop in or expand outward
+- Added crop-tool controls on the canvas
+- Added a 1-click `Selection` button in Resize Canvas to snap the crop frame to your current selection
+
+### Improvements
+- Added full folder mask support so masked folders (including Pass-Through folders and Clip Studio Paint Frame Border Folders) properly clip all layers inside them across the canvas, Navigator preview, and exports
+- Imported `.clip` files now keep each layer's Monochrome / Grayscale expression settings, Black & White ink toggles, Layer Color tint, and Frame Border panel outlines
+- Built-in brush tips now load in small steps in the background so startup stays fast and smooth even with a much larger brush library
+- Time-lapse recordings are no longer stored inside `.ink` project files
+- Older `.ink` files that already contain embedded time-lapse frames are automatically moved to local storage when opened
+- Optimized time-lapse capture so recording stays out of the way while you draw, skips unchanged frames automatically, and runs smoothly even on large canvases
+- Improved time-lapse preview scrubbing and video export smoothness
+- Opening a `.ink` file now loads it directly in Ink Studio instead of opening a blank canvas
+- Opening a `.ink` file while Ink Studio is already running now opens it in the existing app window instead of launching a second window
+- Pressing `Ctrl+S` on a `.ink` file opened from your computer now saves directly back to that file without any problems
+- Made saving and resaving (`Ctrl+S`) `.ink` projects faster and safer, using atomic writes to prevent corrupted files
+- Save As and Export Image now pick the file location and format before processing, so canceling is instant and switching formats always exports in the selected type
+- Resaving the same project after restarting now updates its existing Recent Documents entry instead of creating duplicates
+- Reworked text rendering so letters use natural spacing and look crisp and authentic on the canvas, matching what you see while typing
+- Your latest text settings (font, size, color, spacing, alignment, style, and outline options) now save automatically and stay remembered across sessions
+- Clicking outside the text box or switching to another tool now automatically applies your text instead of losing it
+- Turned the Resize Canvas window into a non-blocking, draggable, collapsible floating panel
+- Manual crops and canvas expansions now also keep vector layers, text, speech balloons, and manga frames properly aligned
+
+### Bug Fixes
+- Fixed Clip Studio Paint (`.clip`) manga files created in real-world units (mm, cm, inches, pt, or Q) opening cropped to a tiny corner instead of their full page
+- Fixed black-only Monochrome and Grayscale ink layers in `.clip` files sometimes appearing invisible or pure white when opened
+- Fixed Paper and Solid Fill layers (including non-English Paper layers) in `.clip` files sometimes opening with missing or wrong colors
+- Fixed layer masks and manga frame masks in `.clip` files sometimes showing the whole page instead of hiding masked areas
+- Fixed 1-bit black-and-white manga `.psd` files opening tinted red instead of black and white
+- Fixed the page drop shadow appearing as four dark dots at the corners instead of a smooth shadow around the canvas
+- Fixed a ghosted duplicate of the canvas (with curved corner cutouts) appearing when opening files, resizing the viewport, or exporting large transparent images
+- Fixed the canvas border and drop shadow disappearing while panning, zooming, rotating, or with Layer Stack Caching turned off
+- Fixed artwork along the edges of large canvases slightly bleeding past the page border when zoomed out
+- Fixed some built-in brush stroke previews occasionally showing up blank in the Sub Tool list until you clicked or scrolled past them
+- Fixed filenames accumulating repeated extensions after multiple saves, exports, and restarts (e.g. `file_name.ink.ink.png.ink`)
+- Fixed `Ctrl+S` overwriting/renaming issues on reopened files and prevented overlapping saves when pressing `Ctrl+S` rapidly
+- Fixed new text accidentally switching to your current brush color (such as black) instead of keeping your saved text color
+- Fixed outlines overlapping neighboring letters when Text Outline is turned on
+- Fixed text shifting slightly in position or width when applying it to the canvas
+- Fixed double-vision ghosting behind the live preview when re-editing an existing text layer
+
 ## v1.2.0
 
 ### New

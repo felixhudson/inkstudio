@@ -2,12 +2,14 @@ import { useCallback } from 'react';
 import {
   AdjustmentLayerData,
   BlendMode,
+  LayerColorLabel,
   LayerItem,
   LayerStyles,
   TileDelta,
   isFolderLikeLayer,
 } from '../../types/editor';
 import { createCanvasThumbnail, get2DContext } from '../../utils/canvasUtils';
+import { computeBatchColorLabel } from '../../utils/layerOrganization';
 import { multiplayerService } from '../../services/multiplayerService';
 import {
   computeBatchLock,
@@ -150,6 +152,22 @@ export function useLayerPropertiesAndMasks(
       'layer'
     );
   }, [activeLayerIdRef, layersRef, recordLayerHistory, setLayers]);
+
+  // Assign organizational color label tag (batch applies if part of multi-selection)
+  const setLayerColorLabel = useCallback((id: string, colorLabel: LayerColorLabel) => {
+    const prev = layersRef.current;
+    const next = computeBatchColorLabel(prev, selectedLayerIdsRef.current, id, colorLabel);
+    if (next === prev) return;
+    layersRef.current = next;
+    setLayers(next);
+    recordLayerHistory(
+      'Set Layer Color Label',
+      id,
+      createLayerTreeSnapshotDelta(prev, next, activeLayerIdRef.current, activeLayerIdRef.current),
+      undefined,
+      'layer'
+    );
+  }, [activeLayerIdRef, layersRef, recordLayerHistory, selectedLayerIdsRef, setLayers]);
 
   // Add a non-destructive grayscale Layer Mask
   const addLayerMask = useCallback((layerId: string) => {
@@ -466,6 +484,7 @@ export function useLayerPropertiesAndMasks(
     toggleCollapse,
     toggleClipping,
     toggleAlphaLock,
+    setLayerColorLabel,
     addLayerMask,
     removeLayerMask,
     toggleLayerMask,

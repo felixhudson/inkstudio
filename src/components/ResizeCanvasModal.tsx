@@ -1,4 +1,4 @@
-import React, { useState, useId, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useId, useMemo, useEffect, useCallback, useRef } from 'react';
 import {
   X,
   Lock,
@@ -7,6 +7,12 @@ import {
   Printer,
   Maximize2,
   Check,
+  Crop,
+  RotateCcw,
+  GripHorizontal,
+  Grid3X3,
+  PanelRightClose,
+  SquareDashed,
   ArrowUpLeft,
   ArrowUp,
   ArrowUpRight,
@@ -19,6 +25,30 @@ import {
 } from 'lucide-react';
 import { CanvasDimensions } from '../types/editor';
 import { AnchorPosition, ResizeCanvasOptions } from '../types/settings';
+import { uiStoreActions, useUiStore } from '../stores';
+import {
+  CanvasResizeDraft,
+  CropGridMode,
+  MAX_CANVAS_DIM,
+  MIN_CANVAS_DIM,
+  RATIO_PRESETS,
+  applyAnchorToDraft,
+  applyCropXToDraft,
+  applyCropYToDraft,
+  applyFitBoundsToDraft,
+  applyHeightToDraft,
+  applyLockRatioToggleToDraft,
+  applyRatioPresetToDraft,
+  applyResetCropToDraft,
+  applyScaleContentToggleToDraft,
+  applySwapDimensionsToDraft,
+  applyWidthToDraft,
+  createInitialCanvasResizeDraft,
+  cycleCropGridMode,
+  draftToResizeCanvasOptions,
+  isCropModified,
+  nudgeCropDraft,
+} from '../utils/canvasResizeCrop';
 import { DPI_PRESETS } from './NewCanvasModal';
 
 function gcd(a: number, b: number): number {
@@ -26,16 +56,6 @@ function gcd(a: number, b: number): number {
   b = Math.round(Math.abs(b));
   return b ? gcd(b, a % b) : a;
 }
-
-const RATIO_PRESETS = [
-  { label: '16:9', x: 16, y: 9 },
-  { label: '1:1', x: 1, y: 1 },
-  { label: '4:3', x: 4, y: 3 },
-  { label: '3:2', x: 3, y: 2 },
-  { label: '9:16', x: 9, y: 16 },
-  { label: '2:3', x: 2, y: 3 },
-  { label: '21:9', x: 21, y: 9 },
-];
 
 const ANCHOR_GRID: { id: AnchorPosition; label: string; icon: React.ReactNode }[] = [
   { id: 'top-left', label: 'Top Left', icon: <ArrowUpLeft className="w-3.5 h-3.5" /> },
@@ -49,11 +69,92 @@ const ANCHOR_GRID: { id: AnchorPosition; label: string; icon: React.ReactNode }[
   { id: 'bottom-right', label: 'Bottom Right', icon: <ArrowDownRight className="w-3.5 h-3.5" /> },
 ];
 
+const ANCHOR_LABELS: Record<AnchorPosition, string> = {
+  'top-left': 'Top Left',
+  top: 'Top Center',
+  'top-right': 'Top Right',
+  left: 'Middle Left',
+  center: 'Center',
+  right: 'Middle Right',
+  'bottom-left': 'Bottom Left',
+  bottom: 'Bottom Center',
+  'bottom-right': 'Bottom Right',
+};
+
+function formatGridMode(mode: CropGridMode): string {
+  if (mode === 'thirds') return 'Thirds';
+  if (mode === 'golden') return 'Golden';
+  return 'Off';
+}
+
+interface NumericDraftInputProps {
+  id: string;
+  value: number;
+  min: number;
+  max: number;
+  onCommit: (val: number) => void;
+  className?: string;
+}
+
+const NumericDraftInput: React.FC<NumericDraftInputProps> = ({
+  id,
+  value,
+  min,
+  max,
+  onCommit,
+  className,
+}) => {
+  const [editingText, setEditingText] = useState<string | null>(null);
+  const isFocusedRef = useRef(false);
+
+  const displayed = editingText !== null ? editingText : String(value);
+
+  return (
+    <input
+      id={id}
+      type="number"
+      min={min}
+      max={max}
+      value={displayed}
+      onFocus={() => {
+        isFocusedRef.current = true;
+        setEditingText(String(value));
+      }}
+      onChange={(e) => {
+        const raw = e.target.value;
+        if (isFocusedRef.current) {
+          setEditingText(raw);
+        }
+        const trimmed = raw.trim();
+        if (trimmed === '' || trimmed === '-') return;
+        const parsed = Number(trimmed);
+        if (Number.isFinite(parsed)) {
+          // For positive-only dimensions, wait for blur if typed value is < min (e.g. typing "800" starting with "0")
+          if (min >= 1 && parsed < min) return;
+          onCommit(parsed);
+        }
+      }}
+      onBlur={() => {
+        isFocusedRef.current = false;
+        if (editingText !== null) {
+          const parsed = Number(editingText.trim());
+          if (editingText.trim() !== '' && Number.isFinite(parsed)) {
+            onCommit(parsed);
+          }
+          setEditingText(null);
+        }
+      }}
+      className={className}
+    />
+  );
+};
+
 interface ResizeCanvasModalProps {
   isOpen: boolean;
   onClose: () => void;
   currentDimensions: CanvasDimensions;
   onResize: (options: ResizeCanvasOptions) => void;
+  selectionBounds?: { x: number; y: number; width: number; height: number } | null;
 }
 
 export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
@@ -61,62 +162,160 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
   onClose,
   currentDimensions,
   onResize,
+  selectionBounds = null,
 }) => {
   const widthInputId = useId();
   const heightInputId = useId();
+  const cropXInputId = useId();
+  const cropYInputId = useId();
   const dpiInputId = useId();
 
-  const [width, setWidth] = useState<number>(currentDimensions.width);
-  const [height, setHeight] = useState<number>(currentDimensions.height);
-  const [dpi, setDpi] = useState<number>(currentDimensions.dpi || 300);
-  const [lockRatio, setLockRatio] = useState<boolean>(true);
-  const [scaleContent, setScaleContent] = useState<boolean>(false);
-  const [anchor, setAnchor] = useState<AnchorPosition>('center');
+  const storeDraft = useUiStore((s) => s.canvasResizeDraft);
+  const isInspectorCollapsed = useUiStore((s) => s.isResizeInspectorCollapsed);
 
-  // Keep track of locked aspect ratio values
-  const [ratioX, setRatioX] = useState<number>(currentDimensions.width);
-  const [ratioY, setRatioY] = useState<number>(currentDimensions.height);
+  const userToggledLockRef = useRef(false);
+  const [pos, setPos] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const isDraggingWindowRef = useRef(false);
+  const dragStartRef = useRef({ startX: 0, startY: 0, initX: 0, initY: 0 });
 
-  // Synchronize when opening
+  // Ensure draft is initialized and synchronized whenever opened
   useEffect(() => {
-    if (isOpen) {
-      setWidth(currentDimensions.width);
-      setHeight(currentDimensions.height);
-      setDpi(currentDimensions.dpi || 300);
-      setRatioX(currentDimensions.width);
-      setRatioY(currentDimensions.height);
+    if (!isOpen) return;
+    userToggledLockRef.current = false;
+    setPos({ x: 0, y: 0 });
+    const existing = useUiStore.getState().canvasResizeDraft;
+    if (
+      !existing ||
+      existing.originWidth !== currentDimensions.width ||
+      existing.originHeight !== currentDimensions.height
+    ) {
+      uiStoreActions.updateCanvasResizeDraft(createInitialCanvasResizeDraft(currentDimensions));
     }
   }, [isOpen, currentDimensions]);
 
+  const draft: CanvasResizeDraft = useMemo(
+    () => storeDraft ?? createInitialCanvasResizeDraft(currentDimensions),
+    [storeDraft, currentDimensions]
+  );
+
+  const updateDraft = useCallback(
+    (updater: (prev: CanvasResizeDraft) => CanvasResizeDraft) => {
+      const current =
+        useUiStore.getState().canvasResizeDraft ??
+        createInitialCanvasResizeDraft(currentDimensions);
+      uiStoreActions.updateCanvasResizeDraft(updater(current));
+    },
+    [currentDimensions]
+  );
+
   const handleApplyResize = useCallback(() => {
-    onResize({
-      width,
-      height,
-      dpi: Math.max(1, Math.round(dpi)),
-      scaleContent,
-      anchor,
-    });
+    const latest =
+      useUiStore.getState().canvasResizeDraft ??
+      createInitialCanvasResizeDraft(currentDimensions);
+    onResize(draftToResizeCanvasOptions(latest));
     onClose();
-  }, [onResize, width, height, dpi, scaleContent, anchor, onClose]);
+  }, [currentDimensions, onResize, onClose]);
 
   useEffect(() => {
     if (!isOpen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      const isTextLike =
+        tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || Boolean(target?.isContentEditable);
+
       if (e.key === 'Escape') {
         e.preventDefault();
         e.stopPropagation();
         onClose();
-      } else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+        return;
+      }
+
+      if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
         e.preventDefault();
         e.stopPropagation();
+        if (target && tag === 'INPUT') {
+          target.blur();
+        }
         handleApplyResize();
+        return;
+      }
+
+      if (e.key === 'Enter' && tag !== 'BUTTON' && tag !== 'SELECT' && tag !== 'TEXTAREA') {
+        e.preventDefault();
+        e.stopPropagation();
+        if (target && tag === 'INPUT') {
+          target.blur();
+        }
+        handleApplyResize();
+        return;
+      }
+
+      if (!isTextLike && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        const step = e.shiftKey ? 10 : 1;
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateDraft((prev) => nudgeCropDraft(prev, -step, 0));
+        } else if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateDraft((prev) => nudgeCropDraft(prev, step, 0));
+        } else if (e.key === 'ArrowUp') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateDraft((prev) => nudgeCropDraft(prev, 0, -step));
+        } else if (e.key === 'ArrowDown') {
+          e.preventDefault();
+          e.stopPropagation();
+          updateDraft((prev) => nudgeCropDraft(prev, 0, step));
+        }
       }
     };
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [isOpen, onClose, handleApplyResize]);
+  }, [isOpen, onClose, handleApplyResize, updateDraft]);
 
-  // Simplified aspect ratio string
+  // Floating window drag handlers
+  const handleWindowDragStart = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if ((e.target as HTMLElement).closest('button')) return;
+    isDraggingWindowRef.current = true;
+    dragStartRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      initX: pos.x,
+      initY: pos.y,
+    };
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // Ignore synthetic capture error
+    }
+  };
+
+  const handleWindowDragMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingWindowRef.current) return;
+    const dx = e.clientX - dragStartRef.current.startX;
+    const dy = e.clientY - dragStartRef.current.startY;
+    setPos({
+      x: dragStartRef.current.initX + dx,
+      y: dragStartRef.current.initY + dy,
+    });
+  };
+
+  const handleWindowDragEnd = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingWindowRef.current) return;
+    isDraggingWindowRef.current = false;
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      // Ignore
+    }
+  };
+
+  const { width, height, dpi, lockRatio, scaleContent, anchor, cropX, cropY, gridMode } = draft;
+
   const simplifiedRatio = useMemo(() => {
     if (width <= 0 || height <= 0) return '1:1';
     const divisor = gcd(width, height);
@@ -129,21 +328,18 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
     return `${dec}:1`;
   }, [width, height]);
 
-  // Dimension scaling percentages relative to current canvas
-  const percentW = useMemo(() => {
-    return Math.round((width / (currentDimensions.width || 1)) * 100);
-  }, [width, currentDimensions.width]);
+  const percentW = useMemo(
+    () => Math.round((width / (currentDimensions.width || 1)) * 100),
+    [width, currentDimensions.width]
+  );
 
-  const percentH = useMemo(() => {
-    return Math.round((height / (currentDimensions.height || 1)) * 100);
-  }, [height, currentDimensions.height]);
+  const percentH = useMemo(
+    () => Math.round((height / (currentDimensions.height || 1)) * 100),
+    [height, currentDimensions.height]
+  );
 
-  // Megapixels
-  const megapixels = useMemo(() => {
-    return ((width * height) / 1000000).toFixed(2);
-  }, [width, height]);
+  const megapixels = useMemo(() => ((width * height) / 1000000).toFixed(2), [width, height]);
 
-  // Physical print sizes
   const printDimensionsCm = useMemo(() => {
     const safeDpi = Math.max(1, dpi);
     return {
@@ -152,79 +348,130 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
     };
   }, [width, height, dpi]);
 
-  const handleWidthChange = (val: number) => {
-    const newW = Math.max(1, Math.min(16384, Math.round(val)));
-    setWidth(newW);
-    if (lockRatio && ratioX > 0 && ratioY > 0) {
-      const newH = Math.max(1, Math.round((newW * ratioY) / ratioX));
-      setHeight(newH);
-    }
+  const modified = isCropModified(draft);
+
+  const handleToggleLockRatio = () => {
+    userToggledLockRef.current = true;
+    updateDraft((prev) => applyLockRatioToggleToDraft(prev, !prev.lockRatio));
   };
 
-  const handleHeightChange = (val: number) => {
-    const newH = Math.max(1, Math.min(16384, Math.round(val)));
-    setHeight(newH);
-    if (lockRatio && ratioX > 0 && ratioY > 0) {
-      const newW = Math.max(1, Math.round((newH * ratioX) / ratioY));
-      setWidth(newW);
-    }
+  const handleSetScaleContent = (nextScale: boolean) => {
+    const shouldAutoLock = nextScale && !userToggledLockRef.current;
+    updateDraft((prev) => applyScaleContentToggleToDraft(prev, nextScale, shouldAutoLock));
   };
 
-  const handleSwapDimensions = () => {
-    const prevW = width;
-    const prevH = height;
-    setWidth(prevH);
-    setHeight(prevW);
-    setRatioX(ratioY);
-    setRatioY(ratioX);
-  };
+  if (!isOpen || isInspectorCollapsed) return null;
 
-  const handleApplyRatioPreset = (x: number, y: number) => {
-    setRatioX(x);
-    setRatioY(y);
-    const newH = Math.max(1, Math.round((width * y) / x));
-    setHeight(newH);
-  };
-
-  if (!isOpen) return null;
+  const isCropping = !scaleContent;
+  const applyButtonLabel = isCropping && modified ? 'Apply Crop & Resize' : 'Resize Canvas';
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="resize-canvas-modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center bg-ui-overlay p-4 select-none"
-      onClick={onClose}
+      className="fixed inset-0 z-[49] pointer-events-none flex items-start justify-end p-3 sm:p-4 pt-12 sm:pt-14 select-none"
     >
       <div
-        onClick={(e) => e.stopPropagation()}
-        className="bg-ui-panel border border-ui-default rounded-ui-lg shadow-ui-popover w-full max-w-[600px] flex flex-col overflow-hidden text-xs text-ui-primary"
+        role="dialog"
+        aria-modal="false"
+        aria-labelledby="resize-canvas-modal-title"
+        data-allow-canvas-nav="true"
+        onPointerDown={(e) => e.stopPropagation()}
+        style={{
+          transform: `translate3d(${pos.x}px, ${pos.y}px, 0)`,
+        }}
+        className="pointer-events-auto bg-ui-panel/98 backdrop-blur-sm border border-ui-default rounded-ui-lg shadow-ui-popover w-[360px] max-w-[92vw] flex flex-col overflow-hidden text-xs text-ui-primary"
       >
-        {/* Header */}
-        <div className="h-10 px-4 bg-ui-header border-b border-ui-subtle flex items-center justify-between shrink-0">
-          <div className="flex items-center gap-2">
-            <Maximize2 className="w-3.5 h-3.5 text-ui-accent" />
-            <h2 id="resize-canvas-modal-title" className="text-xs font-medium text-ui-primary tracking-wide">
+        {/* Draggable Header */}
+        <div
+          onPointerDown={handleWindowDragStart}
+          onPointerMove={handleWindowDragMove}
+          onPointerUp={handleWindowDragEnd}
+          onPointerCancel={handleWindowDragEnd}
+          onDoubleClick={() => setPos({ x: 0, y: 0 })}
+          className="h-9 px-3 bg-ui-header border-b border-ui-subtle flex items-center justify-between shrink-0 cursor-move"
+          title="Drag to move panel · Double-click to reset position"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            {isCropping ? (
+              <Crop className="w-3.5 h-3.5 text-ui-accent shrink-0" />
+            ) : (
+              <Maximize2 className="w-3.5 h-3.5 text-ui-accent shrink-0" />
+            )}
+            <h2
+              id="resize-canvas-modal-title"
+              className="text-xs font-medium text-ui-primary tracking-wide truncate"
+            >
               Resize Canvas
             </h2>
+            <GripHorizontal className="w-3.5 h-3.5 text-ui-disabled shrink-0" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close"
-            title="Cancel (Esc)"
-            className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
+
+          <div className="flex items-center gap-0.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => uiStoreActions.setResizeInspectorCollapsed(true)}
+              aria-label="Collapse panel"
+              title="Hide panel while cropping on canvas"
+              className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
+            >
+              <PanelRightClose className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close"
+              title="Cancel (Esc)"
+              className="w-6 h-6 rounded-ui-sm flex items-center justify-center text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover transition-colors cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
-        <div className="p-4 space-y-3.5 max-h-[82vh] overflow-y-auto">
-          {/* Current Canvas Status Bar */}
-          <div className="bg-ui-header border border-ui-subtle rounded-ui-md px-3.5 py-2 flex items-center justify-between">
-            <span className="text-ui-muted text-[11px]">Current Dimensions</span>
-            <div className="flex items-center gap-2 font-ui-mono tabular-nums text-xs">
+        <div className="p-3 space-y-2.5 max-h-[calc(100vh-150px)] overflow-y-auto">
+          {/* Mode Toggle */}
+          <div className="grid grid-cols-2 gap-1.5">
+            <button
+              type="button"
+              onClick={() => handleSetScaleContent(false)}
+              className={`p-2 rounded-ui-md border text-left transition-colors cursor-pointer ${
+                isCropping
+                  ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-primary'
+                  : 'bg-ui-header border-ui-subtle text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-medium text-[11px] text-ui-primary mb-0.5">
+                <Crop className="w-3 h-3 text-ui-accent shrink-0" />
+                <span>Canvas Bounds</span>
+              </div>
+              <p className="text-[10px] text-ui-muted leading-tight">
+                Crop or expand directly on canvas without distorting pixels.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleSetScaleContent(true)}
+              className={`p-2 rounded-ui-md border text-left transition-colors cursor-pointer ${
+                scaleContent
+                  ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-primary'
+                  : 'bg-ui-header border-ui-subtle text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
+              }`}
+            >
+              <div className="flex items-center gap-1.5 font-medium text-[11px] text-ui-primary mb-0.5">
+                <Maximize2 className="w-3 h-3 text-ui-accent shrink-0" />
+                <span>Scale Content</span>
+              </div>
+              <p className="text-[10px] text-ui-muted leading-tight">
+                Resamples and scales all artwork to new dimensions.
+              </p>
+            </button>
+          </div>
+
+          {/* Current Dimensions Status Bar */}
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md px-3 py-1.5 flex items-center justify-between">
+            <span className="text-ui-muted text-[11px]">Current</span>
+            <div className="flex items-center gap-1.5 font-ui-mono tabular-nums text-[11px]">
               <span className="text-ui-primary font-medium">
                 {currentDimensions.width} × {currentDimensions.height} px
               </span>
@@ -233,53 +480,62 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
             </div>
           </div>
 
-          {/* New Dimensions & Keep Aspect Ratio */}
-          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3.5 space-y-3">
+          {/* New Dimensions & Aspect Ratio */}
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-2.5 space-y-2.5">
             <div className="flex items-center justify-between">
               <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider">
                 New Dimensions
               </span>
-              <div className="flex items-center gap-1.5">
+              <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  onClick={() => setLockRatio(!lockRatio)}
-                  className={`flex items-center gap-1.5 px-2.5 py-1 rounded-ui-sm text-[11px] transition-colors border cursor-pointer ${
+                  onClick={handleToggleLockRatio}
+                  className={`flex items-center gap-1 px-2 py-0.5 rounded-ui-sm text-[10px] transition-colors border cursor-pointer ${
                     lockRatio
                       ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-accent font-medium'
                       : 'bg-ui-control border-ui-subtle text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
                   }`}
-                  title={lockRatio ? 'Keep aspect ratio: editing width updates height' : 'Aspect ratio unlocked'}
+                  title={
+                    lockRatio
+                      ? 'Keep aspect ratio locked (Shift also locks while dragging)'
+                      : 'Aspect ratio free (hold Shift while dragging handles to lock)'
+                  }
                 >
-                  {lockRatio ? <Lock className="w-3 h-3" /> : <Unlock className="w-3 h-3 text-ui-icon-muted" />}
+                  {lockRatio ? (
+                    <Lock className="w-2.5 h-2.5" />
+                  ) : (
+                    <Unlock className="w-2.5 h-2.5 text-ui-icon-muted" />
+                  )}
                   <span>{lockRatio ? 'Keep Aspect Ratio' : 'Ratio Free'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={handleSwapDimensions}
+                  onClick={() => updateDraft((prev) => applySwapDimensionsToDraft(prev))}
                   className="p-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-ui-muted hover:text-ui-primary transition-colors cursor-pointer"
                   title="Swap Width and Height (Landscape ⇄ Portrait)"
                 >
-                  <ArrowLeftRight className="w-3.5 h-3.5" />
+                  <ArrowLeftRight className="w-3 h-3" />
                 </button>
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="grid grid-cols-2 gap-2.5">
               <div className="space-y-1">
                 <div className="flex items-center justify-between">
                   <label htmlFor={widthInputId} className="text-[11px] text-ui-muted">
                     Width (px)
                   </label>
-                  <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">{percentW}%</span>
+                  <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">
+                    {percentW}%
+                  </span>
                 </div>
-                <input
+                <NumericDraftInput
                   id={widthInputId}
-                  type="number"
-                  min="64"
-                  max="16384"
+                  min={MIN_CANVAS_DIM}
+                  max={MAX_CANVAS_DIM}
                   value={width}
-                  onChange={(e) => handleWidthChange(Number(e.target.value))}
-                  className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-3 py-1.5 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
+                  onCommit={(val) => updateDraft((prev) => applyWidthToDraft(prev, val))}
+                  className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-2.5 py-1 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                 />
               </div>
 
@@ -288,155 +544,164 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                   <label htmlFor={heightInputId} className="text-[11px] text-ui-muted">
                     Height (px)
                   </label>
-                  <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">{percentH}%</span>
+                  <span className="text-[10px] font-ui-mono tabular-nums text-ui-muted">
+                    {percentH}%
+                  </span>
                 </div>
-                <input
+                <NumericDraftInput
                   id={heightInputId}
-                  type="number"
-                  min="64"
-                  max="16384"
+                  min={MIN_CANVAS_DIM}
+                  max={MAX_CANVAS_DIM}
                   value={height}
-                  onChange={(e) => handleHeightChange(Number(e.target.value))}
-                  className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-3 py-1.5 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
+                  onCommit={(val) => updateDraft((prev) => applyHeightToDraft(prev, val))}
+                  className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-2.5 py-1 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
                 />
               </div>
             </div>
 
             {/* Quick Ratio Presets */}
-            <div className="flex items-center gap-2 pt-0.5">
-              <span className="text-[11px] text-ui-muted whitespace-nowrap">Ratio Presets:</span>
-              <div className="flex flex-wrap gap-1.5">
-                {RATIO_PRESETS.map((r) => {
-                  const isActive = Math.abs(width / height - r.x / r.y) < 0.01;
-                  return (
-                    <button
-                      key={r.label}
-                      type="button"
-                      onClick={() => handleApplyRatioPreset(r.x, r.y)}
-                      className={`px-2 py-0.5 rounded-ui-sm text-[11px] font-ui-mono tabular-nums transition-colors border cursor-pointer ${
-                        isActive
-                          ? 'bg-ui-accent border-transparent text-ui-accent-contrast font-medium'
-                          : 'bg-ui-input border-ui-subtle text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
-                      }`}
-                    >
-                      {r.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Resolution (DPI) */}
-          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3.5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <div className="flex items-center gap-1.5">
-                <Printer className="w-3.5 h-3.5 text-ui-icon-muted" />
-                <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider">
-                  Resolution (DPI / PPI)
-                </span>
-              </div>
-              <span className="font-ui-mono tabular-nums text-[11px] text-ui-accent">
-                Print: {printDimensionsCm.w} × {printDimensionsCm.h} cm
-              </span>
-            </div>
-
-            <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5">
-              {DPI_PRESETS.map((p) => {
-                const isSelected = dpi === p.dpi;
+            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  userToggledLockRef.current = true;
+                  updateDraft((prev) => applyLockRatioToggleToDraft(prev, false));
+                }}
+                className={`px-1.5 py-0.5 rounded-ui-sm text-[10px] font-medium transition-colors border cursor-pointer ${
+                  !lockRatio
+                    ? 'bg-ui-accent border-transparent text-ui-accent-contrast'
+                    : 'bg-ui-input border-ui-subtle text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
+                }`}
+              >
+                Free
+              </button>
+              {RATIO_PRESETS.map((r) => {
+                const isActive = lockRatio && Math.abs(width / Math.max(1, height) - r.x / r.y) < 0.015;
                 return (
                   <button
-                    key={p.dpi}
+                    key={r.label}
                     type="button"
-                    onClick={() => setDpi(p.dpi)}
-                    className={`flex flex-col items-center justify-center py-1.5 px-1 rounded-ui-sm border transition-colors cursor-pointer ${
-                      isSelected
+                    onClick={() => {
+                      userToggledLockRef.current = true;
+                      updateDraft((prev) => applyRatioPresetToDraft(prev, r.x, r.y));
+                    }}
+                    className={`px-1.5 py-0.5 rounded-ui-sm text-[10px] font-ui-mono tabular-nums transition-colors border cursor-pointer ${
+                      isActive
                         ? 'bg-ui-accent border-transparent text-ui-accent-contrast font-medium'
                         : 'bg-ui-input border-ui-subtle text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
                     }`}
                   >
-                    <span className="font-ui-mono tabular-nums text-xs font-semibold">{p.dpi}</span>
-                    <span className="text-[9px] opacity-75">{p.desc}</span>
+                    {r.label}
                   </button>
                 );
               })}
             </div>
-
-            <div className="pt-2 border-t border-ui-subtle flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <label htmlFor={dpiInputId} className="text-[11px] text-ui-muted">
-                  Manual DPI:
-                </label>
-                <input
-                  id={dpiInputId}
-                  type="number"
-                  min="1"
-                  max="4800"
-                  value={dpi}
-                  onChange={(e) => setDpi(Math.max(1, Math.min(4800, Number(e.target.value) || 1)))}
-                  className="w-20 bg-ui-input border border-ui-default rounded-ui-sm px-2.5 py-1 text-center font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
-                />
-              </div>
-              <span className="text-[11px] text-ui-muted font-ui-mono tabular-nums">Total Pixels: {megapixels} MP</span>
-            </div>
           </div>
 
-          {/* Mode & Anchor Grid */}
-          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-3.5 space-y-3">
-            <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider block">
-              Resize Behavior &amp; Anchor
-            </span>
+          {/* Interactive Crop Bounds & Anchor (Canvas Bounds Mode) */}
+          {isCropping && (
+            <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-2.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider">
+                  Crop Frame &amp; Anchor
+                </span>
+                <span className="text-[10px] text-ui-accent font-medium truncate">
+                  {anchor ? ANCHOR_LABELS[anchor] : 'Custom Crop'}
+                </span>
+              </div>
 
-            {/* Mode Toggle */}
-            <div className="grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                onClick={() => setScaleContent(false)}
-                className={`p-2.5 rounded-ui-md border text-left transition-colors cursor-pointer ${
-                  !scaleContent
-                    ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-primary'
-                    : 'bg-ui-panel border-ui-subtle text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
-                }`}
-              >
-                <div className="font-medium text-xs text-ui-primary mb-0.5">Canvas Bounds (Anchor)</div>
-                <p className="text-[10px] text-ui-muted leading-snug">
-                  Expands or crops canvas area around artwork without distorting pixels.
-                </p>
-              </button>
+              {/* Crop Offset X / Y */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <div className="space-y-0.5">
+                  <label htmlFor={cropXInputId} className="text-[10px] text-ui-muted block">
+                    Crop X (px)
+                  </label>
+                  <NumericDraftInput
+                    id={cropXInputId}
+                    min={-MAX_CANVAS_DIM}
+                    max={MAX_CANVAS_DIM}
+                    value={cropX}
+                    onCommit={(val) => updateDraft((prev) => applyCropXToDraft(prev, val))}
+                    className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-2.5 py-1 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
+                  />
+                </div>
+                <div className="space-y-0.5">
+                  <label htmlFor={cropYInputId} className="text-[10px] text-ui-muted block">
+                    Crop Y (px)
+                  </label>
+                  <NumericDraftInput
+                    id={cropYInputId}
+                    min={-MAX_CANVAS_DIM}
+                    max={MAX_CANVAS_DIM}
+                    value={cropY}
+                    onCommit={(val) => updateDraft((prev) => applyCropYToDraft(prev, val))}
+                    className="w-full bg-ui-input border border-ui-default rounded-ui-sm px-2.5 py-1 font-ui-mono tabular-nums text-xs text-ui-primary focus:border-ui-focus"
+                  />
+                </div>
+              </div>
 
-              <button
-                type="button"
-                onClick={() => setScaleContent(true)}
-                className={`p-2.5 rounded-ui-md border text-left transition-colors cursor-pointer ${
-                  scaleContent
-                    ? 'bg-ui-accent-subtle border-ui-accent-border text-ui-primary'
-                    : 'bg-ui-panel border-ui-subtle text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
-                }`}
-              >
-                <div className="font-medium text-xs text-ui-primary mb-0.5">Scale Content (Resample)</div>
-                <p className="text-[10px] text-ui-muted leading-snug">
-                  Stretches and scales all layer artwork to match the new dimensions.
-                </p>
-              </button>
-            </div>
+              {/* 3x3 Anchor Grid + On-Canvas Crop Shortcuts */}
+              <div className="pt-2 border-t border-ui-subtle flex items-center justify-between gap-2">
+                <div className="space-y-1.5 min-w-0 flex-1">
+                  <p className="text-[10px] text-ui-muted leading-snug">
+                    Drag handles on canvas to crop or expand. Drag inside to move, or drag outside to draw a new crop.
+                  </p>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <button
+                      type="button"
+                      disabled={!modified}
+                      onClick={() => updateDraft((prev) => applyResetCropToDraft(prev))}
+                      className={`inline-flex items-center gap-1 px-2 py-1 rounded-ui-xs border text-[10px] transition-colors ${
+                        modified
+                          ? 'bg-ui-control hover:bg-ui-control-hover border-ui-subtle text-ui-primary cursor-pointer'
+                          : 'bg-ui-input border-ui-subtle text-ui-disabled cursor-default opacity-60'
+                      }`}
+                      title="Reset crop box to current canvas dimensions"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
 
-            {/* 3x3 Anchor Grid when Canvas Bounds is active */}
-            {!scaleContent && (
-              <div className="pt-2.5 border-t border-ui-subtle flex items-center justify-between">
-                <div>
-                  <span className="text-xs text-ui-primary font-medium block">Anchor Position</span>
-                  <span className="text-[11px] text-ui-muted">Choose where existing artwork remains</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        updateDraft((prev) => ({
+                          ...prev,
+                          gridMode: cycleCropGridMode(prev.gridMode),
+                        }))
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-1 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-secondary hover:text-ui-primary transition-colors cursor-pointer"
+                      title="Cycle crop composition guide grid"
+                    >
+                      <Grid3X3 className="w-3 h-3" />
+                      <span>Grid: {formatGridMode(gridMode)}</span>
+                    </button>
+
+                    {selectionBounds && selectionBounds.width >= 1 && selectionBounds.height >= 1 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          updateDraft((prev) => applyFitBoundsToDraft(prev, selectionBounds))
+                        }
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-ui-xs bg-ui-accent-subtle hover:bg-ui-accent-hover border border-ui-accent-border text-[10px] text-ui-accent font-medium transition-colors cursor-pointer"
+                        title="Snap crop frame to active selection bounds"
+                      >
+                        <SquareDashed className="w-3 h-3" />
+                        <span>Selection</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
 
-                <div className="grid grid-cols-3 gap-1 bg-ui-panel p-1.5 rounded-ui-md border border-ui-subtle">
+                <div className="grid grid-cols-3 gap-0.5 bg-ui-panel p-1 rounded-ui-md border border-ui-subtle shrink-0">
                   {ANCHOR_GRID.map((item) => {
                     const isSelected = anchor === item.id;
                     return (
                       <button
                         key={item.id}
                         type="button"
-                        onClick={() => setAnchor(item.id)}
-                        className={`w-7 h-7 rounded-ui-xs flex items-center justify-center transition-colors cursor-pointer ${
+                        onClick={() => updateDraft((prev) => applyAnchorToDraft(prev, item.id))}
+                        className={`w-6 h-6 rounded-ui-xs flex items-center justify-center transition-colors cursor-pointer ${
                           isSelected
                             ? 'bg-ui-accent text-ui-accent-contrast'
                             : 'bg-ui-input text-ui-muted hover:bg-ui-control-hover hover:text-ui-primary'
@@ -449,31 +714,93 @@ export const ResizeCanvasModal: React.FC<ResizeCanvasModalProps> = ({
                   })}
                 </div>
               </div>
-            )}
+            </div>
+          )}
+
+          {/* Resolution (DPI) */}
+          <div className="bg-ui-header border border-ui-subtle rounded-ui-md p-2.5 space-y-2">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <Printer className="w-3 h-3 text-ui-icon-muted" />
+                <span className="text-[10px] font-medium text-ui-muted uppercase tracking-wider">
+                  Resolution (DPI)
+                </span>
+              </div>
+              <span className="font-ui-mono tabular-nums text-[10px] text-ui-accent">
+                {printDimensionsCm.w} × {printDimensionsCm.h} cm
+              </span>
+            </div>
+
+            <div className="grid grid-cols-6 gap-1">
+              {DPI_PRESETS.map((p) => {
+                const isSelected = dpi === p.dpi;
+                return (
+                  <button
+                    key={p.dpi}
+                    type="button"
+                    onClick={() => updateDraft((prev) => ({ ...prev, dpi: p.dpi }))}
+                    className={`flex flex-col items-center justify-center py-1 px-0.5 rounded-ui-sm border transition-colors cursor-pointer ${
+                      isSelected
+                        ? 'bg-ui-accent border-transparent text-ui-accent-contrast font-medium'
+                        : 'bg-ui-input border-ui-subtle text-ui-secondary hover:bg-ui-control-hover hover:text-ui-primary'
+                    }`}
+                  >
+                    <span className="font-ui-mono tabular-nums text-[10px] font-semibold">
+                      {p.dpi}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="pt-1.5 border-t border-ui-subtle flex items-center justify-between">
+              <div className="flex items-center gap-1.5">
+                <label htmlFor={dpiInputId} className="text-[10px] text-ui-muted">
+                  Manual DPI:
+                </label>
+                <NumericDraftInput
+                  id={dpiInputId}
+                  min={1}
+                  max={4800}
+                  value={dpi}
+                  onCommit={(val) =>
+                    updateDraft((prev) => ({
+                      ...prev,
+                      dpi: Math.max(1, Math.min(4800, Math.round(val) || 1)),
+                    }))
+                  }
+                  className="w-16 bg-ui-input border border-ui-default rounded-ui-sm px-2 py-0.5 text-center font-ui-mono tabular-nums text-[11px] text-ui-primary focus:border-ui-focus"
+                />
+              </div>
+              <span className="text-[10px] text-ui-muted font-ui-mono tabular-nums">
+                {megapixels} MP
+              </span>
+            </div>
           </div>
         </div>
 
         {/* Footer */}
-        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between shrink-0">
-          <span className="text-[11px] text-ui-muted hidden sm:block">
-            Ratio: <span className="font-ui-mono tabular-nums text-ui-primary">{simplifiedRatio}</span>
+        <div className="px-3 py-2 bg-ui-header border-t border-ui-subtle flex items-center justify-between shrink-0 gap-2">
+          <span className="text-[10px] text-ui-muted truncate">
+            Ratio:{' '}
+            <span className="font-ui-mono tabular-nums text-ui-primary">{simplifiedRatio}</span>
           </span>
 
-          <div className="flex items-center gap-2 ml-auto">
+          <div className="flex items-center gap-1.5 shrink-0">
             <button
               type="button"
               onClick={onClose}
-              className="px-3.5 py-1.5 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-xs font-medium text-ui-primary transition-colors cursor-pointer"
+              className="px-3 py-1 rounded-ui-sm bg-ui-control hover:bg-ui-control-hover border border-ui-default text-[11px] font-medium text-ui-primary transition-colors cursor-pointer"
             >
               Cancel
             </button>
             <button
               type="button"
               onClick={handleApplyResize}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-xs font-medium transition-opacity cursor-pointer"
+              className="inline-flex items-center gap-1 px-3 py-1 rounded-ui-sm bg-ui-accent text-ui-accent-contrast hover:opacity-90 text-[11px] font-medium transition-opacity cursor-pointer"
             >
               <Check className="w-3.5 h-3.5" />
-              <span>Resize Canvas</span>
+              <span>{applyButtonLabel}</span>
             </button>
           </div>
         </div>

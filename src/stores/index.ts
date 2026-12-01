@@ -71,6 +71,7 @@ export {
   createDefaultColorSets,
   serializeColorSetJson,
   parseColorSetJson,
+  parseColorSetBytes,
 } from './useColorSetsStore';
 export type {
   ColorSwatch,

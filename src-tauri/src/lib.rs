@@ -1,9 +1,11 @@
 pub mod clip_parser;
 mod doc_wire;
+mod file_open;
 mod os_hotkeys;
 mod psd_parser;
 mod raster_ops;
 mod recovery;
+mod save_dialog;
 mod scratch_disk;
 mod server;
 mod system_perf;
@@ -18,9 +20,14 @@ use server::{
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, RwLock};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 static ALLOWED_PATHS: LazyLock<RwLock<HashSet<PathBuf>>> =
+    LazyLock::new(|| RwLock::new(HashSet::new()));
+
+/// Paths explicitly selected by the user in a native OS Save dialog (may not exist on disk yet).
+/// Stored as `canonical_parent.join(file_name)` so path traversal is impossible.
+static AUTHORIZED_WRITE_PATHS: LazyLock<RwLock<HashSet<PathBuf>>> =
     LazyLock::new(|| RwLock::new(HashSet::new()));
 
 #[tauri::command]
@@ -98,9 +105,11 @@ fn sanitize_id(raw: &str) -> String {
 }
 
 const ALLOWED_DOCUMENT_EXTS: &[&str] = &[
-    "ink", "inkb", "psd", "psb", "clip", "csp", "sut", "png", "jpg", "jpeg", "webp", "bmp", "gif",
-    "svg", "avif", "ico", "glb", "gltf", "obj", "sora", // .sora: read-only legacy migrator
+    "ink", "inkb", "psd", "psb", "clip", "csp", "lip", "sut", "png", "jpg", "jpeg", "webp", "bmp",
+    "gif", "svg", "avif", "ico", "glb", "gltf", "obj", "cls", "json", "sora", // .sora: read-only legacy migrator
 ];
+
+const DIRECT_SAVE_ALLOWED_EXTS: &[&str] = &["ink", "psd", "psb", "png", "jpg", "jpeg", "webp"];
 
 const DELETE_ALLOWED_EXTS: &[&str] = &[
     "ink", "psd", "psb", "clip", "csp", "png", "jpg", "jpeg", "webp", "bmp", "gif", "svg",
@@ -162,6 +171,23 @@ fn header_parse<T: std::str::FromStr>(
         .map_err(|_| format!("Failed to parse IPC header: {}", name))
 }
 
+fn header_opt_str(request: &tauri::ipc::Request<'_>, name: &str) -> Option<String> {
+    let raw = request.headers().get(name)?.to_str().ok()?;
+    let decoded = percent_decode(raw).ok()?;
+    if decoded.is_empty() || decoded.contains('\0') {
+        return None;
+    }
+    Some(decoded)
+}
+
+fn header_opt_parse<T: std::str::FromStr>(
+    request: &tauri::ipc::Request<'_>,
+    name: &str,
+) -> Option<T> {
+    let raw = request.headers().get(name)?.to_str().ok()?;
+    raw.parse::<T>().ok()
+}
+
 fn raw_body<'a>(request: &'a tauri::ipc::Request<'_>) -> Result<&'a [u8], String> {
     match request.body() {
         tauri::ipc::InvokeBody::Raw(bytes) => Ok(bytes.as_slice()),
@@ -204,6 +230,80 @@ fn unregister_allowed_path(canonical: &Path) {
     if let Ok(mut guard) = ALLOWED_PATHS.write() {
         guard.remove(canonical);
     }
+    if let Ok(mut guard) = AUTHORIZED_WRITE_PATHS.write() {
+        guard.remove(canonical);
+    }
+}
+
+/// Resolves a target save path (which may not exist yet) to `canonical_parent.join(file_name)`
+/// after checking extension, rejecting symlinks/directories, and verifying parent exists.
+fn resolve_canonical_target_path(path: &Path, allowed_exts: &[&str]) -> Result<PathBuf, String> {
+    if !has_allowed_extension(path, allowed_exts) {
+        return Err("Refusing to write file with unsupported save extension".to_string());
+    }
+    let file_name = path
+        .file_name()
+        .filter(|n| !n.is_empty())
+        .ok_or_else(|| "Invalid target filename".to_string())?;
+    let parent = path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .ok_or_else(|| "Target file must include a parent directory".to_string())?;
+    let canonical_parent = std::fs::canonicalize(parent)
+        .map_err(|_| "Target parent directory does not exist".to_string())?;
+    let target = canonical_parent.join(file_name);
+    if !has_allowed_extension(&target, allowed_exts) {
+        return Err("Refusing to write file with unsupported save extension".to_string());
+    }
+    if let Ok(meta) = std::fs::symlink_metadata(&target) {
+        if meta.file_type().is_symlink() {
+            return Err("Refusing to overwrite symbolic link".to_string());
+        }
+        if !meta.is_file() {
+            return Err("Target path is not a regular file".to_string());
+        }
+    }
+    Ok(target)
+}
+
+fn register_allowed_write_path(path: &Path) {
+    if let Ok(resolved) = resolve_canonical_target_path(path, DIRECT_SAVE_ALLOWED_EXTS) {
+        if let Ok(mut guard) = AUTHORIZED_WRITE_PATHS.write() {
+            guard.insert(resolved);
+        }
+    }
+}
+
+async fn validate_write_path(
+    raw_path: &str,
+    allowed_dirs: &[PathBuf],
+) -> Result<PathBuf, String> {
+    if raw_path.is_empty() || raw_path.contains('\0') {
+        return Err("Invalid file path".to_string());
+    }
+    let p = Path::new(raw_path);
+    let resolved = resolve_canonical_target_path(p, DIRECT_SAVE_ALLOWED_EXTS)?;
+
+    let in_write_allowlist = AUTHORIZED_WRITE_PATHS
+        .read()
+        .map(|g| g.contains(&resolved))
+        .unwrap_or(false);
+    let in_read_allowlist = if resolved.exists() {
+        std::fs::canonicalize(&resolved)
+            .map(|canon| is_path_authorized(&canon, allowed_dirs))
+            .unwrap_or(false)
+    } else {
+        resolved
+            .parent()
+            .map(|parent| allowed_dirs.iter().any(|dir| parent.starts_with(dir)))
+            .unwrap_or(false)
+    };
+
+    if !in_write_allowlist && !in_read_allowlist {
+        return Err("Access denied: file is outside authorized InkStudio save paths".to_string());
+    }
+
+    Ok(resolved)
 }
 
 fn get_allowed_base_dirs(app: &tauri::AppHandle) -> Vec<PathBuf> {
@@ -398,6 +498,33 @@ async fn read_file_binary(
 }
 
 #[tauri::command]
+fn take_pending_open_files() -> Vec<String> {
+    file_open::mark_frontend_ready_and_take_pending()
+}
+
+#[tauri::command]
+async fn write_allowed_file_binary(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<usize, String> {
+    let raw_path = header_str(&request, "x-path")?;
+    let data = raw_body(&request)?;
+    if data.len() as u64 > MAX_READ_FILE_BYTES {
+        return Err("File payload exceeds 512 MB safety limit".to_string());
+    }
+    let allowed_dirs = get_allowed_base_dirs(&app);
+    let target = validate_write_path(&raw_path, &allowed_dirs).await?;
+    let owned = data.to_vec();
+    let written = owned.len();
+    let target_for_write = target.clone();
+    tokio::task::spawn_blocking(move || save_dialog::write_file_atomic(&target_for_write, &owned))
+        .await
+        .map_err(|e| format!("Atomic write worker failed: {}", e))??;
+    register_allowed_path(&target);
+    Ok(written)
+}
+
+#[tauri::command]
 async fn recovery_init_session(
     app: tauri::AppHandle,
     session_id: String,
@@ -494,41 +621,88 @@ async fn scratch_disk_clear(session_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-async fn timelapse_write_frame(request: tauri::ipc::Request<'_>) -> Result<(), String> {
+async fn timelapse_save_meta(
+    app: tauri::AppHandle,
+    session_id: String,
+    meta_json: String,
+) -> Result<(), String> {
+    timelapse::save_session_meta(&app, &session_id, &meta_json).await
+}
+
+#[tauri::command]
+async fn timelapse_load_session(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<timelapse::LoadedTimelapseSession, String> {
+    timelapse::load_session(&app, &session_id).await
+}
+
+#[tauri::command]
+async fn timelapse_list_sessions(
+    app: tauri::AppHandle,
+) -> Result<Vec<timelapse::StoredTimelapseSummary>, String> {
+    timelapse::list_sessions(&app).await
+}
+
+#[tauri::command]
+async fn timelapse_write_frame(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), String> {
     let session_id = header_str(&request, "x-session-id")?;
     let frame_index: u32 = header_parse(&request, "x-frame-index")?;
     let ext = header_str(&request, "x-ext")?;
     let data = raw_body(&request)?;
-    timelapse::write_frame(&session_id, frame_index, &ext, data).await
+    let meta = match (
+        header_opt_parse::<u64>(&request, "x-timestamp"),
+        header_opt_parse::<u32>(&request, "x-width"),
+        header_opt_parse::<u32>(&request, "x-height"),
+    ) {
+        (Some(timestamp), Some(width), Some(height)) => Some(timelapse::FrameWriteMeta {
+            timestamp,
+            width,
+            height,
+            capture_area: header_opt_str(&request, "x-capture-area"),
+        }),
+        _ => None,
+    };
+    timelapse::write_frame(&app, &session_id, frame_index, &ext, data, meta).await
 }
 
 #[tauri::command]
-async fn timelapse_write_frames_batch(request: tauri::ipc::Request<'_>) -> Result<usize, String> {
+async fn timelapse_write_frames_batch(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<usize, String> {
     let session_id = header_str(&request, "x-session-id")?;
     let body = raw_body(&request)?;
     let entries = timelapse::unpack_frame_batch(body)?;
-    timelapse::write_frames_batch(&session_id, entries).await
+    timelapse::write_frames_batch(&app, &session_id, entries).await
 }
 
 #[tauri::command]
-async fn timelapse_list_frames(session_id: String) -> Result<Vec<(u32, String)>, String> {
-    timelapse::list_frames(&session_id).await
+async fn timelapse_list_frames(
+    app: tauri::AppHandle,
+    session_id: String,
+) -> Result<Vec<(u32, String)>, String> {
+    timelapse::list_frames(&app, &session_id).await
 }
 
 #[tauri::command]
 async fn timelapse_read_frame(
+    app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
     let session_id = header_str(&request, "x-session-id")?;
     let frame_index: u32 = header_parse(&request, "x-frame-index")?;
     let ext = header_str(&request, "x-ext")?;
-    let bytes = timelapse::read_frame(&session_id, frame_index, &ext).await?;
+    let bytes = timelapse::read_frame(&app, &session_id, frame_index, &ext).await?;
     Ok(tauri::ipc::Response::new(bytes))
 }
 
 #[tauri::command]
-async fn timelapse_clear(session_id: String) -> Result<(), String> {
-    timelapse::clear_session(&session_id).await
+async fn timelapse_clear(app: tauri::AppHandle, session_id: String) -> Result<(), String> {
+    timelapse::clear_session(&app, &session_id).await
 }
 
 #[tauri::command]
@@ -538,6 +712,7 @@ async fn timelapse_check_ffmpeg() -> bool {
 
 #[tauri::command]
 async fn timelapse_export_ffmpeg(
+    app: tauri::AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<tauri::ipc::Response, String> {
     let session_id = header_str(&request, "x-session-id")?;
@@ -545,11 +720,110 @@ async fn timelapse_export_ffmpeg(
     let fps: u32 = header_parse(&request, "x-fps")?;
     let width: u32 = header_parse(&request, "x-width")?;
     let height: u32 = header_parse(&request, "x-height")?;
+    let bg_color = header_opt_str(&request, "x-bg-color").unwrap_or_else(|| "#ffffff".to_string());
+    let bg_blur = header_opt_str(&request, "x-bg-blur")
+        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        .unwrap_or(false);
+    let quality = header_opt_str(&request, "x-quality").unwrap_or_else(|| "high".to_string());
+    let wm_len: usize = header_opt_parse(&request, "x-watermark-bytes").unwrap_or(0);
+    let wm_x: i32 = header_opt_parse(&request, "x-watermark-x").unwrap_or(0);
+    let wm_y: i32 = header_opt_parse(&request, "x-watermark-y").unwrap_or(0);
+
     let body = raw_body(&request)?;
-    let frame_indices = timelapse::unpack_frame_indices(body)?;
-    let bytes =
-        timelapse::export_ffmpeg(&session_id, frame_indices, &ext, fps, width, height).await?;
+    if wm_len > body.len() {
+        return Err("Invalid watermark byte length header".to_string());
+    }
+    let indices_len = body.len() - wm_len;
+    let frame_indices = timelapse::unpack_frame_indices(&body[..indices_len])?;
+    let watermark_png = if wm_len > 0 {
+        Some(&body[indices_len..])
+    } else {
+        None
+    };
+
+    let bytes = timelapse::export_ffmpeg(
+        &app,
+        timelapse::FfmpegExportParams {
+            session_id: &session_id,
+            frame_indices,
+            ext: &ext,
+            fps,
+            width,
+            height,
+            bg_color: &bg_color,
+            bg_blur,
+            quality: &quality,
+            watermark_png,
+            watermark_x: wm_x,
+            watermark_y: wm_y,
+        },
+    )
+    .await?;
     Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn timelapse_capture_app_window(
+    app: tauri::AppHandle,
+    max_dim: u32,
+) -> Result<tauri::ipc::Response, String> {
+    let bytes = timelapse::capture_app_window(&app, max_dim).await?;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
+async fn native_pick_save_path(
+    app: tauri::AppHandle,
+    suggested_name: String,
+    filters: Vec<save_dialog::SaveFilterSpec>,
+    default_filter_index: Option<usize>,
+    title: Option<String>,
+    initial_dir: Option<String>,
+) -> Result<save_dialog::NativePickSavePathResult, String> {
+    let res = save_dialog::pick_save_path_with_dialog(
+        &app,
+        suggested_name,
+        filters,
+        default_filter_index.unwrap_or(0),
+        title,
+        initial_dir,
+    )
+    .await?;
+    if !res.canceled {
+        if let Some(ref chosen_path) = res.path {
+            register_allowed_write_path(Path::new(chosen_path));
+        }
+    }
+    Ok(res)
+}
+
+#[tauri::command]
+async fn native_save_file_with_dialog(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+) -> Result<save_dialog::NativeSaveDialogResult, String> {
+    let suggested_name = header_str(&request, "x-suggested-name")?;
+    let filter_name = header_opt_str(&request, "x-filter-name").unwrap_or_else(|| "File".to_string());
+    let extensions = header_opt_str(&request, "x-extensions").unwrap_or_default();
+    let title = header_opt_str(&request, "x-dialog-title");
+    let initial_dir = header_opt_str(&request, "x-initial-dir");
+    let data = raw_body(&request)?.to_vec();
+    let res = save_dialog::save_file_with_dialog(
+        &app,
+        suggested_name,
+        filter_name,
+        extensions,
+        title,
+        initial_dir,
+        data,
+    )
+    .await?;
+    if res.saved {
+        if let Some(ref saved_path) = res.path {
+            register_allowed_path(Path::new(saved_path));
+        }
+    }
+    Ok(res)
 }
 
 #[tauri::command]
@@ -951,6 +1225,20 @@ async fn purge_unused_scratch_files(active_session_ids: Vec<String>) -> Result<u
     .map_err(|e| format!("Failed to purge unused scratch files: {}", e))?
 }
 
+fn focus_main_window(app: &tauri::AppHandle) {
+    if let Some(main_window) = app.get_webview_window("main") {
+        let _ = main_window.unminimize();
+        let _ = main_window.show();
+        let _ = main_window.set_focus();
+    }
+}
+
+fn deliver_open_files(app: &tauri::AppHandle, paths: Vec<String>) {
+    if let Some(to_emit) = file_open::enqueue_or_take_for_emit(paths) {
+        let _ = app.emit(file_open::OPEN_FILES_EVENT, to_emit);
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // Load persisted desktop performance settings BEFORE WebView2 initializes
@@ -993,15 +1281,44 @@ pub fn run() {
         std::env::set_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", merged);
     }
 
-    // Register any document files explicitly passed via OS file association / CLI args.
-    for arg in std::env::args_os().skip(1) {
-        register_allowed_path(Path::new(&arg));
-    }
+    let builder = tauri::Builder::default();
 
-    let app = tauri::Builder::default()
+    // Register single-instance FIRST so any second launch (e.g. double-clicking a `.ink` file
+    // while Ink Studio is already open) forwards its arguments to the running instance and exits
+    // immediately without spawning a second window or WebView2 process.
+    #[cfg(desktop)]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+        focus_main_window(app);
+        let cwd_path = if cwd.trim().is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(&cwd))
+        };
+        let paths = file_open::extract_openable_file_paths(
+            argv.iter().skip(1),
+            cwd_path.as_deref(),
+            register_allowed_path,
+        );
+        deliver_open_files(app, paths);
+    }));
+
+    let app = builder
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_process::init())
         .setup(|app| {
+            // Register and queue any files passed via OS file association / CLI args on cold launch.
+            let launch_args: Vec<String> = std::env::args_os()
+                .skip(1)
+                .map(|s| s.to_string_lossy().into_owned())
+                .collect();
+            let launch_cwd = std::env::current_dir().ok();
+            let launch_paths = file_open::extract_openable_file_paths(
+                &launch_args,
+                launch_cwd.as_deref(),
+                register_allowed_path,
+            );
+            let _ = file_open::enqueue_or_take_for_emit(launch_paths);
+
             #[cfg(desktop)]
             {
                 app.handle()
@@ -1033,6 +1350,8 @@ pub fn run() {
             delete_file_from_disk,
             read_file_from_disk,
             read_file_binary,
+            write_allowed_file_binary,
+            take_pending_open_files,
             recovery_init_session,
             recovery_append_wal_entry,
             recovery_checkpoint,
@@ -1043,6 +1362,9 @@ pub fn run() {
             scratch_disk_write_tiles,
             scratch_disk_read_tile,
             scratch_disk_clear,
+            timelapse_save_meta,
+            timelapse_load_session,
+            timelapse_list_sessions,
             timelapse_write_frame,
             timelapse_write_frames_batch,
             timelapse_list_frames,
@@ -1050,6 +1372,9 @@ pub fn run() {
             timelapse_clear,
             timelapse_check_ffmpeg,
             timelapse_export_ffmpeg,
+            timelapse_capture_app_window,
+            native_pick_save_path,
+            native_save_file_with_dialog,
             parse_clip_file,
             parse_sut_sqlite,
             parse_psd_file,
@@ -1073,7 +1398,19 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error while building tauri application");
 
-    app.run(|_app_handle, event| {
+    app.run(|app_handle, event| {
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
+        if let tauri::RunEvent::Opened { urls } = &event {
+            let url_strings: Vec<String> = urls.iter().map(|u| u.as_str().to_string()).collect();
+            let paths = file_open::extract_openable_file_paths(
+                &url_strings,
+                None,
+                register_allowed_path,
+            );
+            focus_main_window(app_handle);
+            deliver_open_files(app_handle, paths);
+        }
+        let _ = app_handle;
         if let tauri::RunEvent::Exit = event {
             os_hotkeys::stop_os_hotkeys();
             tablet_input::stop_tablet_input();
@@ -1152,6 +1489,49 @@ mod tests {
                 .unwrap(),
             None
         );
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn test_write_path_authorization_requires_explicit_grant_and_allowed_ext() {
+        let base = std::env::temp_dir().join(format!(
+            "inkstudio_write_auth_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let outside_dir = base.join("outside");
+        std::fs::create_dir_all(&outside_dir).unwrap();
+
+        let new_ink = outside_dir.join("FreshArt.ink");
+        let bad_ext = outside_dir.join("evil.exe");
+        let allowed_dirs: Vec<PathBuf> = Vec::new();
+
+        // Unauthorized new file outside allowed dirs is rejected
+        assert!(validate_write_path(new_ink.to_str().unwrap(), &allowed_dirs)
+            .await
+            .is_err());
+
+        // Granting via dialog pick authorizes writing this specific new .ink path
+        register_allowed_write_path(&new_ink);
+        assert!(validate_write_path(new_ink.to_str().unwrap(), &allowed_dirs)
+            .await
+            .is_ok());
+
+        // Disallowed extensions can never be granted or written
+        register_allowed_write_path(&bad_ext);
+        assert!(validate_write_path(bad_ext.to_str().unwrap(), &allowed_dirs)
+            .await
+            .is_err());
+
+        if let Ok(resolved) = resolve_canonical_target_path(&new_ink, DIRECT_SAVE_ALLOWED_EXTS) {
+            unregister_allowed_path(&resolved);
+        }
+        assert!(validate_write_path(new_ink.to_str().unwrap(), &allowed_dirs)
+            .await
+            .is_err());
 
         let _ = std::fs::remove_dir_all(&base);
     }

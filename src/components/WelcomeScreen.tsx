@@ -336,10 +336,6 @@ export const WelcomeScreen: React.FC<WelcomeScreenProps> = ({
                 <span className="text-[10px] font-ui-mono uppercase tracking-[0.14em] text-ui-muted leading-none">
                   Ink Studio
                 </span>
-                <span className="w-1 h-1 rounded-full bg-ui-strong" aria-hidden="true" />
-                <span className="text-[10px] font-ui-mono text-ui-muted leading-none">
-                  Atelier
-                </span>
               </div>
               <h1 className="text-[14px] font-medium tracking-[-0.01em] text-ui-primary truncate mt-0.5 leading-tight">
                 {trimmedName ? `Welcome back, ${trimmedName}` : 'Studio Workspace'}

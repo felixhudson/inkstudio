@@ -27,6 +27,16 @@ import {
   uiStoreActions,
 } from '../stores';
 import { IconButton } from './ui';
+import { saveFileWithDialog } from '../utils/fileSaveDialog';
+import {
+  COLOR_SET_IMPORT_ACCEPT,
+  isSupportedColorSetFilename,
+} from '../utils/colorSetImport';
+import {
+  extractFilenameFromPath,
+  isExternalFileDrag,
+  readTauriFileBytes,
+} from '../utils/fileDropImport';
 
 export interface ColorSetsPanelProps {
   colorMode?: CanvasColorMode;
@@ -87,7 +97,11 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
     const [dragIndex, setDragIndex] = useState<number | null>(null);
     const [dragOverIndex, setDragOverIndex] = useState<number | null>(null);
 
-    // Hidden file input for JSON import
+    // External file drop state (.json, .cls, .png)
+    const panelRef = useRef<HTMLDivElement | null>(null);
+    const [isDragOverFiles, setIsDragOverFiles] = useState(false);
+
+    // Hidden file input for color set import (.json, .cls, .png)
     const fileInputRef = useRef<HTMLInputElement | null>(null);
 
     // Auto-focus inline input when entering create/rename mode
@@ -143,7 +157,7 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
         if (!prev) {
           const rect = setMenuBtnRef.current?.getBoundingClientRect();
           if (rect) {
-            setSetMenuPos(clampPopoverPosition(rect.right - 168, rect.bottom + 4, 168, 210));
+            setSetMenuPos(clampPopoverPosition(rect.right - 208, rect.bottom + 4, 208, 210));
           } else {
             setSetMenuPos({ left: 16, top: 64 });
           }
@@ -192,54 +206,232 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
       setSetMenuOpen(false);
     }, [activeSet, sets.length]);
 
-    const handleExportSet = useCallback(() => {
+    const handleExportSet = useCallback(async () => {
       if (!activeSet) return;
       setSetMenuOpen(false);
       const json = colorSetsStoreActions.exportSetJson(activeSet.id);
       if (!json) return;
       try {
-        const blob = new Blob([json], { type: 'application/json' });
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
         const safeFileName = activeSet.name
           .toLowerCase()
           .replace(/[^a-z0-9-_]+/g, '-')
           .replace(/^-+|-+$/g, '');
-        a.href = url;
-        a.download = `${safeFileName || 'color-set'}.inkcolorset.json`;
-        document.body.appendChild(a);
-        a.click();
-        a.remove();
-        URL.revokeObjectURL(url);
+        const suggestedName = `${safeFileName || 'color-set'}.inkcolorset.json`;
+        const res = await saveFileWithDialog({
+          data: json,
+          suggestedName,
+          mimeType: 'application/json',
+          description: 'Ink Studio Color Set',
+          extensions: ['.json'],
+          category: 'color-set',
+          title: 'Save Color Set As',
+        });
+        if (res.canceled) return;
         uiStoreActions.showToast(`Exported color set "${activeSet.name}"`);
       } catch {
-        // Fallback when Blob URLs are unavailable
         uiStoreActions.showToast('Could not export color set.');
       }
     }, [activeSet]);
+
+    const importColorSetFiles = useCallback(async (files: File[]) => {
+      if (files.length === 0) return;
+
+      if (files.length === 1) {
+        try {
+          const result = await colorSetsStoreActions.importSetFile(files[0]);
+          if (result.ok) {
+            uiStoreActions.showToast(
+              `Imported "${result.set.name}" (${result.set.swatches.length} colors)`
+            );
+          } else {
+            uiStoreActions.showToast(result.error);
+          }
+        } catch {
+          uiStoreActions.showToast('Failed to read color set file.');
+        }
+        return;
+      }
+
+      let importedCount = 0;
+      let lastImportedName = '';
+      let lastSwatchCount = 0;
+      let failedCount = 0;
+      let lastError = '';
+
+      for (const file of files) {
+        try {
+          const result = await colorSetsStoreActions.importSetFile(file);
+          if (result.ok) {
+            importedCount += 1;
+            lastImportedName = result.set.name;
+            lastSwatchCount = result.set.swatches.length;
+          } else {
+            failedCount += 1;
+            lastError = result.error;
+          }
+        } catch {
+          failedCount += 1;
+          lastError = 'Failed to read color set file.';
+        }
+      }
+
+      if (importedCount === 1 && failedCount === 0) {
+        uiStoreActions.showToast(`Imported "${lastImportedName}" (${lastSwatchCount} colors)`);
+      } else if (importedCount > 0) {
+        const suffix = failedCount > 0 ? ` (${failedCount} skipped)` : '';
+        uiStoreActions.showToast(
+          `Imported ${importedCount} color set${importedCount === 1 ? '' : 's'}${suffix}`
+        );
+      } else {
+        uiStoreActions.showToast(lastError || 'Failed to import color set files.');
+      }
+    }, []);
 
     const handleTriggerImport = useCallback(() => {
       setSetMenuOpen(false);
       fileInputRef.current?.click();
     }, []);
 
-    const handleImportFileChange = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = '';
-      if (!file) return;
-      try {
-        const text = await file.text();
-        const result = colorSetsStoreActions.importSetJson(text);
-        if (result.ok) {
-          uiStoreActions.showToast(
-            `Imported "${result.set.name}" (${result.set.swatches.length} colors)`
-          );
-        } else {
-          uiStoreActions.showToast(result.error);
+    const handleImportFileChange = useCallback(
+      async (e: React.ChangeEvent<HTMLInputElement>) => {
+        const files = e.target.files ? Array.from(e.target.files) : [];
+        e.target.value = '';
+        await importColorSetFiles(files);
+      },
+      [importColorSetFiles]
+    );
+
+    const handlePanelDragOver = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+      if (!isExternalFileDrag(e.dataTransfer)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      e.dataTransfer.dropEffect = 'copy';
+      setIsDragOverFiles(true);
+    }, []);
+
+    const handlePanelDragLeave = useCallback((e: React.DragEvent<HTMLDivElement>) => {
+      if (!isDragOverFiles) return;
+      const related = e.relatedTarget as Node | null;
+      if (related && panelRef.current?.contains(related)) return;
+      setIsDragOverFiles(false);
+    }, [isDragOverFiles]);
+
+    const handlePanelDrop = useCallback(
+      (e: React.DragEvent<HTMLDivElement>) => {
+        if (!isExternalFileDrag(e.dataTransfer)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        setIsDragOverFiles(false);
+        const files = e.dataTransfer.files ? Array.from(e.dataTransfer.files) : [];
+        if (files.length > 0) {
+          void importColorSetFiles(files);
         }
-      } catch {
-        uiStoreActions.showToast('Failed to read color set file.');
-      }
+      },
+      [importColorSetFiles]
+    );
+
+    // Native Tauri v2 OS drag-and-drop listener for dropping .cls / .png / .json onto Color Sets
+    useEffect(() => {
+      if (typeof window === 'undefined') return;
+      if (!(window as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__) return;
+
+      let cancelled = false;
+      let unlisten: (() => void) | null = null;
+      let hasSupportedPaths = false;
+
+      const isPointInPanel = (pos: { x: number; y: number }): boolean => {
+        const el = panelRef.current;
+        if (!el) return false;
+        const dpr = window.devicePixelRatio || 1;
+        const x = pos.x / dpr;
+        const y = pos.y / dpr;
+        const rect = el.getBoundingClientRect();
+        return x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom;
+      };
+
+      void (async () => {
+        try {
+          const { getCurrentWebview } = await import('@tauri-apps/api/webview');
+          if (cancelled) return;
+          const stop = await getCurrentWebview().onDragDropEvent((event) => {
+            if (cancelled) return;
+            const payload = event.payload;
+            if (payload.type === 'enter') {
+              hasSupportedPaths =
+                payload.paths.length === 0 ||
+                payload.paths.some((p) => isSupportedColorSetFilename(p));
+              setIsDragOverFiles(hasSupportedPaths && isPointInPanel(payload.position));
+            } else if (payload.type === 'over') {
+              setIsDragOverFiles(hasSupportedPaths && isPointInPanel(payload.position));
+            } else if (payload.type === 'leave') {
+              hasSupportedPaths = false;
+              setIsDragOverFiles(false);
+            } else if (payload.type === 'drop') {
+              hasSupportedPaths = false;
+              setIsDragOverFiles(false);
+              if (!isPointInPanel(payload.position) || payload.paths.length === 0) return;
+
+              void (async () => {
+                let importedCount = 0;
+                let lastImportedName = '';
+                let lastSwatchCount = 0;
+                let failedCount = 0;
+                let lastError = '';
+
+                for (const filePath of payload.paths) {
+                  const filename = extractFilenameFromPath(filePath);
+                  if (!isSupportedColorSetFilename(filename)) {
+                    failedCount += 1;
+                    lastError =
+                      'Unsupported color set format. Use .json, Clip Studio .cls, or .png palette files.';
+                    continue;
+                  }
+                  try {
+                    const bytes = await readTauriFileBytes(filePath);
+                    const result = colorSetsStoreActions.importSetBytes(bytes, filename);
+                    if (result.ok) {
+                      importedCount += 1;
+                      lastImportedName = result.set.name;
+                      lastSwatchCount = result.set.swatches.length;
+                    } else {
+                      failedCount += 1;
+                      lastError = result.error;
+                    }
+                  } catch {
+                    failedCount += 1;
+                    lastError = 'Failed to read color set file.';
+                  }
+                }
+
+                if (importedCount === 1 && failedCount === 0) {
+                  uiStoreActions.showToast(
+                    `Imported "${lastImportedName}" (${lastSwatchCount} colors)`
+                  );
+                } else if (importedCount > 0) {
+                  const suffix = failedCount > 0 ? ` (${failedCount} skipped)` : '';
+                  uiStoreActions.showToast(
+                    `Imported ${importedCount} color set${importedCount === 1 ? '' : 's'}${suffix}`
+                  );
+                } else if (lastError) {
+                  uiStoreActions.showToast(lastError);
+                }
+              })();
+            }
+          });
+          if (cancelled) {
+            stop();
+          } else {
+            unlisten = stop;
+          }
+        } catch {
+          // Ignore when Tauri webview API is unavailable
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+        unlisten?.();
+      };
     }, []);
 
     const handleAddCurrentColor = useCallback(() => {
@@ -298,15 +490,22 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
 
     return (
       <div
+        ref={panelRef}
         data-testid="color-sets-panel"
-        className="flex flex-col h-full w-full min-h-0 select-none bg-ui-panel text-ui-primary overflow-hidden"
+        onDragOver={handlePanelDragOver}
+        onDragLeave={handlePanelDragLeave}
+        onDrop={handlePanelDrop}
+        className={`flex flex-col h-full w-full min-h-0 select-none bg-ui-panel text-ui-primary overflow-hidden ${
+          isDragOverFiles ? 'ring-2 ring-inset ring-ui-accent bg-ui-accent-subtle' : ''
+        }`}
       >
-        {/* Hidden JSON import input */}
+        {/* Hidden color set import input (.json, .cls, .png) */}
         <input
           ref={fileInputRef}
           data-testid="color-sets-import-input"
           type="file"
-          accept=".json,application/json"
+          accept={COLOR_SET_IMPORT_ACCEPT}
+          multiple
           onChange={handleImportFileChange}
           className="hidden"
         />
@@ -531,7 +730,7 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
                 left: setMenuPos?.left ?? 16,
                 top: setMenuPos?.top ?? 64,
               }}
-              className="w-44 rounded-ui-md shadow-ui-popover p-1 z-[1000] text-[11px] bg-ui-elevated border border-ui-default text-ui-primary"
+              className="w-52 rounded-ui-md shadow-ui-popover p-1 z-[1000] text-[11px] bg-ui-elevated border border-ui-default text-ui-primary"
             >
               <button
                 type="button"
@@ -569,10 +768,11 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
                 type="button"
                 data-testid="color-sets-action-import"
                 onClick={handleTriggerImport}
+                title="Import Color Set (.json, Clip Studio .cls, or .png palette)"
                 className="w-full flex items-center gap-1.5 px-2 py-1 rounded-ui-sm hover:bg-ui-control-hover cursor-pointer text-left"
               >
-                <Upload className="w-3 h-3 text-ui-icon-muted" />
-                <span>Import Set (JSON)...</span>
+                <Upload className="w-3 h-3 text-ui-icon-muted shrink-0" />
+                <span>Import Set (.json, .cls, .png)...</span>
               </button>
 
               <button
@@ -628,6 +828,9 @@ export const ColorSetsPanel: React.FC<ColorSetsPanelProps> = React.memo(
                 <span className="font-ui-mono tabular-nums uppercase truncate">
                   {swatchMenu.swatch.hex}
                 </span>
+                {swatchMenu.swatch.name && (
+                  <span className="truncate text-ui-secondary">· {swatchMenu.swatch.name}</span>
+                )}
               </div>
               <div className="my-0.5 border-t border-ui-subtle" />
 

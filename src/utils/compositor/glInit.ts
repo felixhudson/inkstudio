@@ -424,9 +424,18 @@ export function initGL(state: CompositorState): boolean {
         state.aBlitQuadPosLoc = gl.getAttribLocation(bProg, 'a_quadPos');
         state.uBlitTextureLoc = gl.getUniformLocation(bProg, 'u_blitTexture');
         state.uBlitBackdropTextureLoc = gl.getUniformLocation(bProg, 'u_backdropTexture');
+        state.uBlitMaskTextureLoc = gl.getUniformLocation(bProg, 'u_maskTexture');
         state.uBlitHasBackdropLoc = gl.getUniformLocation(bProg, 'u_hasBackdrop');
         state.uBlitBlendModeLoc = gl.getUniformLocation(bProg, 'u_blendMode');
         state.uBlitOpacityLoc = gl.getUniformLocation(bProg, 'u_blitOpacity');
+        state.uBlitMaskEnabledLoc = gl.getUniformLocation(bProg, 'u_maskEnabled');
+        state.uBlitDocDimensionsLoc = gl.getUniformLocation(bProg, 'u_docDimensions');
+        state.uBlitViewportSizeLoc = gl.getUniformLocation(bProg, 'u_viewportSize');
+        state.uBlitPanLoc = gl.getUniformLocation(bProg, 'u_pan');
+        state.uBlitZoomLoc = gl.getUniformLocation(bProg, 'u_zoom');
+        state.uBlitRotationRadLoc = gl.getUniformLocation(bProg, 'u_rotationRad');
+        state.uBlitFlipLoc = gl.getUniformLocation(bProg, 'u_flip');
+        state.uBlitDprLoc = gl.getUniformLocation(bProg, 'u_dpr');
       }
     }
 

@@ -223,7 +223,8 @@ export function blitFolderTexture(
   viewportW: number,
   viewportH: number,
   target: PingPongTarget | null = null,
-  preserveStencil: boolean = false
+  preserveStencil: boolean = false,
+  maskTex: WebGLTexture | null = null
 ): void {
   if (!state.blitProgram) return;
 
@@ -257,12 +258,38 @@ export function blitFolderTexture(
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.uniform1i(state.uBlitTextureLoc, 0);
   gl.uniform1i(state.uBlitBackdropTextureLoc, 2);
+  gl.uniform1i(state.uBlitMaskTextureLoc, 1);
   gl.uniform1i(state.uBlitHasBackdropLoc, hasBackdrop);
   gl.uniform1i(state.uBlitBlendModeLoc, modeCode);
   gl.uniform1f(state.uBlitOpacityLoc, opacity);
 
+  const fs = state.currentFrameState;
+  if (maskTex && fs) {
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, maskTex);
+    gl.uniform1i(state.uBlitMaskEnabledLoc, 1);
+    gl.uniform2f(state.uBlitDocDimensionsLoc, fs.dimensions.width, fs.dimensions.height);
+    gl.uniform2f(state.uBlitViewportSizeLoc, fs.viewportW, fs.viewportH);
+    gl.uniform2f(state.uBlitPanLoc, fs.transform.pan.x, fs.transform.pan.y);
+    gl.uniform1f(state.uBlitZoomLoc, fs.transform.zoom);
+    gl.uniform1f(state.uBlitRotationRadLoc, fs.rotRad);
+    gl.uniform2f(
+      state.uBlitFlipLoc,
+      fs.transform.flipX ? -1.0 : 1.0,
+      fs.transform.flipY ? -1.0 : 1.0
+    );
+    gl.uniform1f(state.uBlitDprLoc, fs.dpr);
+  } else {
+    gl.activeTexture(gl.TEXTURE1);
+    gl.bindTexture(gl.TEXTURE_2D, null);
+    gl.uniform1i(state.uBlitMaskEnabledLoc, 0);
+  }
+  gl.activeTexture(gl.TEXTURE0);
+
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 
+  gl.activeTexture(gl.TEXTURE1);
+  gl.bindTexture(gl.TEXTURE_2D, null);
   unbindSceneTextureUnits(gl);
   restoreStandardProgram(state, gl);
 }
@@ -335,6 +362,9 @@ export function presentTextureToScreen(
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, viewportW, viewportH);
   gl.disable(gl.STENCIL_TEST);
+  gl.disable(gl.SCISSOR_TEST);
+  gl.clearColor(0.0, 0.0, 0.0, 0.0);
+  gl.clear(gl.COLOR_BUFFER_BIT);
 
   const needsPostProcess = Boolean(
     valueCheck || (softProof && (softProof.enabled || softProof.gamutWarning))
@@ -345,8 +375,6 @@ export function presentTextureToScreen(
   }
 
   if (!state.blitProgram) {
-    gl.clearColor(0.0, 0.0, 0.0, 0.0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
     return;
   }
   gl.disable(gl.BLEND);
@@ -361,9 +389,11 @@ export function presentTextureToScreen(
   gl.bindTexture(gl.TEXTURE_2D, texture);
   gl.uniform1i(state.uBlitTextureLoc, 0);
   gl.uniform1i(state.uBlitBackdropTextureLoc, 2);
+  gl.uniform1i(state.uBlitMaskTextureLoc, 1);
   gl.uniform1i(state.uBlitHasBackdropLoc, 0);
   gl.uniform1i(state.uBlitBlendModeLoc, 0);
   gl.uniform1f(state.uBlitOpacityLoc, 1.0);
+  gl.uniform1i(state.uBlitMaskEnabledLoc, 0);
   gl.drawArrays(gl.TRIANGLES, 0, 6);
 
   unbindSceneTextureUnits(gl);

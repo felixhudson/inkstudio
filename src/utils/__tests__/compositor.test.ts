@@ -750,6 +750,7 @@ describe('Unified GPU Viewport Compositor', () => {
   describe('WebGL2 Compositor Optimization Verification (Ping-Pong FBOs, Instanced Batching, Zero CPU Premultiply, In-Stack Draft)', () => {
     function createMockWebGL2Context(options?: { maxArrayLayers?: number }) {
       const maxArrayLayers = options?.maxArrayLayers ?? 256;
+      const clearEvents: Array<{ mask: number; fbo: any }> = [];
       const calls: Array<{ name: string; args: any[] }> = [];
       let activeProgram: any = null;
       let boundFbo: any = null;
@@ -836,6 +837,7 @@ describe('Unified GPU Viewport Compositor', () => {
         UNSIGNED_BYTE: 0x1401,
         BLEND: 0x0be2,
         STENCIL_TEST: 0x0b90,
+        SCISSOR_TEST: 0x0c11,
         ONE: 1,
         ZERO: 0,
         ONE_MINUS_SRC_ALPHA: 0x0303,
@@ -956,7 +958,9 @@ describe('Unified GPU Viewport Compositor', () => {
         },
         viewport: () => {},
         clearColor: () => {},
-        clear: () => {},
+        clear: (mask: number) => {
+          clearEvents.push({ mask, fbo: boundFbo });
+        },
         enable: () => {},
         disable: () => {},
         isEnabled: () => false,
@@ -1011,7 +1015,7 @@ describe('Unified GPU Viewport Compositor', () => {
         getContext: (type: string) => (type === 'webgl2' ? gl : null),
       } as unknown as HTMLCanvasElement;
 
-      return { gl, canvas, calls, drawEvents, glSpecErrors };
+      return { gl, canvas, calls, drawEvents, clearEvents, glSpecErrors };
     }
 
     const writeTestPixel = (grid: SparseTileGrid, layerId: string, x: number, y: number, rgba = [200, 100, 50, 128]) => {
@@ -1678,6 +1682,128 @@ describe('Unified GPU Viewport Compositor', () => {
       ).toBe(1);
       expect(calls.filter((c) => c.name === 'texSubImage2D').length).toBe(0);
       expect((mockDraftCanvas as any).__draftForceFullUpload).toBe(false);
+      expect(glSpecErrors).toEqual([]);
+    });
+
+    it('clamps artboard drop shadow SDF to non-negative outside distance and clips tiles to document bounds', () => {
+      // Regression check for the 4-corner black dot artifact: both outsideDoc and shadowOutside
+      // must clamp interior negative components with max(vec2(0.0), ...).
+      expect(COMPOSITOR_FRAGMENT_SHADER).toContain(
+        'vec2 outsideDoc = max(vec2(0.0), max(vec2(0.0) - v_docCoord, v_docCoord - u_docDimensions));'
+      );
+      expect(COMPOSITOR_FRAGMENT_SHADER).toContain(
+        'vec2 shadowOutside = max(vec2(0.0), max(vec2(0.0) - shadowCoord, shadowCoord - u_docDimensions));'
+      );
+      // Both standard and instanced tile fragment shaders must discard fragments outside [0, u_docDimensions]
+      expect(COMPOSITOR_FRAGMENT_SHADER).toContain('v_docCoord.x > u_docDimensions.x');
+      expect(COMPOSITOR_INSTANCED_FRAGMENT_SHADER).toContain('v_docCoord.x > u_docDimensions.x');
+    });
+
+    it('clears the default framebuffer before presenting so discarded transparent pixels never ghost previous frames', () => {
+      const { canvas, clearEvents, drawEvents, glSpecErrors } = createMockWebGL2Context();
+      const compositor = new ViewportCompositor(canvas);
+      const grid = new SparseTileGrid();
+      const dims = { width: 6071, height: 8598, dpi: 600 };
+      const layers: LayerItem[] = [
+        {
+          id: 'layer-ink',
+          name: 'Layer 1',
+          type: 'raster',
+          visible: true,
+          opacity: 1,
+          blendMode: 'normal',
+          locked: false,
+          parentId: null,
+          expressionColor: 'monochrome',
+        },
+      ];
+      writeTestPixel(grid, 'layer-ink', 100, 100, [0, 0, 0, 255]);
+
+      // Render 1 (initial pan/zoom)
+      clearEvents.length = 0;
+      compositor.render(layers, { pan: { x: 420, y: 300 }, zoom: 0.08, rotation: 0 }, dims, grid, {
+        dimensions: dims,
+        devicePixelRatio: 1,
+      });
+      expect(clearEvents.some((e) => e.fbo === null && (e.mask & 0x4000) !== 0)).toBe(true);
+
+      // Render 2 (camera moved to centered pan — hits moving-camera path)
+      clearEvents.length = 0;
+      drawEvents.length = 0;
+      compositor.render(layers, { pan: { x: 350, y: 300 }, zoom: 0.08, rotation: 0 }, dims, grid, {
+        dimensions: dims,
+        devicePixelRatio: 1,
+      });
+      expect(clearEvents.some((e) => e.fbo === null && (e.mask & 0x4000) !== 0)).toBe(true);
+      expect(glSpecErrors).toEqual([]);
+    });
+
+    it('keeps masked pass-through folders isolated and applies u_maskEnabled=1 during folder blit only', () => {
+      const { canvas, drawEvents, glSpecErrors } = createMockWebGL2Context();
+      const compositor = new ViewportCompositor(canvas);
+      const grid = new SparseTileGrid();
+      const dims = { width: 512, height: 512, dpi: 300 };
+
+      const mockMaskCanvas = {
+        width: 512,
+        height: 512,
+      } as unknown as HTMLCanvasElement;
+
+      const layers: LayerItem[] = [
+        {
+          id: 'frame-folder-1',
+          name: 'Panel 1',
+          type: 'folder',
+          visible: true,
+          opacity: 1,
+          blendMode: 'pass-through',
+          locked: false,
+          parentId: null,
+          maskCanvas: mockMaskCanvas,
+          maskEnabled: true,
+          maskVersion: 1,
+        },
+        {
+          id: 'child-ink',
+          name: 'Ink inside panel',
+          type: 'raster',
+          visible: true,
+          opacity: 1,
+          blendMode: 'normal',
+          locked: false,
+          parentId: 'frame-folder-1',
+        },
+        {
+          id: 'layer-bg',
+          name: 'Paper',
+          type: 'raster',
+          visible: true,
+          opacity: 1,
+          blendMode: 'normal',
+          locked: false,
+          parentId: null,
+        },
+      ];
+      grid.fillLayerSolidWhite('layer-bg', 512, 512, 'color-32bit');
+      writeTestPixel(grid, 'child-ink', 100, 100, [0, 0, 0, 255]);
+
+      // Masked pass-through folder must NOT be flattened into child-only units
+      const partition = partitionLayerStack(layers, 'child-ink');
+      expect(partition.activeUnit).not.toBeNull();
+      expect(partition.activeUnit!.group.baseNode.layer.id).toBe('frame-folder-1');
+
+      drawEvents.length = 0;
+      compositor.render(layers, { pan: { x: 400, y: 300 }, zoom: 1, rotation: 0 }, dims, grid, {
+        dimensions: dims,
+        devicePixelRatio: 1,
+        activeLayerId: 'child-ink',
+      });
+
+      const blitDraws = drawEvents.filter((d) => d.programTag === 'blit');
+      expect(blitDraws.length).toBeGreaterThanOrEqual(2);
+      // Folder blit enables mask sampling; final screen present resets u_maskEnabled to 0
+      expect(blitDraws.some((d) => d.uniforms.u_maskEnabled === 1)).toBe(true);
+      expect(blitDraws[blitDraws.length - 1].uniforms.u_maskEnabled).toBe(0);
       expect(glSpecErrors).toEqual([]);
     });
   });

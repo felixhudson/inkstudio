@@ -669,6 +669,7 @@ export const AboutPresetsTab: React.FC<AboutPresetsTabProps> = ({
             <option value="brush">Brush</option>
             <option value="blend">Blend</option>
             <option value="natural-paint">Natural Paint</option>
+            <option value="texture-fx">Texture &amp; FX</option>
             <option value="custom">Custom</option>
           </select>
         </div>

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AnimationTimeline, BlendMode, ExpressionColor, FilterType, LayerItem, LayerTreeDelta } from './types/editor';
+import { AnimationTimeline, BlendMode, ExpressionColor, FilterType, LayerColorLabel, LayerItem, LayerTreeDelta } from './types/editor';
 import {
   createDefaultAnimationTimeline,
   removeFrameCel,
@@ -8,10 +8,11 @@ import {
 import { screenToCanvas } from './utils/canvasUtils';
 import { createDefaultPageFrame } from './utils/frameEngine';
 import { AutoAction, AutoActionExecutionContext, executeAutoAction } from './utils/autoActionEngine';
-import { globalTimelapseManager } from './utils/timelapseEngine';
+import { globalTimelapseManager, TimelapseLiveCaptureContext } from './utils/timelapseEngine';
 import { globalTileGrid, TileSnapshotEntry } from './utils/tileEngine';
 import { documentStore } from './utils/documentStore';
 import { multiplayerService } from './services/multiplayerService';
+import { recoveryService } from './services/recoveryService';
 import { updaterService } from './services/updaterService';
 import { useCanvasDrawing } from './hooks/useCanvasDrawing';
 import {
@@ -807,6 +808,22 @@ export function App() {
     [checkCollabLayerEdit, layerMgr.toggleLayerColor]
   );
 
+  const handleGuardedSetLayerColorLabel = useCallback(
+    (id: string, colorLabel: LayerColorLabel) => {
+      if (!checkCollabLayerEdit(id)) return;
+      layerMgr.setLayerColorLabel(id, colorLabel);
+    },
+    [checkCollabLayerEdit, layerMgr.setLayerColorLabel]
+  );
+
+  const handleGuardedSoloLayer = useCallback(
+    (id: string) => {
+      if (!checkCollabLayerEdit(id)) return;
+      layerMgr.toggleSoloLayer(id);
+    },
+    [checkCollabLayerEdit, layerMgr.toggleSoloLayer]
+  );
+
   const handleGuardedAddLayerMask = useCallback(
     (...args: Parameters<typeof layerMgr.addLayerMask>) => {
       if (!checkCollabLayerEdit(args[0])) return;
@@ -1052,26 +1069,61 @@ export function App() {
     });
   }, [activeDocumentId]);
 
+  const getTimelapseCaptureContext = useCallback((): TimelapseLiveCaptureContext => {
+    const docState = useDocumentStore.getState();
+    const uiState = useUiStore.getState();
+    return {
+      viewportElement: nav.viewportRef.current,
+      camera: nav.navigation.getCameraState(),
+      showCheckerboard: uiState.appSettings.showCheckerboard,
+      valueCheckEnabled: docState.valueCheckEnabled,
+      isDrawingActive: () => recoveryService.getIsDrawingActive(),
+      documentName: docState.documentName,
+    };
+  }, [nav.viewportRef, nav.navigation]);
+
   const handleCaptureTimelapseNow = useCallback(() => {
     if (!activeDocumentId) return;
     globalTimelapseManager
-      .captureKeyframe(activeDocumentId, layerMgr.layers, dimensions, activeTileGrid, true)
+      .captureKeyframe(
+        activeDocumentId,
+        layerMgr.layers,
+        dimensions,
+        activeTileGrid,
+        true,
+        getTimelapseCaptureContext()
+      )
       .catch(() => {});
-  }, [activeDocumentId, layerMgr.layers, dimensions, activeTileGrid]);
+  }, [activeDocumentId, layerMgr.layers, dimensions, activeTileGrid, getTimelapseCaptureContext]);
 
   const handleToggleTimelapseRecording = useCallback(() => {
     if (!activeDocumentId) return;
-    const next = globalTimelapseManager.toggleRecording(activeDocumentId);
+    const docName = useDocumentStore.getState().documentName;
+    const next = globalTimelapseManager.toggleRecording(activeDocumentId, docName);
     documentStoreActions.markDocumentDirty(activeDocumentId, true);
     if (next) {
       globalTimelapseManager
-        .captureKeyframe(activeDocumentId, layerMgr.layers, dimensions, activeTileGrid, true)
+        .captureKeyframe(
+          activeDocumentId,
+          layerMgr.layers,
+          dimensions,
+          activeTileGrid,
+          true,
+          getTimelapseCaptureContext()
+        )
         .catch(() => {});
-      showToast('Time-lapse recording started');
+      showToast('Time-lapse recording started (saved locally)');
     } else {
       showToast('Time-lapse recording paused');
     }
-  }, [activeDocumentId, layerMgr.layers, dimensions, activeTileGrid, showToast]);
+  }, [
+    activeDocumentId,
+    layerMgr.layers,
+    dimensions,
+    activeTileGrid,
+    getTimelapseCaptureContext,
+    showToast,
+  ]);
 
   // Mark active document dirty & record time-lapse keyframe whenever a new history step is committed
   const lastHistoryMetaRef = useRef<{ docId: string | null; itemId: string | null }>({
@@ -1092,12 +1144,27 @@ export function App() {
       documentStoreActions.markDocumentDirty(activeDocumentId, true);
       if (globalTimelapseManager.isRecording(activeDocumentId)) {
         globalTimelapseManager
-          .captureKeyframe(activeDocumentId, layerMgr.layers, dimensions, activeTileGrid)
+          .captureKeyframe(
+            activeDocumentId,
+            layerMgr.layers,
+            dimensions,
+            activeTileGrid,
+            false,
+            getTimelapseCaptureContext()
+          )
           .catch(() => {});
       }
     }
     lastHistoryMetaRef.current = { docId: activeDocumentId, itemId: currentItemId };
-  }, [activeDocumentId, drawing.historyList, drawing.historyIndex, layerMgr.layers, dimensions, activeTileGrid]);
+  }, [
+    activeDocumentId,
+    drawing.historyList,
+    drawing.historyIndex,
+    layerMgr.layers,
+    dimensions,
+    activeTileGrid,
+    getTimelapseCaptureContext,
+  ]);
 
   // Unified Pointer Dispatcher reading tool imperatively from useToolStore
   const handlePointerDown = useCallback(
@@ -1447,8 +1514,10 @@ export function App() {
       onCancelTransform: selectionTools.handleCancelTransform,
       textSession: shapeFillTools.textSession,
       setTextSession: shapeFillTools.setTextSession,
+      textDragPreview: shapeFillTools.textDragPreview,
       onConfirmText: shapeFillTools.handleConfirmText,
       onCancelText: shapeFillTools.handleCancelText,
+      onDeleteText: shapeFillTools.handleDeleteText,
       onInsertRasterLayer: tonalActions.handleInsert3DRasterLayer,
       activeBalloon: shapeFillTools.activeBalloon,
       setActiveBalloon: shapeFillTools.setActiveBalloon,
@@ -1475,11 +1544,13 @@ export function App() {
       onAddAnimationCel: handleAddAnimationCel,
       onDeleteAnimationCel: handleDeleteAnimationCel,
       onSelectCelLayer: layerMgr.setActiveLayerId,
+      onApplyResizeCanvas: docLifecycle.handleResizeCanvas,
     }),
     [
       nav,
       docLifecycle.handleViewportReady,
       docLifecycle.handlePasteSelectedLayer,
+      docLifecycle.handleResizeCanvas,
       drawing.isHovering,
       drawing.cursorPos,
       drawing.handlePointerEnter,
@@ -1505,8 +1576,10 @@ export function App() {
       tonalActions.handleInsert3DRasterLayer,
       shapeFillTools.textSession,
       shapeFillTools.setTextSession,
+      shapeFillTools.textDragPreview,
       shapeFillTools.handleConfirmText,
       shapeFillTools.handleCancelText,
+      shapeFillTools.handleDeleteText,
       shapeFillTools.activeBalloon,
       shapeFillTools.setActiveBalloon,
       shapeFillTools.handleConfirmBalloon,
@@ -1618,6 +1691,10 @@ export function App() {
       duplicateLayer={handleRecordedDuplicateLayer}
       handleDeleteLayer={collab.handleDeleteLayer}
       handleToggleVisibility={collab.handleToggleVisibility}
+      soloLayerId={layerMgr.soloLayerId}
+      handleSoloLayer={handleGuardedSoloLayer}
+      handleExitSoloLayer={layerMgr.exitSoloLayer}
+      setLayerColorLabel={handleGuardedSetLayerColorLabel}
       handleSetOpacity={handleRecordedSetOpacity}
       setBlendMode={handleRecordedSetBlendMode}
       toggleLock={collab.handleToggleLock}
@@ -1661,10 +1738,12 @@ export function App() {
         activeLayerId={layerMgr.activeLayerId}
         needsAdaptiveFitRef={docLifecycle.needsAdaptiveFitRef}
         pendingFitDimsRef={docLifecycle.pendingFitDimsRef}
+        autoCreatedInitialDocIdRef={docLifecycle.autoCreatedInitialDocIdRef}
         resetToNewCanvas={layerMgr.resetToNewCanvas}
         resetZoomAndCenter={nav.resetZoomAndCenter}
         resetHistory={drawing.resetHistory}
         onSelectDocument={docLifecycle.handleSelectDocument}
+        onOpenFilePaths={docLifecycle.handleOpenFilePaths}
       />
 
       <GlobalShortcutListener
@@ -1728,9 +1807,11 @@ export function App() {
         isLayerEffectivelyVisible={layerMgr.isLayerEffectivelyVisible}
         handleCreateNewCanvas={docLifecycle.handleCreateNewCanvas}
         handleResizeCanvas={docLifecycle.handleResizeCanvas}
+        selectionBounds={selectionTools.selection?.bounds ?? null}
         handleUpdateSettings={docLifecycle.handleUpdateSettings}
         handleRestoreCrashedSession={docLifecycle.handleRestoreCrashedSession}
         handleDiscardCrashedSession={docLifecycle.handleDiscardCrashedSession}
+        handleDiscardAllCrashedSessions={docLifecycle.handleDiscardAllCrashedSessions}
         handleTonalCancel={tonalActions.handleTonalCancel}
         handleTonalApply={tonalActions.handleTonalApply}
         handleTonalPreviewChange={tonalActions.handleTonalPreviewChange}

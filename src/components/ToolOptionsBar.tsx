@@ -26,6 +26,7 @@ import {
   Spline,
   SquareDashed,
   Type,
+  Underline,
   Waves,
   X,
 } from 'lucide-react';
@@ -58,6 +59,7 @@ import {
   loadCustomBrushes,
 } from '../utils/brushStorage';
 import { activateQuickBrush, resolveQuickBrush } from '../utils/quickBrushUtils';
+import { getTextFontOptions, queryInstalledSystemFonts } from '../utils/textSettings';
 import { Gizmo3DMode, Shading3DMode, Tool3DMode } from '../utils/tool3DRules';
 import {
   store3DActions,
@@ -146,14 +148,6 @@ const RETOUCH_MODE_OPTIONS: ReadonlyArray<{ value: RetouchMode; label: string }>
   { value: 'clone-stamp', label: 'Clone Stamp' },
 ];
 
-const FONT_FAMILY_OPTIONS: ReadonlyArray<{ value: string; label: string }> = [
-  { value: "'Neucha', 'Anime Ace', 'Comic Sans MS', sans-serif", label: 'Manga Dialogue' },
-  { value: "Inter, 'Segoe UI', system-ui, sans-serif", label: 'Sans Clean' },
-  { value: "Georgia, 'Times New Roman', serif", label: 'Editorial Serif' },
-  { value: "'Impact', 'Arial Black', sans-serif", label: 'SFX Bold' },
-  { value: "'JetBrains Mono', Consolas, monospace", label: 'Mono' },
-];
-
 const BRUSH_FILTER_TABS: ReadonlyArray<{ id: 'all' | BrushCategory | 'custom'; label: string }> = [
   { id: 'all', label: 'All' },
   { id: 'pen', label: 'Pen' },
@@ -161,6 +155,7 @@ const BRUSH_FILTER_TABS: ReadonlyArray<{ id: 'all' | BrushCategory | 'custom'; l
   { id: 'brush', label: 'Brush' },
   { id: 'blend', label: 'Blend' },
   { id: 'natural-paint', label: 'Paint' },
+  { id: 'texture-fx', label: 'FX' },
   { id: 'custom', label: 'Custom' },
 ];
 
@@ -1005,6 +1000,18 @@ TransformOptionsSegment.displayName = 'TransformOptionsSegment';
 
 const TextOptionsSegment: React.FC = React.memo(() => {
   const ts = useToolStore((s) => s.textSettings);
+  const [systemFonts, setSystemFonts] = useState<string[]>([]);
+  const fontOptions = useMemo(
+    () => getTextFontOptions(ts.fontFamily, systemFonts),
+    [ts.fontFamily, systemFonts]
+  );
+
+  const handleLoadSystemFonts = useCallback(() => {
+    if (systemFonts.length > 0) return;
+    void queryInstalledSystemFonts().then((fonts) => {
+      if (fonts.length > 0) setSystemFonts(fonts);
+    });
+  }, [systemFonts.length]);
 
   return (
     <>
@@ -1012,11 +1019,13 @@ const TextOptionsSegment: React.FC = React.memo(() => {
       <select
         aria-label="Font Family"
         value={ts.fontFamily}
+        onFocus={handleLoadSystemFonts}
         onChange={(e) => toolStoreActions.updateTextSettings({ fontFamily: e.target.value })}
-        className={`${compactSelectClass} max-w-[132px]`}
+        className={`${compactSelectClass} max-w-[144px]`}
+        style={{ fontFamily: ts.fontFamily }}
       >
-        {FONT_FAMILY_OPTIONS.map((f) => (
-          <option key={f.label} value={f.value}>
+        {fontOptions.map((f) => (
+          <option key={f.value} value={f.value} style={{ fontFamily: f.value }}>
             {f.label}
           </option>
         ))}
@@ -1026,26 +1035,53 @@ const TextOptionsSegment: React.FC = React.memo(() => {
         <ScrubSlider
           label="Size"
           size="xs"
-          min={8}
-          max={180}
+          min={6}
+          max={400}
           step={1}
-          defaultValue={28}
+          defaultValue={36}
           unit="px"
           value={ts.fontSize}
           onChange={(v) => toolStoreActions.updateTextSettings({ fontSize: v })}
         />
       </div>
 
-      <div className="w-[96px] shrink-0">
+      <label
+        title={`Text Color (${ts.color || '#ffffff'})`}
+        className="w-[22px] h-[22px] rounded-ui-xs border border-ui-subtle hover:border-ui-strong bg-ui-input flex items-center justify-center cursor-pointer shrink-0 overflow-hidden"
+      >
+        <input
+          type="color"
+          aria-label="Text Color"
+          value={ts.color || '#ffffff'}
+          onChange={(e) => toolStoreActions.updateTextSettings({ color: e.target.value })}
+          className="w-6 h-6 p-0 border-0 bg-transparent cursor-pointer"
+        />
+      </label>
+
+      <div className="w-[92px] shrink-0">
         <ScrubSlider
           label="Lead"
           size="xs"
-          min={0.8}
-          max={2.5}
+          min={0.7}
+          max={3.0}
           step={0.05}
           defaultValue={1.25}
           value={ts.lineSpacing ?? 1.25}
           onChange={(v) => toolStoreActions.updateTextSettings({ lineSpacing: v })}
+        />
+      </div>
+
+      <div className="w-[92px] shrink-0">
+        <ScrubSlider
+          label="Track"
+          size="xs"
+          min={-10}
+          max={40}
+          step={0.5}
+          defaultValue={0}
+          unit="px"
+          value={ts.letterSpacing ?? 0}
+          onChange={(v) => toolStoreActions.updateTextSettings({ letterSpacing: v })}
         />
       </div>
 
@@ -1054,16 +1090,23 @@ const TextOptionsSegment: React.FC = React.memo(() => {
       <ToggleChip
         active={ts.bold}
         label=""
-        title="Bold"
+        title="Bold (Ctrl+B)"
         icon={<Bold className="w-3 h-3" />}
         onClick={() => toolStoreActions.updateTextSettings({ bold: !ts.bold })}
       />
       <ToggleChip
         active={ts.italic}
         label=""
-        title="Italic"
+        title="Italic (Ctrl+I)"
         icon={<Italic className="w-3 h-3" />}
         onClick={() => toolStoreActions.updateTextSettings({ italic: !ts.italic })}
+      />
+      <ToggleChip
+        active={Boolean(ts.underline)}
+        label=""
+        title="Underline (Ctrl+U)"
+        icon={<Underline className="w-3 h-3" />}
+        onClick={() => toolStoreActions.updateTextSettings({ underline: !ts.underline })}
       />
 
       <div className="flex items-center gap-0.5 bg-ui-input border border-ui-subtle rounded-ui-xs p-0.5 shrink-0">
@@ -1090,6 +1133,17 @@ const TextOptionsSegment: React.FC = React.memo(() => {
         ))}
       </div>
 
+      <ToggleChip
+        active={ts.writingMode === 'vertical-rl'}
+        label={ts.writingMode === 'vertical-rl' ? 'Vert' : 'Horiz'}
+        title="Toggle Horizontal / Vertical Writing Mode"
+        onClick={() =>
+          toolStoreActions.updateTextSettings({
+            writingMode: ts.writingMode === 'vertical-rl' ? 'horizontal-tb' : 'vertical-rl',
+          })
+        }
+      />
+
       <BarDivider />
 
       <ToggleChip
@@ -1098,20 +1152,41 @@ const TextOptionsSegment: React.FC = React.memo(() => {
         onClick={() => toolStoreActions.updateTextSettings({ outline: !ts.outline })}
       />
       {ts.outline && (
-        <div className="w-[88px] shrink-0">
-          <ScrubSlider
-            label="Width"
-            size="xs"
-            min={1}
-            max={16}
-            step={1}
-            defaultValue={3}
-            unit="px"
-            value={ts.outlineWidth}
-            onChange={(v) => toolStoreActions.updateTextSettings({ outlineWidth: v })}
-          />
-        </div>
+        <>
+          <div className="w-[88px] shrink-0">
+            <ScrubSlider
+              label="Width"
+              size="xs"
+              min={1}
+              max={24}
+              step={1}
+              defaultValue={3}
+              unit="px"
+              value={ts.outlineWidth}
+              onChange={(v) => toolStoreActions.updateTextSettings({ outlineWidth: v })}
+            />
+          </div>
+          <label
+            title={`Outline Color (${ts.outlineColor || '#000000'})`}
+            className="w-[22px] h-[22px] rounded-ui-xs border border-ui-subtle hover:border-ui-strong bg-ui-input flex items-center justify-center cursor-pointer shrink-0 overflow-hidden"
+          >
+            <input
+              type="color"
+              aria-label="Outline Color"
+              value={ts.outlineColor || '#000000'}
+              onChange={(e) => toolStoreActions.updateTextSettings({ outlineColor: e.target.value })}
+              className="w-6 h-6 p-0 border-0 bg-transparent cursor-pointer"
+            />
+          </label>
+        </>
       )}
+
+      <ActionChip
+        label="Reset"
+        title="Reset to plain white text without outline"
+        icon={<RotateCcw className="w-3 h-3" />}
+        onClick={() => toolStoreActions.resetTextSettings()}
+      />
     </>
   );
 });

@@ -77,6 +77,7 @@ export type BrushCategory =
   | 'brush'
   | 'blend'
   | 'natural-paint'
+  | 'texture-fx'
   | DecorationCategory;
 
 export type BrushRenderMode = 'stamp' | 'bristle-ribbon' | 'bristle-hybrid';
@@ -186,12 +187,20 @@ export type BrushPresetId =
   | 'rough-pen'
   | 'dot-pen'
   | 'calligraphy'
+  | 'tapered-ink-liner'
+  | 'sumi-fude-brush'
+  | 'silk-embroidery-ribbon'
+  | 'fine-hair-wisp'
   // Sketch section
   | 'mechanical-pencil'
   | 'pencil-hb-2b'
   | 'pencil-6b-8b'
   | 'charcoal-pencil'
   | 'standard-chalk'
+  | 'vine-charcoal-wash'
+  | 'compressed-charcoal-block'
+  | 'conte-sanguine-crayon'
+  | 'col-erase-sketch-pencil'
   // Brush section (Painterly Coloring & Illustration)
   | 'oil-flat-alla-prima'
   | 'thick-oil-impasto'
@@ -202,6 +211,16 @@ export type BrushPresetId =
   | 'soft-glaze-airbrush'
   | 'atmospheric-grain-shader'
   | 'fine-detail-filbert'
+  | 'sculptural-hard-square'
+  | 'opaque-gouache-flat'
+  | 'tapered-painterly-oval'
+  | 'silky-hair-locks'
+  | 'dry-hair-sheen'
+  | 'rough-concept-bristle'
+  | 'wedge-chisel-gouache'
+  | 'translucent-watercolor-wash'
+  | 'pastel-blush-airbrush'
+  | 'metallic-specular-glint'
   // Blend section (Dedicated Pure Blenders)
   | 'blend-velvet-soft'
   | 'blend-oil-bristle'
@@ -209,6 +228,10 @@ export type BrushPresetId =
   | 'blend-rake-hair'
   | 'blend-canvas-scumble'
   | 'blend-fingertip'
+  | 'blend-charcoal-stump'
+  | 'blend-gouache-softener'
+  | 'blend-smoke-wisps'
+  | 'blend-palette-knife-smear'
   // Natural Paint section
   | 'impasto-bristle-oil'
   | 'wet-mixing-filbert'
@@ -219,6 +242,21 @@ export type BrushPresetId =
   | 'granulating-watercolor'
   | 'oil-bristle-blender'
   | 'pastel-stick-canvas'
+  | 'wide-hog-flat-oil'
+  | 'splayed-fan-foliage'
+  | 'sumi-ink-wash-natural'
+  | 'matte-casein-tempera'
+  // Texture & FX section
+  | 'painterly-foliage-leaves'
+  | 'bokeh-foreground-leaves'
+  | 'skin-freckles-pores'
+  | 'ethereal-smoke-mist'
+  | 'craggy-rock-bone'
+  | 'ember-ash-spatter'
+  | 'painterly-clouds'
+  | 'woven-brocade-fabric'
+  | 'luminous-rim-glow'
+  | 'stipple-halftone-grain'
   | string;
 
 export interface CspEffectorCurvePoint {
@@ -700,9 +738,11 @@ export interface DocumentTab {
   isDirty?: boolean;
   dimensions: CanvasDimensions;
   colorMode: CanvasColorMode;
+  sourcePath?: string | null;
   savedFileInfo?: {
     name: string;
     handle?: any;
+    path?: string;
     extension: string;
   } | null;
   layers: LayerItem[];
@@ -797,14 +837,18 @@ export interface TextSettings {
   fontFamily: string;
   fontSize: number;
   lineSpacing?: number; // lineHeightRatio, default 1.25 (horizontal) / 1.4 (vertical)
+  letterSpacing?: number; // extra tracking in px, default 0
   bold: boolean;
   italic: boolean;
+  underline?: boolean;
   align: 'left' | 'center' | 'right';
   outline: boolean;
   outlineColor: string;
   outlineWidth: number;
   color: string;
   writingMode?: 'horizontal-tb' | 'vertical-rl';
+  opacity?: number; // 0.05..1, default 1
+  maxWidth?: number | null; // optional word-wrap box width in canvas px
 }
 
 export interface TextLayerData extends TextSettings {
@@ -1265,6 +1309,17 @@ export interface LayerStyles {
   outerGlow?: LayerStyleOuterGlow;
 }
 
+export type LayerColorLabel =
+  | 'none'
+  | 'red'
+  | 'orange'
+  | 'yellow'
+  | 'green'
+  | 'cyan'
+  | 'blue'
+  | 'purple'
+  | 'gray';
+
 export type LayerType =
   | 'raster'
   | 'folder'
@@ -1289,6 +1344,8 @@ export interface LayerItem {
   parentId: string | null; // null for root, or folder id
   thumbnailUrl?: string; // live layer thumbnail data URL
   isReference?: boolean; // Clip Studio Paint Reference Layer toggle
+  /** Organizational color tag label displayed in the Layers panel (distinct from layerColor tint effect). */
+  colorLabel?: LayerColorLabel;
   // Screentone (CSP Tone Effect)
   isToneLayer?: boolean; // True for dedicated screentone fill layers with flat editable density; false/undefined for regular layers whose tone adapts to image tones
   toneEnabled?: boolean;
@@ -1427,6 +1484,12 @@ export interface NewCanvasOptions {
   defaultFrequency?: number;
 }
 
+export type TimelapseCaptureArea = 'artwork' | 'canvas-view' | 'app-window';
+export type TimelapseCaptureResolution = '720p' | '1080p' | '2k' | '4k';
+export type TimelapseExportResolution = '720p' | '1080p' | '2k' | '4k';
+export type TimelapseExportAspectRatio = 'original' | '16:9' | '9:16' | '1:1' | '4:5';
+export type TimelapseQualityPreset = 'standard' | 'high' | 'ultra' | 'lossless';
+
 export interface InkTimelapseFrameMetadata {
   index: number;
   path: string;
@@ -1435,6 +1498,7 @@ export interface InkTimelapseFrameMetadata {
   height: number;
   mimeType: 'image/webp' | 'image/jpeg';
   bytes: number;
+  captureArea?: TimelapseCaptureArea;
 }
 
 export interface InkTimelapseFrameData {
@@ -1444,15 +1508,24 @@ export interface InkTimelapseFrameData {
   height: number;
   mimeType: 'image/webp' | 'image/jpeg';
   bytes: Uint8Array;
+  captureArea?: TimelapseCaptureArea;
 }
 
 export interface InkTimelapseMetadata {
+  /** Stable local recording ID linking this document to external persistent time-lapse storage (not stored in .ink). */
+  recordingId?: string;
+  /** 'external' = stored outside .ink in app local storage; 'embedded' = legacy archive frames. */
+  storageMode?: 'external' | 'embedded';
   enabled: boolean;
   frameCount: number;
   nextIndex?: number;
+  captureArea?: TimelapseCaptureArea;
+  captureResolution?: TimelapseCaptureResolution;
   fps?: number;
-  resolution?: '720p' | '1080p';
-  aspectRatio?: 'original' | '16:9' | '9:16' | '1:1';
+  resolution?: TimelapseExportResolution;
+  aspectRatio?: TimelapseExportAspectRatio;
+  quality?: TimelapseQualityPreset;
+  /** Legacy embedded frame descriptors (only present in older .ink archives). */
   frames?: InkTimelapseFrameMetadata[];
 }
 

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import {
   Eye,
   EyeOff,
@@ -24,9 +24,15 @@ import {
   Shield,
   Layers,
   Scaling,
+  Search,
+  Filter,
+  Tag,
+  X,
+  Ban,
 } from 'lucide-react';
 import {
   HistoryItemMeta,
+  LayerColorLabel,
   LayerItem,
   BlendMode,
   ToolType,
@@ -37,6 +43,14 @@ import {
 } from '../types/editor';
 import { HalftoneDotShape } from '../utils/screentoneEngine';
 import { BLEND_MODES } from '../utils/canvasUtils';
+import {
+  DEFAULT_LAYER_FILTER_CRITERIA,
+  LAYER_COLOR_LABEL_PRESETS,
+  LayerFilterCriteria,
+  LayerKindFilter,
+  filterLayerTree,
+  getLayerColorLabelPreset,
+} from '../utils/layerOrganization';
 import { ColorPanel } from './ColorPanel';
 import { useToolStore, toolStoreActions, useUiStore } from '../stores';
 import type { LayerThumbSize } from '../types/appearance';
@@ -143,6 +157,10 @@ export interface RightSidebarProps {
   onDuplicateLayer: (id: string) => void;
   onDeleteLayer: (id: string) => void;
   onToggleVisibility: (id: string) => void;
+  soloLayerId?: string | null;
+  onSoloLayer?: (id: string) => void;
+  onExitSoloLayer?: () => void;
+  onSetLayerColorLabel?: (id: string, colorLabel: LayerColorLabel) => void;
   onSetOpacity: (id: string, opacity: number) => void;
   onSetBlendMode: (id: string, blendMode: BlendMode) => void;
   onToggleLock: (id: string) => void;
@@ -308,6 +326,10 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   onDuplicateLayer,
   onDeleteLayer,
   onToggleVisibility,
+  soloLayerId = null,
+  onSoloLayer,
+  onExitSoloLayer,
+  onSetLayerColorLabel,
   onSetOpacity,
   onSetBlendMode,
   onToggleLock,
@@ -372,8 +394,34 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   const [isExpressionAccordionOpen, setIsExpressionAccordionOpen] = useState(false);
   const [isEffectsAccordionOpen, setIsEffectsAccordionOpen] = useState(false);
 
+  // Layer Organization: Search/Filter state + active-layer color label popover
+  const [layerFilter, setLayerFilter] = useState<LayerFilterCriteria>(
+    DEFAULT_LAYER_FILTER_CRITERIA
+  );
+  const [isFilterStripOpen, setIsFilterStripOpen] = useState(false);
+  const [isColorLabelPickerOpen, setIsColorLabelPickerOpen] = useState(false);
+  const colorLabelPickerRef = useRef<HTMLDivElement>(null);
+
   const [contextMenu, setContextMenu] = useState<{ layerId: string; x: number; y: number } | null>(null);
   const contextMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!isColorLabelPickerOpen) return;
+    const handleOutside = (e: MouseEvent) => {
+      if (colorLabelPickerRef.current && !colorLabelPickerRef.current.contains(e.target as Node)) {
+        setIsColorLabelPickerOpen(false);
+      }
+    };
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setIsColorLabelPickerOpen(false);
+    };
+    window.addEventListener('pointerdown', handleOutside);
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      window.removeEventListener('pointerdown', handleOutside);
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [isColorLabelPickerOpen]);
 
   useEffect(() => {
     if (!contextMenu) return;
@@ -420,6 +468,16 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   const thumbMetrics = LAYER_THUMB_METRICS[layerThumbSize] ?? LAYER_THUMB_METRICS.standard;
 
   const activeLayer = hasOpenDocument ? layers.find((l) => l.id === activeLayerId) || layers[0] : undefined;
+  const activeLayerColorPreset = getLayerColorLabelPreset(activeLayer?.colorLabel);
+  const soloedLayer = useMemo(
+    () => (soloLayerId ? layers.find((l) => l.id === soloLayerId) ?? null : null),
+    [layers, soloLayerId]
+  );
+  const filterResult = useMemo(() => filterLayerTree(layers, layerFilter), [layers, layerFilter]);
+  const hasSecondaryFilter = layerFilter.colorLabel !== 'all' || layerFilter.kind !== 'all';
+  const resetLayerFilter = () => {
+    setLayerFilter(DEFAULT_LAYER_FILTER_CRITERIA);
+  };
   const activeLayerHasMask = Boolean(
     activeLayer &&
       (activeLayer.maskCanvas ||
@@ -479,7 +537,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
   }, []);
 
   const handleLayerPointerDown = (e: React.PointerEvent<HTMLDivElement>, layerId: string) => {
-    if (e.button !== 0 || editingLayerId !== null) return;
+    if (e.button !== 0 || editingLayerId !== null || filterResult.isActive) return;
     const target = e.target as HTMLElement | null;
     if (target?.closest('button, input, select, textarea, [data-no-drag]')) return;
 
@@ -669,7 +727,11 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
         <div className="h-7 px-1.5 flex items-center justify-between shrink-0 border-b border-ui-subtle bg-ui-header">
           {isDockedSingle ? (
             <span className="text-[10px] uppercase tracking-[0.06em] text-ui-muted font-medium tabular-nums px-1">
-              {effectiveTab === 'layers' ? `${layers.length} Layers` : `${historyList.length} Steps`}
+              {effectiveTab === 'layers'
+                ? filterResult.isActive
+                  ? `${filterResult.matchCount}/${layers.length} Layers`
+                  : `${layers.length} Layers`
+                : `${historyList.length} Steps`}
             </span>
           ) : (
             <HairlineTabs<'layers' | 'history'>
@@ -687,7 +749,7 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
 
           {effectiveTab === 'layers' && hasOpenDocument && !isDockedSingle && (
             <span className="text-[9.5px] font-ui-mono tabular-nums text-ui-muted px-1">
-              {layers.length}
+              {filterResult.isActive ? `${filterResult.matchCount}/${layers.length}` : layers.length}
             </span>
           )}
 
@@ -841,6 +903,71 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           title="Reference Layer"
                           icon={<Compass className="w-3 h-3" />}
                         />
+                        {onSetLayerColorLabel && (
+                          <div ref={colorLabelPickerRef} className="relative">
+                            <IconButton
+                              size="xs"
+                              data-testid="active-layer-color-label-btn"
+                              active={Boolean(activeLayerColorPreset) || isColorLabelPickerOpen}
+                              onClick={() => setIsColorLabelPickerOpen((p) => !p)}
+                              title={
+                                activeLayerColorPreset
+                                  ? `Layer Color Label: ${activeLayerColorPreset.name}`
+                                  : 'Set Layer Color Label'
+                              }
+                              icon={
+                                activeLayerColorPreset ? (
+                                  <span
+                                    className="w-2.5 h-2.5 rounded-full border border-white/40 shrink-0"
+                                    style={{ backgroundColor: activeLayerColorPreset.swatchHex }}
+                                  />
+                                ) : (
+                                  <Tag className="w-3 h-3" />
+                                )
+                              }
+                            />
+                            {isColorLabelPickerOpen && (
+                              <div
+                                data-testid="active-layer-color-label-popover"
+                                className="absolute left-0 top-6 z-40 p-1.5 rounded-ui-md bg-ui-elevated border border-ui-default shadow-ui-popover flex items-center gap-1"
+                              >
+                                {LAYER_COLOR_LABEL_PRESETS.map((preset) => {
+                                  const currentLabel: LayerColorLabel =
+                                    activeLayer.colorLabel && activeLayer.colorLabel !== 'none'
+                                      ? activeLayer.colorLabel
+                                      : 'none';
+                                  const isPicked = currentLabel === preset.id;
+                                  return (
+                                    <button
+                                      key={preset.id}
+                                      type="button"
+                                      data-testid={`active-color-label-option-${preset.id}`}
+                                      onClick={() => {
+                                        onSetLayerColorLabel(activeLayer.id, preset.id);
+                                        setIsColorLabelPickerOpen(false);
+                                      }}
+                                      title={preset.name}
+                                      className={`w-4 h-4 rounded-full flex items-center justify-center transition-transform hover:scale-110 cursor-pointer ${
+                                        isPicked
+                                          ? 'ring-2 ring-ui-accent ring-offset-1 ring-offset-[var(--ui-bg-elevated)]'
+                                          : 'border border-ui-default'
+                                      }`}
+                                      style={
+                                        preset.id !== 'none'
+                                          ? { backgroundColor: preset.swatchHex }
+                                          : undefined
+                                      }
+                                    >
+                                      {preset.id === 'none' && (
+                                        <Ban className="w-2.5 h-2.5 text-ui-muted" />
+                                      )}
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        )}
                         {isCollabActive && onToggleOwnerLock && activeLayer.id !== 'layer-bg' && (
                           <IconButton
                             size="xs"
@@ -897,15 +1024,229 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                   </div>
                 )}
 
+                {/* Layer Search & Filter Organization Bar */}
+                <div
+                  data-testid="layers-search-bar"
+                  className="shrink-0 px-1.5 py-1 border-b border-ui-subtle bg-ui-panel space-y-1"
+                >
+                  <div className="flex items-center gap-1">
+                    <div className="relative flex-1 min-w-0 flex items-center">
+                      <Search className="w-3 h-3 text-ui-muted absolute left-1.5 pointer-events-none" />
+                      <input
+                        type="text"
+                        data-testid="layer-search-input"
+                        value={layerFilter.query}
+                        onChange={(e) =>
+                          setLayerFilter((prev) => ({ ...prev, query: e.target.value }))
+                        }
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === 'Escape') {
+                            setLayerFilter((prev) => ({ ...prev, query: '' }));
+                            e.currentTarget.blur();
+                          }
+                        }}
+                        placeholder="Search layers..."
+                        aria-label="Search layers"
+                        autoComplete="off"
+                        spellCheck={false}
+                        className="w-full h-5 pl-5 pr-4 rounded-ui-xs bg-ui-input border border-ui-subtle focus:border-ui-focus focus:outline-none text-[10.5px] text-ui-primary placeholder:text-ui-muted"
+                      />
+                      {layerFilter.query && (
+                        <button
+                          type="button"
+                          data-testid="layer-search-clear"
+                          onClick={() => setLayerFilter((prev) => ({ ...prev, query: '' }))}
+                          title="Clear search"
+                          className="absolute right-1 text-ui-muted hover:text-ui-primary cursor-pointer"
+                        >
+                          <X className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                    </div>
+
+                    <button
+                      type="button"
+                      data-testid="layer-filter-toggle"
+                      aria-pressed={isFilterStripOpen || hasSecondaryFilter}
+                      onClick={() => setIsFilterStripOpen((p) => !p)}
+                      title="Filter layers by color label or type"
+                      className={`relative h-5 w-5 rounded-ui-xs border flex items-center justify-center shrink-0 transition-colors cursor-pointer ${
+                        isFilterStripOpen || hasSecondaryFilter
+                          ? 'bg-ui-accent-subtle text-ui-accent border-ui-accent-border'
+                          : 'bg-ui-input text-ui-icon-muted hover:text-ui-primary border-ui-subtle hover:bg-ui-control-hover'
+                      }`}
+                    >
+                      <Filter className="w-3 h-3" />
+                      {hasSecondaryFilter && (
+                        <span className="absolute -top-0.5 -right-0.5 w-1.5 h-1.5 rounded-full bg-ui-accent" />
+                      )}
+                    </button>
+                  </div>
+
+                  {/* Collapsible Color Label & Kind Filter Strip */}
+                  {(isFilterStripOpen || hasSecondaryFilter) && (
+                    <div data-testid="layer-filter-strip" className="space-y-1 pt-0.5">
+                      <div className="flex items-center justify-between gap-0.5 flex-wrap">
+                        <button
+                          type="button"
+                          data-testid="layer-filter-color-all"
+                          aria-pressed={layerFilter.colorLabel === 'all'}
+                          onClick={() =>
+                            setLayerFilter((prev) => ({ ...prev, colorLabel: 'all' }))
+                          }
+                          title="All Color Labels"
+                          className={`h-4 px-1 rounded-ui-xs text-[9px] cursor-pointer transition-colors ${
+                            layerFilter.colorLabel === 'all'
+                              ? 'bg-ui-accent-subtle text-ui-accent font-medium'
+                              : 'text-ui-muted hover:text-ui-primary hover:bg-ui-control-hover'
+                          }`}
+                        >
+                          All
+                        </button>
+                        {LAYER_COLOR_LABEL_PRESETS.filter((p) => p.id !== 'none').map((preset) => {
+                          const isSelectedColor = layerFilter.colorLabel === preset.id;
+                          return (
+                            <button
+                              key={preset.id}
+                              type="button"
+                              data-testid={`layer-filter-color-${preset.id}`}
+                              aria-pressed={isSelectedColor}
+                              onClick={() =>
+                                setLayerFilter((prev) => ({
+                                  ...prev,
+                                  colorLabel: prev.colorLabel === preset.id ? 'all' : preset.id,
+                                }))
+                              }
+                              title={`Filter: ${preset.name}`}
+                              className={`w-3.5 h-3.5 rounded-full transition-transform hover:scale-110 cursor-pointer ${
+                                isSelectedColor
+                                  ? 'ring-2 ring-ui-accent ring-offset-1 ring-offset-[var(--ui-bg-panel)] scale-110'
+                                  : 'opacity-80 hover:opacity-100'
+                              }`}
+                              style={{ backgroundColor: preset.swatchHex }}
+                            />
+                          );
+                        })}
+                        <button
+                          type="button"
+                          data-testid="layer-filter-color-none"
+                          aria-pressed={layerFilter.colorLabel === 'none'}
+                          onClick={() =>
+                            setLayerFilter((prev) => ({
+                              ...prev,
+                              colorLabel: prev.colorLabel === 'none' ? 'all' : 'none',
+                            }))
+                          }
+                          title="Filter: Unlabeled Layers"
+                          className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center cursor-pointer transition-colors ${
+                            layerFilter.colorLabel === 'none'
+                              ? 'border-ui-accent bg-ui-accent-subtle text-ui-accent'
+                              : 'border-ui-default text-ui-muted hover:text-ui-primary'
+                          }`}
+                        >
+                          <Ban className="w-2 h-2" />
+                        </button>
+                      </div>
+
+                      <div className="flex items-center gap-1">
+                        <select
+                          data-testid="layer-kind-filter"
+                          aria-label="Filter by layer type"
+                          value={layerFilter.kind}
+                          onChange={(e) =>
+                            setLayerFilter((prev) => ({
+                              ...prev,
+                              kind: e.target.value as LayerKindFilter,
+                            }))
+                          }
+                          className="flex-1 min-w-0 h-5 px-1 rounded-ui-xs bg-ui-input border border-ui-subtle text-[10px] text-ui-primary cursor-pointer"
+                        >
+                          <option value="all" className="bg-ui-elevated text-ui-primary">All Kinds</option>
+                          <option value="raster" className="bg-ui-elevated text-ui-primary">Raster Layers</option>
+                          <option value="folder" className="bg-ui-elevated text-ui-primary">Folders</option>
+                          <option value="text" className="bg-ui-elevated text-ui-primary">Text / Balloons</option>
+                          <option value="adjustment" className="bg-ui-elevated text-ui-primary">Adjustments</option>
+                          <option value="tone" className="bg-ui-elevated text-ui-primary">Screentone</option>
+                          <option value="masked" className="bg-ui-elevated text-ui-primary">Masked</option>
+                          <option value="reference" className="bg-ui-elevated text-ui-primary">Reference</option>
+                          <option value="locked" className="bg-ui-elevated text-ui-primary">Locked</option>
+                          <option value="hidden" className="bg-ui-elevated text-ui-primary">Hidden</option>
+                        </select>
+                        {filterResult.isActive && (
+                          <button
+                            type="button"
+                            data-testid="layer-filter-reset"
+                            onClick={resetLayerFilter}
+                            className="h-5 px-1.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[9.5px] text-ui-secondary hover:text-ui-primary shrink-0 cursor-pointer transition-colors"
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+
+                {/* Solo / Isolate Layer Active Banner */}
+                {soloedLayer && (
+                  <div
+                    data-testid="layer-solo-banner"
+                    className="shrink-0 px-2 py-1 border-b border-ui-warning/30 bg-ui-warning/10 flex items-center justify-between gap-1.5 text-[10px]"
+                  >
+                    <div className="flex items-center gap-1 min-w-0 text-ui-warning">
+                      <Eye className="w-3 h-3 shrink-0" />
+                      <span className="truncate font-medium" title={`Isolated: ${soloedLayer.name}`}>
+                        Solo: {soloedLayer.name}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      data-testid="layer-solo-restore-btn"
+                      onClick={() => {
+                        if (onExitSoloLayer) onExitSoloLayer();
+                        else onSoloLayer?.(soloedLayer.id);
+                      }}
+                      className="px-1.5 py-0.5 rounded-ui-xs bg-ui-warning/20 hover:bg-ui-warning/30 text-ui-warning font-medium shrink-0 cursor-pointer transition-colors"
+                    >
+                      Restore
+                    </button>
+                  </div>
+                )}
+
                 {/* Spacious Scrollable Layer Stack */}
                 <div
                   ref={layerListContainerRef}
                   data-testid="layers-scroll-stack"
                   className="flex-1 overflow-y-auto px-1.5 py-1 space-y-0.5 min-h-0"
                 >
+                  {filterResult.isActive && filterResult.matchCount === 0 && (
+                    <div
+                      data-testid="layers-filter-empty"
+                      className="py-6 px-3 text-center flex flex-col items-center gap-1.5 text-ui-muted"
+                    >
+                      <span className="text-[10.5px]">No layers match filter</span>
+                      <button
+                        type="button"
+                        onClick={resetLayerFilter}
+                        className="px-2 py-0.5 rounded-ui-xs bg-ui-control hover:bg-ui-control-hover border border-ui-subtle text-[10px] text-ui-primary cursor-pointer transition-colors"
+                      >
+                        Clear filter
+                      </button>
+                    </div>
+                  )}
                   {layers.map((layer) => {
                     const { depth, hiddenByAncestor } = getLayerTreeInfo(layer);
-                    if (hiddenByAncestor) return null;
+                    if (filterResult.isActive) {
+                      if (!filterResult.visibleLayerIds.has(layer.id)) return null;
+                    } else if (hiddenByAncestor) {
+                      return null;
+                    }
+
+                    const isAncestorContextOnly =
+                      filterResult.isActive && filterResult.ancestorOnlyIds.has(layer.id);
+                    const isSoloed = soloLayerId === layer.id;
+                    const colorLabelPreset = getLayerColorLabelPreset(layer.colorLabel);
 
                     const isActive = layer.id === activeLayerId;
                     const isSelected = selectedLayerIds ? selectedLayerIds.includes(layer.id) : isActive;
@@ -961,6 +1302,13 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                         data-layer-folder={isFolder ? 'true' : 'false'}
                         data-layer-depth={depth}
                         data-layer-active={isActive ? 'true' : 'false'}
+                        data-layer-color-label={layer.colorLabel || 'none'}
+                        data-layer-solo={isSoloed ? 'true' : undefined}
+                        style={
+                          colorLabelPreset && !isSelected && !isDropInside
+                            ? { backgroundColor: colorLabelPreset.rowTint }
+                            : undefined
+                        }
                         onPointerDown={(e) => handleLayerPointerDown(e, layer.id)}
                         onClick={(e) => {
                           if (justDraggedRef.current) return;
@@ -1002,7 +1350,9 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                                 ? 'bg-ui-accent-subtle text-ui-primary border-ui-accent-border/40'
                                 : 'bg-ui-accent-subtle/55 text-ui-primary border-transparent'
                               : 'border-transparent text-ui-secondary hover:text-ui-primary hover:bg-ui-control-hover'
-                        } ${isBeingDragged ? 'opacity-40 cursor-grabbing' : 'cursor-grab'}`}
+                        } ${isBeingDragged ? 'opacity-40 cursor-grabbing' : filterResult.isActive ? 'cursor-pointer' : 'cursor-grab'} ${
+                          isAncestorContextOnly ? 'opacity-65' : ''
+                        }`}
                       >
                         {/* Crisp 2px Leading Accent Bar on Selected Rows */}
                         {isSelected && (
@@ -1021,22 +1371,46 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
                           <div className="absolute -bottom-0.5 left-0 right-0 h-[2px] rounded-full z-30 pointer-events-none bg-ui-accent" />
                         )}
 
-                        {/* Fixed Left-Aligned Visibility Eye Rail */}
+                        {/* Fixed Left-Aligned Visibility Eye Rail (Alt+Click = Solo/Isolate Layer) */}
                         <button
                           type="button"
+                          data-testid={`layer-eye-${layer.id}`}
+                          data-solo-active={isSoloed ? 'true' : undefined}
                           onClick={(e) => {
                             e.stopPropagation();
-                            onToggleVisibility(layer.id);
+                            if (e.altKey && onSoloLayer) {
+                              onSoloLayer(layer.id);
+                            } else {
+                              onToggleVisibility(layer.id);
+                            }
                           }}
-                          title={layer.visible ? 'Hide Layer' : 'Show Layer'}
+                          title={
+                            isSoloed
+                              ? 'Soloed — Alt+Click to Restore All'
+                              : layer.visible
+                                ? 'Hide Layer (Alt+Click to Solo)'
+                                : 'Show Layer (Alt+Click to Solo)'
+                          }
                           className={`p-0.5 rounded-ui-xs transition-colors shrink-0 cursor-pointer ${
-                            layer.visible
-                              ? 'text-ui-icon-muted hover:text-ui-primary'
-                              : 'text-ui-disabled hover:text-ui-muted'
+                            isSoloed
+                              ? 'text-ui-warning bg-ui-warning/15 ring-1 ring-ui-warning/60'
+                              : layer.visible
+                                ? 'text-ui-icon-muted hover:text-ui-primary'
+                                : 'text-ui-disabled hover:text-ui-muted'
                           }`}
                         >
                           {layer.visible ? <Eye className="w-3 h-3" /> : <EyeOff className="w-3 h-3" />}
                         </button>
+
+                        {/* Layer Color Label Pill Indicator */}
+                        {colorLabelPreset && (
+                          <span
+                            data-testid={`layer-color-tag-${layer.id}`}
+                            title={`Color Label: ${colorLabelPreset.name}`}
+                            className="w-[3.5px] h-3.5 rounded-full shrink-0 -ml-0.5"
+                            style={{ backgroundColor: colorLabelPreset.swatchHex }}
+                          />
+                        )}
 
                         {/* Nested Folder Vertical Tree Guide Hairlines */}
                         {depth > 0 && (
@@ -1717,6 +2091,64 @@ export const RightSidebar: React.FC<RightSidebarProps> = React.memo(({
               <div className="px-2.5 py-1 text-[10px] text-ui-muted truncate">
                 {targetLayer.name}
               </div>
+
+              {/* Layer Color Label Quick Picker */}
+              {onSetLayerColorLabel && (
+                <div
+                  data-testid="context-menu-color-labels"
+                  className="px-2 py-1 flex items-center gap-1"
+                >
+                  {LAYER_COLOR_LABEL_PRESETS.map((preset) => {
+                    const currentLabel: LayerColorLabel =
+                      targetLayer.colorLabel && targetLayer.colorLabel !== 'none'
+                        ? targetLayer.colorLabel
+                        : 'none';
+                    const isPicked = currentLabel === preset.id;
+                    return (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        data-testid={`context-color-label-${preset.id}`}
+                        onClick={() => {
+                          onSetLayerColorLabel(targetLayer.id, preset.id);
+                          setContextMenu(null);
+                        }}
+                        title={`Color Label: ${preset.name}`}
+                        className={`w-3.5 h-3.5 rounded-full flex items-center justify-center transition-transform hover:scale-110 cursor-pointer ${
+                          isPicked
+                            ? 'ring-2 ring-ui-accent ring-offset-1 ring-offset-[var(--ui-bg-elevated)]'
+                            : 'border border-ui-default'
+                        }`}
+                        style={
+                          preset.id !== 'none'
+                            ? { backgroundColor: preset.swatchHex }
+                            : undefined
+                        }
+                      >
+                        {preset.id === 'none' && <Ban className="w-2 h-2 text-ui-muted" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {onSoloLayer && (
+                <button
+                  type="button"
+                  data-testid="context-menu-solo-btn"
+                  onClick={() => {
+                    onSoloLayer(targetLayer.id);
+                    setContextMenu(null);
+                  }}
+                  className="w-full text-left px-2.5 py-1 rounded-ui-xs hover:bg-ui-control-hover flex items-center justify-between cursor-pointer"
+                >
+                  <span>
+                    {soloLayerId === targetLayer.id ? 'Exit Solo Mode' : 'Solo / Isolate Layer'}
+                  </span>
+                  <span className="text-[9px] text-ui-muted font-ui-mono">Alt+Eye</span>
+                </button>
+              )}
+
               <div className="my-0.5 border-t border-ui-subtle" />
 
               {targetLayer.type !== 'folder' && (

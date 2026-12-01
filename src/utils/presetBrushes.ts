@@ -46,6 +46,14 @@ import {
   isDecorationPresetId,
   resolveStaticBrushAssetUrl,
 } from './decorationBrushes';
+import {
+  PRO_BLEND_BRUSHES,
+  PRO_NATURAL_PAINT_BRUSHES,
+  PRO_PAINT_BRUSHES,
+  PRO_PEN_BRUSHES,
+  PRO_SKETCH_BRUSHES,
+  PRO_TEXTURE_FX_BRUSHES,
+} from './proPresetBrushes';
 
 export {
   DECORATION_BRUSHES,
@@ -94,6 +102,7 @@ export const BUILTIN_BRUSH_SECTIONS: BuiltinBrushSection[] = [
   { id: 'brush', label: 'Brush' },
   { id: 'blend', label: 'Blend' },
   { id: 'natural-paint', label: 'Natural Paint' },
+  { id: 'texture-fx', label: 'Texture & FX' },
 ];
 
 export const ALL_BUILTIN_BRUSH_SECTIONS: BuiltinBrushSection[] = [
@@ -411,6 +420,7 @@ export const BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
       useGpu: true,
     },
   },
+  ...PRO_PEN_BRUSHES,
 
   // =========================================================================
   // SKETCH SECTION
@@ -663,6 +673,7 @@ export const BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
       useGpu: true,
     },
   },
+  ...PRO_SKETCH_BRUSHES,
 
   // =========================================================================
   // BRUSH SECTION (PRO PAINTERLY ILLUSTRATION & COLORING SUITE)
@@ -1129,6 +1140,7 @@ export const BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
       useGpu: true,
     },
   },
+  ...PRO_PAINT_BRUSHES,
 
   // =========================================================================
   // BLEND SECTION (DEDICATED PURE BLENDERS PAIRED TO EVERY PAINTING STYLE)
@@ -1415,6 +1427,7 @@ export const BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
       useGpu: true,
     },
   },
+  ...PRO_BLEND_BRUSHES,
 
   // =========================================================================
   // NATURAL PAINT SECTION (Realistic Impasto, Bristle Ribbon & Pigment Mixing)
@@ -2087,6 +2100,12 @@ export const BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
       useGpu: true,
     },
   },
+  ...PRO_NATURAL_PAINT_BRUSHES,
+
+  // =========================================================================
+  // TEXTURE & FX SECTION (FOLIAGE, FRECKLES, SMOKE, ROCK, EMBER, CLOUDS, GLOW)
+  // =========================================================================
+  ...PRO_TEXTURE_FX_BRUSHES,
 ];
 
 export const ALL_BUILTIN_BRUSHES: BuiltinBrushDefinition[] = [
@@ -2105,6 +2124,30 @@ export function findBuiltinBrush(presetId: BrushPresetId): BuiltinBrushDefinitio
 let _assetsPrewarmed = false;
 let _decorationAssetsPrewarmed = false;
 
+function prewarmSingleBuiltinBrush(def: BuiltinBrushDefinition): void {
+  if (def.tipGenerator) {
+    const url = def.tipGenerator();
+    if (url) getPreloadedBuiltinTipImage(url);
+  }
+  if (def.subTipGenerators && def.subTipGenerators.length > 0) {
+    for (let j = 0; j < def.subTipGenerators.length; j++) {
+      const url = def.subTipGenerators[j]();
+      if (url) getPreloadedBuiltinTipImage(url);
+    }
+  }
+  if (def.dualTipGenerator) {
+    const url = def.dualTipGenerator();
+    if (url) getPreloadedBuiltinTipImage(url);
+  }
+  if (def.paperTextureGenerator) {
+    const url = def.paperTextureGenerator();
+    if (url) getPreloadedBuiltinTipImage(url);
+  }
+  if (def.settings.surfaceTextureId) {
+    getSurfaceTextureGradField(def.settings.surfaceTextureId);
+  }
+}
+
 /**
  * Decodes all procedural builtin tip and paper PNG images into browser memory once
  * so the very first stroke on any preset hits already-decoded textures with zero latency.
@@ -2113,28 +2156,7 @@ export function prewarmBuiltinBrushAssets(): void {
   if (_assetsPrewarmed || typeof document === 'undefined' || typeof Image === 'undefined') return;
   _assetsPrewarmed = true;
   for (let i = 0; i < BUILTIN_BRUSHES.length; i++) {
-    const def = BUILTIN_BRUSHES[i];
-    if (def.tipGenerator) {
-      const url = def.tipGenerator();
-      if (url) getPreloadedBuiltinTipImage(url);
-    }
-    if (def.subTipGenerators && def.subTipGenerators.length > 0) {
-      for (let j = 0; j < def.subTipGenerators.length; j++) {
-        const url = def.subTipGenerators[j]();
-        if (url) getPreloadedBuiltinTipImage(url);
-      }
-    }
-    if (def.dualTipGenerator) {
-      const url = def.dualTipGenerator();
-      if (url) getPreloadedBuiltinTipImage(url);
-    }
-    if (def.paperTextureGenerator) {
-      const url = def.paperTextureGenerator();
-      if (url) getPreloadedBuiltinTipImage(url);
-    }
-    if (def.settings.surfaceTextureId) {
-      getSurfaceTextureGradField(def.settings.surfaceTextureId);
-    }
+    prewarmSingleBuiltinBrush(BUILTIN_BRUSHES[i]);
   }
 }
 
@@ -2154,17 +2176,31 @@ export function prewarmDecorationBrushAssets(): void {
   }
 }
 
-// Schedule non-blocking prewarm in browser environments after initial paint
+// Schedule non-blocking chunked prewarm in browser environments after initial paint
 if (typeof window !== 'undefined' && typeof document !== 'undefined') {
   const scheduleWarm =
     typeof (window as unknown as { requestIdleCallback?: (cb: () => void) => number }).requestIdleCallback ===
     'function'
       ? (window as unknown as { requestIdleCallback: (cb: () => void) => number }).requestIdleCallback
-      : (cb: () => void) => window.setTimeout(cb, 60);
-  scheduleWarm(() => {
-    prewarmBuiltinBrushAssets();
-    prewarmDecorationBrushAssets();
-  });
+      : (cb: () => void) => window.setTimeout(cb, 32);
+
+  let nextWarmIndex = 0;
+  const CHUNK_SIZE = 5;
+  const runWarmChunk = () => {
+    if (_assetsPrewarmed) return;
+    const end = Math.min(BUILTIN_BRUSHES.length, nextWarmIndex + CHUNK_SIZE);
+    for (let i = nextWarmIndex; i < end; i++) {
+      prewarmSingleBuiltinBrush(BUILTIN_BRUSHES[i]);
+    }
+    nextWarmIndex = end;
+    if (nextWarmIndex < BUILTIN_BRUSHES.length) {
+      scheduleWarm(runWarmChunk);
+    } else {
+      _assetsPrewarmed = true;
+      prewarmDecorationBrushAssets();
+    }
+  };
+  scheduleWarm(runWarmChunk);
 }
 
 /**

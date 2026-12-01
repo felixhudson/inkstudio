@@ -15,6 +15,7 @@ interface CrashRecoveryModalProps {
   sessions: CrashedSessionInfo[];
   onRestore: (session: CrashedSessionInfo) => Promise<void>;
   onDiscard: (session: CrashedSessionInfo) => Promise<void>;
+  onDiscardAll: (sessions: CrashedSessionInfo[]) => Promise<void>;
   onClose?: () => void;
 }
 
@@ -41,13 +42,15 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
   sessions,
   onRestore,
   onDiscard,
+  onDiscardAll,
   onClose,
 }) => {
   const [selectedIndex, setSelectedIndex] = useState<number>(0);
   const [isRestoring, setIsRestoring] = useState<boolean>(false);
   const [isDiscarding, setIsDiscarding] = useState<boolean>(false);
+  const [isDiscardingAll, setIsDiscardingAll] = useState<boolean>(false);
 
-  const isBusy = isRestoring || isDiscarding;
+  const isBusy = isRestoring || isDiscarding || isDiscardingAll;
 
   useEffect(() => {
     if (sessions.length > 0 && selectedIndex >= sessions.length) {
@@ -105,6 +108,16 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
       await onDiscard(currentSession);
     } finally {
       setIsDiscarding(false);
+    }
+  };
+
+  const handleDiscardAllClick = async () => {
+    if (isBusy) return;
+    setIsDiscardingAll(true);
+    try {
+      await onDiscardAll(sessions);
+    } finally {
+      setIsDiscardingAll(false);
     }
   };
 
@@ -294,27 +307,55 @@ export const CrashRecoveryModal: React.FC<CrashRecoveryModalProps> = ({
         </div>
 
         {/* Modal Action Footer */}
-        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between gap-2 shrink-0">
-          <button
-            type="button"
-            disabled={isBusy}
-            onClick={handleDiscardClick}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-control hover:bg-ui-danger/15 border border-ui-default hover:border-ui-danger/40 text-ui-danger transition-colors disabled:opacity-50 cursor-pointer"
-          >
-            {isDiscarding ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : (
-              <Trash2 className="w-3.5 h-3.5" />
-            )}
-            <span>{isDiscarding ? 'Discarding...' : 'Discard & Start Fresh'}</span>
-          </button>
+        <div className="px-4 py-2.5 bg-ui-header border-t border-ui-subtle flex items-center justify-between gap-2 flex-wrap shrink-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleDiscardClick}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-control hover:bg-ui-danger/15 border border-ui-default hover:border-ui-danger/40 text-ui-danger transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {isDiscarding ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+              <span>{isDiscarding ? 'Discarding...' : 'Discard & Start Fresh'}</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleDiscardAllClick}
+              data-testid="discard-all-sessions-btn"
+              title={
+                sessions.length > 1
+                  ? `Permanently discard all ${sessions.length} unsaved sessions`
+                  : 'Permanently discard all unsaved sessions'
+              }
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-danger/15 hover:bg-ui-danger/25 border border-ui-danger/40 hover:border-ui-danger/60 text-ui-danger transition-colors disabled:opacity-50 cursor-pointer"
+            >
+              {isDiscardingAll ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Trash2 className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isDiscardingAll
+                  ? 'Discarding All...'
+                  : sessions.length > 1
+                    ? `Discard All Sessions (${sessions.length})`
+                    : 'Discard All Sessions'}
+              </span>
+            </button>
+          </div>
 
           <button
             type="button"
             autoFocus
             disabled={isBusy}
             onClick={handleRestoreClick}
-            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-accent text-ui-accent-contrast hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer"
+            className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-ui-sm text-xs font-medium bg-ui-accent text-ui-accent-contrast hover:opacity-90 disabled:opacity-50 transition-opacity cursor-pointer shrink-0"
           >
             {isRestoring ? (
               <Loader2 className="w-3.5 h-3.5 animate-spin" />

@@ -3,10 +3,18 @@
  * Zero JSON pixel encoding: all buffers cross IPC as raw Uint8Array / ArrayBuffer frames.
  */
 
-import { BlendMode, CanvasColorMode, DirtyRect, FilterType, LayerItem, LoadedDocument } from '../types/editor';
+import {
+  BlendMode,
+  CanvasColorMode,
+  DirtyRect,
+  ExpressionColor,
+  FilterType,
+  LayerItem,
+  LoadedDocument,
+} from '../types/editor';
 import { createCanvasThumbnail } from './canvasUtils';
 import { lz4DecompressBlock } from './lz4';
-import { BYTES_32BIT, SparseTileGrid } from './tileEngine';
+import { allocateTileVersion, BYTES_32BIT, SparseTileGrid } from './tileEngine';
 import { isTauriEnvironment } from './tileEngine/scratchDriver';
 import { performanceManager } from './performanceManager';
 import type { LiquifyMode } from './liquifyEngine';
@@ -76,6 +84,12 @@ interface WireLayerMeta {
   collapsed: boolean;
   parentId: string | null;
   solidFillHex: string | null;
+  expressionColor?: ExpressionColor;
+  monoExpressBlack?: boolean;
+  monoExpressWhite?: boolean;
+  layerColorEnabled?: boolean;
+  layerColor?: string;
+  layerSubColor?: string;
   tiles: WireTileRef[];
   mask: WireMaskRef | null;
 }
@@ -214,6 +228,7 @@ export function hydrateParsedDocumentBinary(
     tileGrid.setLayerFormat(id, 'color-32bit');
     tileGrid.markLayerIngested(id);
 
+    let hydratedTiles = false;
     if (wl.tiles.length > 0) {
       for (const t of wl.tiles) {
         const payload = blobSection.subarray(t.offset, t.offset + t.len);
@@ -226,19 +241,29 @@ export function hydrateParsedDocumentBinary(
           rgba = null;
         }
         if (rgba) {
-          tileGrid.setTile(id, t.tx, t.ty, {
-            layerId: id,
-            tileX: t.tx,
-            tileY: t.ty,
-            format: 'color-32bit',
-            data: rgba,
-            dirty: true,
-            version: 1,
-            isPagedToDisk: false,
-            lastAccessTimestamp: stamp,
-            lod: 0,
-          });
+          tileGrid.setTile(
+            id,
+            t.tx,
+            t.ty,
+            {
+              layerId: id,
+              tileX: t.tx,
+              tileY: t.ty,
+              format: 'color-32bit',
+              data: rgba,
+              dirty: true,
+              version: allocateTileVersion(),
+              isPagedToDisk: false,
+              lastAccessTimestamp: stamp,
+              lod: 0,
+            },
+            true
+          );
+          hydratedTiles = true;
         }
+      }
+      if (hydratedTiles) {
+        tileGrid.notifyChange();
       }
     } else if (wl.solidFillHex) {
       tileGrid.fillLayerSolidColor(id, width, height, wl.solidFillHex, 'color-32bit');
@@ -249,6 +274,7 @@ export function hydrateParsedDocumentBinary(
       true
     );
 
+    const exprColor = normalizeExpressionColor(wl.expressionColor);
     layers.push({
       id,
       name: wl.name,
@@ -261,6 +287,16 @@ export function hydrateParsedDocumentBinary(
       clipped: wl.clipped,
       parentId,
       thumbnailUrl: thumb,
+      ...(exprColor ? { expressionColor: exprColor } : {}),
+      ...(typeof wl.monoExpressBlack === 'boolean'
+        ? { monoExpressBlack: wl.monoExpressBlack }
+        : {}),
+      ...(typeof wl.monoExpressWhite === 'boolean'
+        ? { monoExpressWhite: wl.monoExpressWhite }
+        : {}),
+      ...(wl.layerColorEnabled ? { layerColorEnabled: true } : {}),
+      ...(wl.layerColor ? { layerColor: wl.layerColor } : {}),
+      ...(wl.layerSubColor ? { layerSubColor: wl.layerSubColor } : {}),
       ...maskFields,
     });
   }

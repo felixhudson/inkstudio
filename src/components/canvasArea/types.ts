@@ -29,7 +29,7 @@ import type { QuickShapePreviewState } from '../../utils/quickShapeEngine';
 import { ROTATE_CURSOR_CSS, CanvasNavigationHandle } from '../../hooks/useCanvasNavigation';
 import { PerspectiveRuler, StraightRuler, ConstraintAxis } from '../../types/perspective';
 import { SparseTileGrid } from '../../utils/tileEngine';
-import { ModifierAction } from '../../types/settings';
+import { ModifierAction, ResizeCanvasOptions } from '../../types/settings';
 import { ExternalFileDropPayloadKind } from '../../utils/fileDropImport';
 import { isNaturalPaintBrush } from '../../engine/NaturalPaintRenderer';
 
@@ -101,11 +101,18 @@ export interface CanvasAreaProps {
   onUpdateTransformSession?: (updater: (prev: TransformSession) => TransformSession) => void;
   onApplyTransform?: () => void;
   onCancelTransform?: () => void;
-  textSession?: { x: number; y: number; settings: TextSettings } | null;
+  textSession?: {
+    x: number;
+    y: number;
+    settings: TextSettings;
+    editingLayerId?: string | null;
+  } | null;
   onUpdateTextSettings?: (updater: (prev: TextSettings) => TextSettings) => void;
   onMoveTextSession?: (x: number, y: number) => void;
   onConfirmText?: () => void;
   onCancelText?: () => void;
+  onDeleteText?: () => void;
+  textDragPreview?: { start: { x: number; y: number }; end: { x: number; y: number } } | null;
   perspectiveRuler?: PerspectiveRuler | null;
   onUpdatePerspectiveRuler?: (ruler: PerspectiveRuler | null) => void;
   straightRuler?: StraightRuler | null;
@@ -166,6 +173,7 @@ export interface CanvasAreaProps {
   tileGrid?: SparseTileGrid;
   isExternalFileDropActive?: boolean;
   externalFileDropKind?: ExternalFileDropPayloadKind;
+  onApplyResizeCanvas?: (options: ResizeCanvasOptions) => void;
 }
 
 export type CursorRotationSource = 'none' | 'direction' | 'tilt' | 'twist';
@@ -352,6 +360,7 @@ export interface CursorStyleParams {
   isRotateModifier: boolean;
   isPanning: boolean;
   isSpaceDown: boolean;
+  isResizeCanvasOpen?: boolean;
   tool: ToolType;
   fillMethod?: FillMethod;
 }
@@ -433,6 +442,7 @@ export function getCursorStyle({
   isRotateModifier,
   isPanning,
   isSpaceDown,
+  isResizeCanvasOpen = false,
   tool,
   fillMethod,
 }: CursorStyleParams): React.CSSProperties {
@@ -450,6 +460,9 @@ export function getCursorStyle({
   }
   if (isSpaceDown || heldModifierAction === 'pan') {
     return { cursor: 'grab' };
+  }
+  if (isResizeCanvasOpen) {
+    return { cursor: 'default' };
   }
   if (tool === 'pipette' || heldModifierAction === 'eyedropper') {
     return { cursor: PIPETTE_CURSOR_CSS };

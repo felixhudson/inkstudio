@@ -8,6 +8,7 @@ import type {
 } from '../../types/editor';
 import type { PerspectiveRuler } from '../../types/perspective';
 import type { SparseTileGrid, TileFormat } from '../tileEngine';
+import { normalizeLayerColorLabel } from '../layerOrganization';
 
 export const PRIMARY_PROJECT_EXTENSION = '.ink';
 
@@ -21,8 +22,11 @@ export interface TimelapsePersistenceFrameMeta {
 }
 
 export interface TimelapsePersistenceSnapshot {
+  recordingId?: string;
   enabled: boolean;
   nextIndex: number;
+  captureArea?: import('../../types/editor').TimelapseCaptureArea;
+  captureResolution?: import('../../types/editor').TimelapseCaptureResolution;
   frames: TimelapsePersistenceFrameMeta[];
 }
 
@@ -34,6 +38,7 @@ export interface TimelapsePersistenceProvider {
 
 export interface SavedFileInfo {
   handle?: any; // FileSystemFileHandle
+  path?: string; // Native desktop filesystem path (Tauri)
   name: string;
   extension: string;
   size?: number;
@@ -70,8 +75,11 @@ export interface SaveDocumentData {
   perspectiveRuler?: PerspectiveRuler | null;
   animationTimeline?: AnimationTimeline | null;
   timelapse?: InkTimelapseMetadata | null;
+  /** Legacy embedded frames (only written if `embedTimelapseFrames` is explicitly true). */
   timelapseFrames?: InkTimelapseFrameData[] | null;
   timelapseFrameProvider?: TimelapsePersistenceProvider | null;
+  /** Defaults to false: time-lapse frames live in external persistent storage rather than bloating .ink files. */
+  embedTimelapseFrames?: boolean;
   workTimeMs?: number;
   onProgress?: (progress: SaveProgress) => void;
   compressionLevel?: 0 | 1 | 2 | 3 | 4 | 5 | 6;
@@ -252,6 +260,9 @@ export function sanitizeJsonLayer(raw: any): LayerItem {
   const normalized: LayerItem = { ...clean };
   if (normalized.maskCanvas && typeof normalized.maskCanvas.getContext !== 'function') {
     normalized.maskCanvas = undefined;
+  }
+  if (normalized.colorLabel !== undefined) {
+    normalized.colorLabel = normalizeLayerColorLabel(normalized.colorLabel);
   }
   return normalized;
 }

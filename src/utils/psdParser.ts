@@ -4,6 +4,7 @@ import { createCanvasThumbnail } from './canvasUtils';
 import { isNativeRustAvailable, parsePsdNative } from './nativeBackend';
 import { SparseTileGrid, releaseTemporaryCanvas } from './tileEngine';
 import { extractWorkTimeMsFromPsdBuffer, extractWorkTimeMsFromXmp } from './artworkTimeTracker';
+import { fromPsdLayerColor } from './layerOrganization';
 
 initializeCanvas(
   (w, h) => {
@@ -287,6 +288,7 @@ export async function parsePsdFile(
     const clipped = Boolean(psdLayer.clipping);
     const alphaLocked = Boolean(psdLayer.protected?.transparency || psdLayer.transparencyProtected);
     const locked = Boolean(psdLayer.protected?.position || psdLayer.protected?.composite);
+    const colorLabel = fromPsdLayerColor(psdLayer.layerColor);
     const maskFields = importPsdMask(psdLayer.mask, width, height);
 
     if (isFolder) {
@@ -302,6 +304,7 @@ export async function parsePsdFile(
         clipped,
         collapsed: psdLayer.opened === false,
         parentId,
+        ...(colorLabel ? { colorLabel } : {}),
         ...maskFields,
       };
       layers.push(folderItem);
@@ -348,6 +351,7 @@ export async function parsePsdFile(
         clipped,
         parentId,
         thumbnailUrl: thumb,
+        ...(colorLabel ? { colorLabel } : {}),
         ...maskFields,
       };
       layers.push(rasterItem);

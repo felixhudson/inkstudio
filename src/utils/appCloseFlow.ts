@@ -128,7 +128,7 @@ export async function finalizeAppClose(deps: FinalizeAppCloseDeps = {}): Promise
   const closeRecovery =
     deps.closeRecoverySession ?? ((id: string) => recoveryService.closeSession(id));
   const closeTimelapse =
-    deps.closeTimelapseSession ?? ((id: string) => globalTimelapseManager.removeSession(id));
+    deps.closeTimelapseSession ?? ((id: string) => globalTimelapseManager.detachSession(id));
   const checkTauri = deps.isTauri ?? isTauriEnvironment;
 
   try {

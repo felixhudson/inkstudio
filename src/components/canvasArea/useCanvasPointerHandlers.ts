@@ -270,8 +270,20 @@ export function useCanvasPointerHandlers({
       },
       modSettings
     );
-    if (resolved && dispatchModifierAction(resolved.action, e, false)) {
-      return;
+    if (resolved) {
+      if (useUiStore.getState().isResizeCanvasModalOpen) {
+        if (
+          resolved.action === 'pan' ||
+          resolved.action === 'rotate' ||
+          resolved.action === 'zoom-drag'
+        ) {
+          dispatchModifierAction(resolved.action, e, false);
+        }
+        return;
+      }
+      if (dispatchModifierAction(resolved.action, e, false)) {
+        return;
+      }
     }
   };
 
@@ -297,9 +309,25 @@ export function useCanvasPointerHandlers({
     );
 
     if (resolved) {
+      if (useUiStore.getState().isResizeCanvasModalOpen) {
+        if (
+          resolved.action === 'pan' ||
+          resolved.action === 'rotate' ||
+          resolved.action === 'zoom-drag'
+        ) {
+          if (dispatchModifierAction(resolved.action, e, false)) {
+            return;
+          }
+        }
+        return;
+      }
       if (dispatchModifierAction(resolved.action, e, true)) {
         return;
       }
+    }
+
+    if (useUiStore.getState().isResizeCanvasModalOpen) {
+      return;
     }
 
     if (e.button === 0) {
@@ -337,7 +365,7 @@ export function useCanvasPointerHandlers({
   };
 
   const handleCanvasPointerMove = (e: React.PointerEvent<HTMLElement>) => {
-    if (isWorkspaceInteractionActive()) return;
+    if (isWorkspaceInteractionActive() || useUiStore.getState().isResizeCanvasModalOpen) return;
     if (
       (tool === 'brush' || tool === 'decoration' || tool === 'eraser') &&
       shouldSuppressDomPointerEvent(e.pointerType, e.clientX, e.clientY)

@@ -300,6 +300,135 @@ describe('CSP (.clip) binary helpers & Rust INKD wire hydration (zero sql.js)', 
     expect(Array.from(paperPx.data)).toEqual([255, 255, 255, 255]);
   });
 
+  it('parses real CSP Parameter + InitColor (header=20) without misreading BlockDataChannelOrder as white fill', () => {
+    // Real CSP monochrome 1-plane ink layer: BlockDataChannelOrder=1 at +16, BlockDataChannelBytes=1 at +20,
+    // InitColor=[20, 0 (doInitialize=false), 0, 0, 4]
+    const realMonoAttr = concatBytes([
+      u32BE(88),
+      utf16BeTagged('Parameter'),
+      u32BE(6071), // width
+      u32BE(8598), // height
+      u32BE(24), // hBlocks
+      u32BE(34), // vBlocks
+      u32BE(1), // BlockDataChannelOrder = 1 (Gray/Alpha — NOT defaultFill=1!)
+      u32BE(1), // BlockDataChannelBytes = 1
+      u32BE(1),
+      u32BE(1),
+      u32BE(8192),
+      u32BE(0),
+      u32BE(0),
+      u32BE(0),
+      u32BE(0),
+      u32BE(1),
+      utf16BeTagged('InitColor'),
+      u32BE(20), // header size
+      u32BE(0), // doInitialize = false
+      u32BE(0), // alpha
+      u32BE(0), // imageValueCount
+      u32BE(4), // elemBytes
+    ]);
+
+    const parsed = parseOffscreenAttribute(realMonoAttr, 100, 100);
+    expect(parsed.bitmapWidth).toBe(6071);
+    expect(parsed.bitmapHeight).toBe(8598);
+    expect(parsed.blockGridWidth).toBe(24);
+    expect(parsed.blockGridHeight).toBe(34);
+    expect(parsed.defaultFill).toBe(0);
+    expect(parsed.initDoInitialize).toBe(false);
+
+    // 1-plane 1-bit ink tile must decode to opaque BLACK (not invisible white!)
+    const rawMono = new Uint8Array(8192);
+    rawMono[0] = 0x80; // pixel (0, 0) inked
+    const out = new Uint8ClampedArray(BYTES_32BIT);
+    expect(decodeCspTileToRgba(rawMono, out, parsed)).toBe(true);
+    expect([out[0], out[1], out[2], out[3]]).toEqual([0, 0, 0, 255]);
+
+    // Real CSP initialized Paper/Fill InitColor: header=20, doInitialize=1, alpha=0xFFFFFFFF, RGB=(0xFFFF0000, ...)
+    const initPaperAttr = concatBytes([
+      u32BE(88),
+      utf16BeTagged('Parameter'),
+      u32BE(512),
+      u32BE(512),
+      u32BE(2),
+      u32BE(2),
+      u32BE(33),
+      u32BE(1),
+      u32BE(1),
+      u32BE(4),
+      u32BE(262144),
+      utf16BeTagged('InitColor'),
+      u32BE(20),
+      u32BE(1), // doInitialize = true
+      u32BE(0xffffffff), // alpha = 255
+      u32BE(3), // 3 color values
+      u32BE(4),
+      u32BE(0xf0000000),
+      u32BE(0xe0000000),
+      u32BE(0xd0000000),
+    ]);
+    const parsedInit = parseOffscreenAttribute(initPaperAttr, 100, 100);
+    expect(parsedInit.initDoInitialize).toBe(true);
+    expect(parsedInit.initAlpha).toBe(255);
+    expect(parsedInit.defaultFill).toBe(1);
+    expect(parsedInit.initColor).toEqual([0xf0, 0xe0, 0xd0, 255]);
+  });
+
+  it('hydrates expressionColor, monoExpressBlack/White, and layerColor tint fields from INKD metadata', () => {
+    const rawTile = new Uint8Array(BYTES_32BIT);
+    rawTile[0] = 0;
+    rawTile[1] = 0;
+    rawTile[2] = 0;
+    rawTile[3] = 255;
+    const compTile = lz4CompressBlock(rawTile);
+
+    const meta = {
+      width: 256,
+      height: 256,
+      dpi: 600,
+      colorMode: 'color',
+      preview: null,
+      layers: [
+        {
+          id: 'csp-mono-1',
+          name: 'Manga Inks',
+          type: 'raster',
+          visible: true,
+          opacity: 1,
+          blendMode: 'normal',
+          locked: false,
+          alphaLocked: false,
+          clipped: false,
+          collapsed: false,
+          parentId: null,
+          solidFillHex: null,
+          expressionColor: 'monochrome',
+          monoExpressBlack: true,
+          monoExpressWhite: false,
+          layerColorEnabled: true,
+          layerColor: '#1c73c2',
+          layerSubColor: '#ffffff',
+          tiles: [{ tx: 0, ty: 0, codec: 2, offset: 0, len: compTile.byteLength }],
+          mask: null,
+        },
+      ],
+    };
+
+    const metaBytes = new TextEncoder().encode(JSON.stringify(meta));
+    const wire = concatBytes([asciiBytes('INKD'), u32LE(1), u32LE(metaBytes.byteLength), metaBytes, compTile]);
+    const doc = hydrateParsedDocumentBinary(wire, 'mori.clip');
+
+    expect(doc.layers).toHaveLength(1);
+    expect(doc.layers[0].expressionColor).toBe('monochrome');
+    expect(doc.layers[0].monoExpressBlack).toBe(true);
+    expect(doc.layers[0].monoExpressWhite).toBe(false);
+    expect(doc.layers[0].layerColorEnabled).toBe(true);
+    expect(doc.layers[0].layerColor).toBe('#1c73c2');
+    expect(doc.layers[0].layerSubColor).toBe('#ffffff');
+    const hydratedTile = doc.tileGrid!.getTile(doc.layers[0].id, 0, 0, 0);
+    expect(hydratedTile).toBeDefined();
+    expect(hydratedTile!.version).toBeGreaterThan(0);
+  });
+
   it('rejects .clip parsing gracefully outside Tauri (WASM sql.js removed)', async () => {
     await expect(parseCspFile(new ArrayBuffer(16), 'test.clip')).rejects.toThrow(/Rust backend/);
   });

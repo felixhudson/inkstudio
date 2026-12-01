@@ -10,6 +10,7 @@
 
 import { zipSync } from 'fflate';
 import { releaseTemporaryCanvas } from './tileEngine';
+import { saveFileWithDialog, SaveFileDialogResult } from './fileSaveDialog';
 
 export interface WebtoonSliceOptions {
   sliceWidth?: number;
@@ -180,6 +181,24 @@ export async function exportWebtoonChapterZipFromRenderer(
   } finally {
     releaseTemporaryCanvas(sliceCanvas);
   }
+}
+
+/**
+ * Prompts the user to choose where to save the generated Webtoon ZIP package.
+ */
+export async function saveWebtoonZipWithDialog(
+  zipBytes: Uint8Array,
+  filename = 'webtoon_chapter.zip'
+): Promise<SaveFileDialogResult> {
+  return saveFileWithDialog({
+    data: zipBytes,
+    suggestedName: filename,
+    mimeType: 'application/zip',
+    description: 'Webtoon Slices Archive',
+    extensions: ['.zip'],
+    category: 'webtoon',
+    title: 'Save Webtoon Slices As',
+  });
 }
 
 /**
