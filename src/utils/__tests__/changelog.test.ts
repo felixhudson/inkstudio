@@ -8,12 +8,20 @@ import {
 } from '../changelog';
 
 describe('changelog parser', () => {
-  it('parses bundled CHANGELOG.md including v1.2.1, v1.2.0, v1.1.0, v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
+  it('parses bundled CHANGELOG.md including v1.2.2, v1.2.1, v1.2.0, v1.1.0, v1.0.4, v1.0.3, v1.0.2, and v1.0.1 sections', () => {
     const entries = getChangelogEntries();
-    expect(entries.length).toBeGreaterThanOrEqual(7);
+    expect(entries.length).toBeGreaterThanOrEqual(8);
 
     const latest = getChangelogForVersion();
-    expect(latest?.version).toBe('1.2.1');
+    expect(latest?.version).toBe('1.2.2');
+
+    const v122 = getChangelogForVersion('1.2.2');
+    expect(v122).toBeDefined();
+    expect(v122?.version).toBe('1.2.2');
+    expect(v122?.sections.map((s) => s.title)).toEqual(['Improvements']);
+    expect(v122?.sections[0].items).toContain(
+      "Rebuilt the pigment color mixing engine from scratch with Ink Studio's own spectral paint model across brushes, Natural Paint bristles, Smudge, Blur, Gradients, and the GPU compositor"
+    );
 
     const v121 = getChangelogForVersion('1.2.1');
     expect(v121).toBeDefined();

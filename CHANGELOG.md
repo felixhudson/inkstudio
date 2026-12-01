@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.2.2
+
+### Improvements
+- Rebuilt the pigment color mixing engine from scratch with Ink Studio's own spectral paint model across brushes, Natural Paint bristles, Smudge, Blur, Gradients, and the GPU compositor
+- Removed the old pigment lookup texture for faster startup, lower GPU memory usage, and consistent color mixing between CPU and GPU
+- Kept natural real-paint color mixing — blue and yellow blend into rich green, red and yellow make vibrant orange, red and blue mix into deep violet, and dark pigments lighten cleanly over white instead of turning dull gray
+- Improved blending and blurring across dark and high-contrast edges for smoother, more balanced transitions
+
 ## v1.2.1
 
 ### New
